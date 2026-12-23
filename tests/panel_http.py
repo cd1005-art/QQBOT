@@ -1,0 +1,166 @@
+"""面板 HTTP 冒烟：假 API 验证 2026-12 新路由、鉴权与 11253 提示。
+
+跑法：python tests/panel_http.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from qqbot.api import ApiError  # noqa: E402
+from qqbot.config import Config  # noqa: E402
+from qqbot.panel import build_server  # noqa: E402
+from qqbot.store import Store  # noqa: E402
+
+
+class FakeApi:
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.fail_11253 = False
+
+    def _hit(self, name, *args):
+        self.calls.append((name,) + args)
+        if self.fail_11253:
+            raise ApiError(403, 11253, "应用无接口访问权限")
+
+    def group_announces(self, *a, **k):
+        self._hit("group_announces", *a)
+        return 200, {"announces": [{"content": "公告", "type": "announcement",
+                                    "pinned": True, "read_count": 2}], "next_cursor": ""}
+
+    def group_members(self, *a, **k):
+        self._hit("group_members", *a)
+        return 200, {"members": [{"member_openid": "M1", "member_role": "member",
+                                  "username": "小明"}], "next_cursor": ""}
+
+    def member_blacklist(self, *a, **k):
+        self._hit("member_blacklist", *a)
+        return 200, {"users": [], "next_cursor": ""}
+
+    def join_strategies(self, *a, **k):
+        self._hit("join_strategies", *a)
+        return 200, {"strategies": [{"strategy_id": "st_1", "is_enable": "on",
+                                     "group_openids": ["G1"], "whitelist_user_count": 2}],
+                     "next_cursor": ""}
+
+    def update_member_blacklist(self, g, op, members):
+        self._hit("update_member_blacklist", g, op, members)
+        return 200, {"fail_openids": []}
+
+    def create_join_strategy(self, body):
+        self._hit("create_join_strategy", body)
+        return 200, {"strategy_id": "st_2", "is_enable": "on"}
+
+    def update_join_strategy(self, sid, body):
+        self._hit("update_join_strategy", sid, body)
+        return 200, {"is_enable": body.get("is_enable", "on")}
+
+    def delete_join_strategy(self, sid):
+        self._hit("delete_join_strategy", sid)
+        return 200, {}
+
+    def execute_join_strategy(self, sid):
+        self._hit("execute_join_strategy", sid)
+        return 200, {}
+
+    def update_strategy_whitelist(self, sid, op, users):
+        self._hit("update_strategy_whitelist", sid, op, users)
+        return 200, {"strategy_id": sid, "whitelist_user_count": len(users)}
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(app_id="a", app_secret="s", dry_run=False, panel_password="pw",
+                     panel_host="127.0.0.1", panel_port=0)
+        store = Store(Path(tmp) / "t.db")
+        fake = FakeApi()
+        httpd = build_server(cfg, store, None, fake)  # type: ignore[arg-type]
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 绕过本机代理
+        base = f"http://127.0.0.1:{port}"
+
+        def call(method: str, path: str, body=None, cookie: str = ""):
+            data = json.dumps(body).encode() if body is not None else None
+            headers = {"Content-Type": "application/json"}
+            if cookie:
+                headers["Cookie"] = cookie
+            req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode()), resp.headers
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode()), exc.headers
+
+        # 未登录被拦
+        st, j, _ = call("GET", "/panel/api/groups/G1/announces")
+        assert st == 401 and not j["ok"], (st, j)
+
+        st, j, hdr = call("POST", "/panel/api/login", {"password": "pw"})
+        assert st == 200 and j["ok"], (st, j)
+        cookie = hdr.get("Set-Cookie", "").split(";")[0]
+        assert cookie.startswith("qqbot_sid="), cookie
+
+        st, j, _ = call("GET", "/panel/api/groups/G1/announces?limit=10", cookie=cookie)
+        assert st == 200 and j["data"]["announces"][0]["content"] == "公告", (st, j)
+
+        st, j, _ = call("GET", "/panel/api/groups/G1/platform-members", cookie=cookie)
+        assert st == 200 and j["data"]["members"][0]["member_openid"] == "M1", (st, j)
+
+        st, j, _ = call("GET", "/panel/api/groups/G1/blacklist", cookie=cookie)
+        assert st == 200 and j["data"]["users"] == [], (st, j)
+
+        st, j, _ = call("GET", "/panel/api/join-strategies", cookie=cookie)
+        assert st == 200 and j["data"]["strategies"][0]["strategy_id"] == "st_1", (st, j)
+
+        st, j, _ = call("POST", "/panel/api/action", {
+            "action": "blacklist-add", "group": "G1", "member": "M1,M2"}, cookie=cookie)
+        assert st == 200 and j["ok"], (st, j)
+        assert fake.calls[-1] == ("update_member_blacklist", "G1", "add", ["M1", "M2"]), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/join-strategies/create", {
+            "group_openids": ["G1"], "remark": "r", "is_enable": True}, cookie=cookie)
+        assert st == 200 and j["data"]["strategy_id"] == "st_2", (st, j)
+        assert fake.calls[-1][0] == "create_join_strategy", fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/join-strategies/update", {
+            "strategy_id": "st_1", "is_enable": False}, cookie=cookie)
+        assert st == 200, (st, j)
+
+        st, j, _ = call("POST", "/panel/api/join-strategies/whitelist", {
+            "strategy_id": "st_1", "op": "add", "whitelist_users": "12345 67890"}, cookie=cookie)
+        assert st == 200 and fake.calls[-1] == (
+            "update_strategy_whitelist", "st_1", "add", ["12345", "67890"]), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/join-strategies/execute", {
+            "strategy_id": "st_1"}, cookie=cookie)
+        assert st == 200 and fake.calls[-1] == ("execute_join_strategy", "st_1"), (st, j)
+
+        st, j, _ = call("POST", "/panel/api/join-strategies/delete", {
+            "strategy_id": "st_1"}, cookie=cookie)
+        assert st == 200 and fake.calls[-1] == ("delete_join_strategy", "st_1"), (st, j)
+
+        # 11253 → 友好提示
+        fake.fail_11253 = True
+        st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)
+        assert st == 400 and "11253" in j["error"], (st, j)
+
+        # 策略校验：缺 strategy_id
+        st, j, _ = call("POST", "/panel/api/join-strategies/execute", {}, cookie=cookie)
+        assert st == 400 and "strategy_id" in j["error"], (st, j)
+
+        httpd.shutdown()
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 11253 提示")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

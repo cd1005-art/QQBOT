@@ -340,6 +340,99 @@ def check_send_at():
     return "@ 回复使用 markdown + qqbot-at-user 通过"
 
 
+def check_new_apis(store: Store):
+    """2026-12 能力：权限事件快照 + 公告/成员/黑名单/审批策略的状态机与 payload。"""
+    # 1) 权限/状态事件 → kv 快照（GROUP_BOT_PERMISSION_CHANGE 是增量合并）
+    ingest(store, "GROUP_MEMBER_ROLE_CHANGE", {
+        "group_openid": "GN", "member_openid": "B1", "op_member_openid": "M1",
+        "member_role": "admin", "previous_member_role": "member",
+        "admin_permissions": [
+            {"permission": "remove_member", "group_authorized": True},
+            {"permission": "recall_others_message", "group_authorized": False},
+            {"permission": "at_all_members", "group_authorized": False},
+        ],
+    }, None)
+    ingest(store, "GROUP_BOT_PERMISSION_CHANGE", {
+        "group_openid": "GN", "bot_openid": "B1", "op_member_openid": "M1",
+        "changes": [{"permission": "recall_others_message", "enabled": True}],
+    }, None)
+    ingest(store, "GROUP_BOT_PROACTIVE_MSG_CHANGE", {
+        "group_openid": "GN", "allow_proactive_msg": False}, None)
+    ingest(store, "GROUP_BOT_RECV_SCOPE_CHANGE", {
+        "group_openid": "GN", "recv_msg_setting": "all",
+        "previous_recv_msg_setting": "only_mention"}, None)
+
+    from qqbot.ingest import group_state
+    snap = group_state(store, "GN")
+    assert snap.get("member_role") == "admin", snap
+    assert snap.get("recv_msg_setting") == "all" and snap.get("allow_proactive_msg") is False, snap
+    perms = {p["permission"]: p["group_authorized"] for p in snap.get("admin_permissions", [])}
+    assert perms == {"remove_member": True, "recall_others_message": True,
+                     "at_all_members": False}, perms
+
+    # 2) Panel 新接口：路径/payload
+    from qqbot.api import ApiError, QQOpenAPI, friendly_error
+    from qqbot.config import Config
+    from qqbot.panel import Panel
+
+    class FakeTokens:
+        @staticmethod
+        def get(force=False):
+            return "t"
+
+    cfg = Config(app_id="a", app_secret="s", dry_run=False)
+    api = QQOpenAPI(cfg, FakeTokens())
+    calls = []
+
+    def fake_request(method, path, body=None, params=None, _retry=True):
+        calls.append((method, path, body, params))
+        return 200, {}
+
+    api.request = fake_request  # type: ignore
+    p = Panel(cfg, store, FakeTokens(), api)
+
+    p.group_announces("GN")
+    p.platform_members("GN")
+    p.blacklist("GN")
+    p.strategies()
+    assert [c[1] for c in calls] == [
+        "/v2/groups/GN/announces", "/v2/groups/GN/members",
+        "/v2/groups/GN/member_blacklist", "/v2/groups/join_approval_strategy"], calls
+
+    p.action("blacklist-add", {"group": "GN", "member": "M1 M2"})
+    assert calls[-1][:3] == ("POST", "/v2/groups/GN/member_blacklist",
+                             {"op": "add", "member_openids": ["M1", "M2"]}), calls[-1]
+    p.action("blacklist-del", {"group": "GN", "member": "M1"})
+    assert calls[-1][2] == {"op": "del", "member_openids": ["M1"]}, calls[-1]
+
+    p.strategy_action("create", {"group_openids": ["GN"], "remark": "r", "is_enable": True})
+    assert calls[-1][:3] == ("POST", "/v2/groups/join_approval_strategy",
+                             {"is_enable": "on", "group_openids": ["GN"], "remark": "r"}), calls[-1]
+    p.strategy_action("update", {"strategy_id": "st_1", "is_enable": False})
+    assert calls[-1][:3] == ("PATCH", "/v2/groups/join_approval_strategy/st_1",
+                             {"is_enable": "off"}), calls[-1]
+    p.strategy_action("whitelist", {"strategy_id": "st_1", "op": "add", "whitelist_users": "123, 456"})
+    assert calls[-1][2] == {"op": "add", "whitelist_users": ["123", "456"]}, calls[-1]
+    p.strategy_action("execute", {"strategy_id": "st_1"})
+    assert calls[-1][:2] == ("POST", "/v2/groups/join_approval_strategy/st_1/execute"), calls[-1]
+    p.strategy_action("delete", {"strategy_id": "st_1"})
+    assert calls[-1][:2] == ("DELETE", "/v2/groups/join_approval_strategy/st_1"), calls[-1]
+
+    try:
+        p.strategy_action("create", {"group_openids": ["GN"], "group_ids": ["1"]})
+        raise AssertionError("group_openids / group_ids 二选一校验未生效")
+    except ValueError:
+        pass
+    cfg.dry_run = True
+    try:
+        p.strategy_action("execute", {"strategy_id": "st_1"})
+        raise AssertionError("dry_run 未拦截策略写操作")
+    except PermissionError:
+        pass
+    assert "11253" in friendly_error(ApiError(403, 11253, "无权限"))
+    return "2026-12 新接口与权限事件（快照/黑名单/审批策略/dry_run）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -351,6 +444,7 @@ def main() -> int:
         msg5 = check_schedules(store)
         msg6 = check_chat(store)
         msg7 = check_reply_rule(store)
+        msg8 = check_new_apis(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -359,6 +453,7 @@ def main() -> int:
     print(msg5)
     print(msg6)
     print(msg7)
+    print(msg8)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

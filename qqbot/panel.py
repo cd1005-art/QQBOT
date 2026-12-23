@@ -16,6 +16,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -24,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import cfgedit
-from .api import CST, MAX_MUTE_MINUTES, ApiError, QQOpenAPI, rfc3339
+from .api import CST, MAX_MUTE_MINUTES, ApiError, QQOpenAPI, friendly_error, rfc3339
 from .auth import AuthError, TokenManager
 from .config import Config
 from .imagegen import GenError, ImageGenClient
@@ -104,18 +105,20 @@ class Panel:
         return [dict(r) for r in self.store.list_groups()]
 
     def group_detail(self, g: str) -> dict:
-        out: dict = {"group_openid": g, "info": None, "state": None, "error": None}
+        from .ingest import group_state
+        out: dict = {"group_openid": g, "info": None, "state": None, "error": None,
+                     "snapshot": group_state(self.store, g)}
         try:
-            _, info = self.api.request("GET", f"/v2/groups/{g}/info")
+            _, info = self.api.group_info(g)
             out["info"] = info
             self.store.set_group_title(g, info.get("group_name") or "")
         except ApiError as exc:
-            out["error"] = str(exc)
+            out["error"] = friendly_error(exc)
         try:
-            _, state = self.api.request("GET", f"/v2/groups/{g}/bot_state")
+            _, state = self.api.bot_state(g)
             out["state"] = state
         except ApiError as exc:
-            out["error"] = out["error"] or str(exc)
+            out["error"] = out["error"] or friendly_error(exc)
         out["hourly"] = self.store.hourly_messages(g, 24)
         out["top"] = [dict(r) for r in self.store.top_members(g, 5)]
         out["stats"] = self.store.stats()
@@ -657,11 +660,132 @@ class Panel:
             self.store.log_action("kick", g, ",".join(members), "{}", True, f"HTTP {st}")
             return {"status": st, "data": data}
 
+        if name in ("blacklist-add", "blacklist-del"):
+            raw = p.get("members") or p.get("member") or []
+            if isinstance(raw, str):
+                raw = re.split(r"[\s,，;；]+", raw)
+            members = [str(m).strip() for m in raw if str(m).strip()]
+            if not members:
+                raise ValueError("缺少 member 或 members")
+            if len(members) > 20:
+                raise ValueError("单次最多 20 个成员")
+            op = "add" if name == "blacklist-add" else "del"
+            st, data = self.api.update_member_blacklist(g, op, members)
+            self.store.log_action(name, g, ",".join(members),
+                                  json.dumps({"op": op, "member_openids": members}, ensure_ascii=False),
+                                  True, f"HTTP {st}")
+            return {"status": st, "data": data}
+
         raise ValueError(f"未知操作 {name}")
 
     def joins(self, g: str) -> dict:
         st, data = self.api.join_requests(g, "", 20)
         return {"status": st, "data": data}
+
+    # ---------------- 群公告 / 平台成员 / 黑名单（2026-12 能力） ----------------
+
+    def group_announces(self, g: str, cursor: str = "", limit: int = 10) -> dict:
+        _, data = self.api.group_announces(g, cursor, limit)
+        return data or {}
+
+    def platform_members(self, g: str, cursor: str = "") -> dict:
+        """平台成员列表。只读展示，不回写 members 表（避免把 msg_count 当发言数污染）。"""
+        _, data = self.api.group_members(g, cursor)
+        return data or {}
+
+    def blacklist(self, g: str, cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.member_blacklist(g, cursor, limit)
+        return data or {}
+
+    # ---------------- 入群自动审批策略（2026-08 能力，全局） ----------------
+
+    def strategies(self, cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.join_strategies(cursor, limit)
+        return data or {}
+
+    def strategy_action(self, name: str, p: dict) -> dict:
+        """策略写操作：受 dry_run 硬锁约束；策略不绑定单个群，不走 allowed_groups。"""
+        if self.cfg.dry_run:
+            raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
+        log_body: dict
+
+        if name == "create":
+            groups = [str(x).strip() for x in (p.get("group_openids") or []) if str(x).strip()]
+            gids = [str(x).strip() for x in (p.get("group_ids") or []) if str(x).strip()]
+            if bool(groups) == bool(gids):
+                raise ValueError("group_openids 与 group_ids 必须二选一")
+            if len(groups) > 100 or len(gids) > 100:
+                raise ValueError("关联群最多 100 个")
+            body: dict = {"is_enable": "on" if p.get("is_enable", True) else "off"}
+            if groups:
+                body["group_openids"] = groups
+            else:
+                body["group_ids"] = gids
+            if p.get("expire_at"):
+                body["expire_at"] = str(p["expire_at"]).strip()
+            if p.get("remark"):
+                body["remark"] = str(p["remark"]).strip()[:255]
+            log_body = body
+            st, data = self.api.create_join_strategy(body)
+            self.store.log_action("strategy-create", None, None,
+                                  json.dumps(log_body, ensure_ascii=False), True, f"HTTP {st}")
+            return data or {}
+
+        sid = str(p.get("strategy_id") or "").strip()
+        if not sid:
+            raise ValueError("缺少 strategy_id")
+
+        if name == "update":
+            body = {}
+            if p.get("is_enable") is not None:
+                body["is_enable"] = "on" if p.get("is_enable") else "off"
+            if p.get("expire_at"):
+                body["expire_at"] = str(p["expire_at"]).strip()
+            if p.get("remark") is not None:
+                body["remark"] = str(p["remark"]).strip()[:255]
+            ga = p.get("group_action")
+            if isinstance(ga, dict) and ga.get("op") in ("add", "del"):
+                groups = [str(x).strip() for x in (ga.get("group_openids") or []) if str(x).strip()]
+                gids = [str(x).strip() for x in (ga.get("group_ids") or []) if str(x).strip()]
+                if bool(groups) == bool(gids):
+                    raise ValueError("group_action 的 group_openids 与 group_ids 必须二选一")
+                body["group_action"] = ({"op": ga["op"], "group_openids": groups} if groups
+                                        else {"op": ga["op"], "group_ids": gids})
+            if not body:
+                raise ValueError("没有可修改的字段")
+            log_body = {"strategy_id": sid, **body}
+            st, data = self.api.update_join_strategy(sid, body)
+            self.store.log_action("strategy-update", None, sid,
+                                  json.dumps(log_body, ensure_ascii=False), True, f"HTTP {st}")
+            return data or {}
+
+        if name == "delete":
+            st, data = self.api.delete_join_strategy(sid)
+            self.store.log_action("strategy-delete", None, sid, "{}", True, f"HTTP {st}")
+            return data or {}
+
+        if name == "execute":
+            st, data = self.api.execute_join_strategy(sid)
+            self.store.log_action("strategy-execute", None, sid, "{}", True, f"HTTP {st}")
+            return data or {}
+
+        if name == "whitelist":
+            op = p.get("op") or "add"
+            raw = p.get("whitelist_users") or p.get("users") or []
+            if isinstance(raw, str):
+                raw = re.split(r"[\s,，;；]+", raw)
+            users = [str(u).strip() for u in raw if str(u).strip()]
+            if not users:
+                raise ValueError("白名单号码不能为空")
+            if len(users) > 10000:
+                raise ValueError("单次最多 10000 个号码")
+            log_body = {"op": op, "count": len(users)}
+            st, data = self.api.update_strategy_whitelist(sid, op, users)
+            self.store.log_action("strategy-whitelist", None, sid,
+                                  json.dumps(log_body, ensure_ascii=False), True, f"HTTP {st}")
+            return data or {}
+
+        raise ValueError(f"未知策略操作 {name}")
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -758,6 +882,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.overview()})
             elif path == "/panel/api/groups":
                 self._json({"ok": True, "data": p.groups()})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/platform-members"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.platform_members(g, qs.get("cursor", [""])[0])})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/announces"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_announces(
+                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["10"])[0]), 50))})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/blacklist"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.blacklist(
+                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["20"])[0]), 100))})
+            elif path == "/panel/api/join-strategies":
+                self._json({"ok": True, "data": p.strategies(
+                    qs.get("cursor", [""])[0], min(int(qs.get("limit", ["50"])[0]), 100))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/members"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": [dict(r) for r in p.store.list_members(g, 200)]})
@@ -809,7 +947,9 @@ class _Handler(BaseHTTPRequestHandler):
                                                  "allowed_groups": p.cfg.allowed_groups}})
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
-        except (ApiError, AuthError) as exc:
+        except ApiError as exc:
+            self._json({"ok": False, "error": friendly_error(exc)}, 400)
+        except AuthError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
         except Exception as exc:
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
@@ -1033,7 +1173,26 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 403)
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
-            except (ApiError, AuthError) as exc:
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            except AuthError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+            return
+
+        if path.startswith("/panel/api/join-strategies/"):
+            name = path.rsplit("/", 1)[-1]
+            try:
+                data = p.strategy_action(name, self._body())
+                self._json({"ok": True, "data": data})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            except AuthError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:
                 self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)

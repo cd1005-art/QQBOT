@@ -93,6 +93,37 @@ def build(argv: list[str] | None = None) -> argparse.ArgumentParser:
     a = add("at-all", "发 @全体成员（官方标签，每群每天 1 次）")
     a.add_argument("--group", required=True)
     a.add_argument("--text", default="")
+
+    an = add("announces", "查询群公告列表（含入群须知）")
+    an.add_argument("--group", required=True)
+    an.add_argument("--cursor", default="")
+    an.add_argument("--limit", type=int, default=10)
+
+    pm = add("plat-members", "平台群成员列表（白名单能力，可能返回 11253）")
+    pm.add_argument("--group", required=True)
+    pm.add_argument("--cursor", default="")
+
+    bl = add("blacklist", "查询群黑名单（白名单能力）")
+    bl.add_argument("--group", required=True)
+    bl.add_argument("--cursor", default="")
+    bl.add_argument("--limit", type=int, default=20)
+
+    blo = add("blacklist-op", "群黑名单操作：拉黑(add) / 移出(del)")
+    blo.add_argument("--group", required=True)
+    blo.add_argument("--op", choices=["add", "del"], required=True)
+    blo.add_argument("--member", required=True, action="append")
+
+    st = add("strategy", "入群自动审批策略（默认 list）")
+    st.add_argument("--action", default="list",
+                    choices=["list", "create", "update", "delete", "execute", "whitelist"])
+    st.add_argument("--id", default="")
+    st.add_argument("--group", action="append", default=[], help="创建时传群 openid，可多次")
+    st.add_argument("--remark")
+    st.add_argument("--expire", default="", help="过期时间 RFC3339")
+    st.add_argument("--on", action="store_true")
+    st.add_argument("--off", action="store_true")
+    st.add_argument("--op", choices=["add", "del"], default="add")
+    st.add_argument("--user", action="append", default=[], help="白名单 QQ 号，可多次")
     return p
 
 
@@ -265,8 +296,91 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{r['received_at']} {r['event_type']} 群={r['group_openid']} {r['payload'][:120]}")
             return 0
 
+        if cmd == "announces":
+            status, data = api.group_announces(args.group, args.cursor, args.limit)
+            emit(args, {"ok": True, "status": status, "data": data},
+                 json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+
+        if cmd == "plat-members":
+            status, data = api.group_members(args.group, args.cursor)
+            emit(args, {"ok": True, "status": status, "data": data},
+                 json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+
+        if cmd == "blacklist":
+            status, data = api.member_blacklist(args.group, args.cursor, args.limit)
+            emit(args, {"ok": True, "status": status, "data": data},
+                 json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+
+        if cmd == "strategy":
+            if args.action == "list":
+                status, data = api.join_strategies()
+                emit(args, {"ok": True, "status": status, "data": data},
+                     json.dumps(data, ensure_ascii=False, indent=2))
+                return 0
+            if args.action == "create":
+                if not args.group:
+                    print("--group 必填（群 openid，可多次）", file=sys.stderr)
+                    return 2
+                body: dict = {"group_openids": args.group,
+                              "is_enable": "off" if args.off else "on"}
+                if args.expire:
+                    body["expire_at"] = args.expire
+                if args.remark:
+                    body["remark"] = args.remark
+                return run_write(cfg, args, store, "strategy-create", "POST",
+                                 "/v2/groups/join_approval_strategy",
+                                 lambda: api.create_join_strategy(body), body, None)
+            if not args.id:
+                print("--id 必填", file=sys.stderr)
+                return 2
+            if args.action == "update":
+                patch: dict = {}
+                if args.on != args.off:
+                    patch["is_enable"] = "on" if args.on else "off"
+                if args.expire:
+                    patch["expire_at"] = args.expire
+                if args.remark is not None:
+                    patch["remark"] = args.remark
+                if not patch:
+                    print("缺少修改项（--on/--off/--remark/--expire）", file=sys.stderr)
+                    return 2
+                return run_write(cfg, args, store, "strategy-update", "PATCH",
+                                 f"/v2/groups/join_approval_strategy/{args.id}",
+                                 lambda: api.update_join_strategy(args.id, patch),
+                                 patch, None, args.id)
+            if args.action == "delete":
+                return run_write(cfg, args, store, "strategy-delete", "DELETE",
+                                 f"/v2/groups/join_approval_strategy/{args.id}",
+                                 lambda: api.delete_join_strategy(args.id), None, None, args.id)
+            if args.action == "execute":
+                return run_write(cfg, args, store, "strategy-execute", "POST",
+                                 f"/v2/groups/join_approval_strategy/{args.id}/execute",
+                                 lambda: api.execute_join_strategy(args.id), {}, None, args.id)
+            if args.action == "whitelist":
+                if not args.user:
+                    print("--user 必填（QQ 号，可多次）", file=sys.stderr)
+                    return 2
+                body = {"op": args.op, "whitelist_users": args.user}
+                return run_write(cfg, args, store, "strategy-whitelist", "POST",
+                                 f"/v2/groups/join_approval_strategy/{args.id}/whitelist_users",
+                                 lambda: api.update_strategy_whitelist(args.id, args.op, args.user),
+                                 body, None, args.id)
+
         # ---- 写操作 ----
         guard_group(cfg, args.group)
+
+        if cmd == "blacklist-op":
+            if len(args.member) > MAX_KICK_BATCH:
+                print(f"单次最多 {MAX_KICK_BATCH} 个成员", file=sys.stderr)
+                return 2
+            body = {"op": args.op, "member_openids": args.member}
+            return run_write(cfg, args, store, f"blacklist-{args.op}", "POST",
+                             f"/v2/groups/{args.group}/member_blacklist",
+                             lambda: api.update_member_blacklist(args.group, args.op, args.member),
+                             body, args.group, ",".join(args.member))
 
         if cmd == "recall":
             msg_id = args.msg

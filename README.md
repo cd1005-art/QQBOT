@@ -57,7 +57,11 @@ QQ 平台 --HTTPS POST--> https://你的域名/qqbot/webhook
 | 成员禁言 / 解禁 / 全员禁言 | 可用 |
 | 发送消息 / @全体成员（官方标签 + 每日配额） | 可用 |
 | 入群申请列表 / 审批 | 可用 |
-| 群信息 / 机器人群内状态 | 可用 |
+| 群信息 / 机器人群内状态（含 `admin_permissions` 权限回显） | 已接入，白名单灰度（11253） |
+| 群公告列表（公告 + 入群须知，游标分页） | 已接入，白名单灰度（11253） |
+| 权限 / 状态变更事件（管理员权限 / 角色 / 主动消息 / 消息范围） | 已接入 |
+| 入群自动审批策略（白名单增删 / 启停 / 手动全量扫描） | 已接入 |
+| 群成员列表 / 群黑名单查询与操作 | 已接入，需平台内邀（11253） |
 | Web 控制台（总览 / 群管理 / 规则 / 定时 / 事件 / 审计 / 设置） | 可用 |
 | 关键词自动处置（撤回 / 禁言 / 撤回+禁言 / 关键词回复 / 撤回+回复） | 可用 |
 | 定时任务（cron，多群，执行历史） | 可用 |
@@ -68,7 +72,6 @@ QQ 平台 --HTTPS POST--> https://你的域名/qqbot/webhook
 | 网络找图发群（来张二次元图片） | 可用，图源 360 |
 | 文生图（画一张…） | 可用，需另配生图模型 |
 | 图片归档到图床（审核/识别/生图/找图） | 可用，默认开启 |
-| 移出成员 / 群黑名单 / 成员列表接口 | **平台未开放（11253）** |
 
 ## 快速开始
 
@@ -337,6 +340,20 @@ python -m qqbot joins   --group <g>
 python -m qqbot approve --group <g> --member <m> --action approve|decline
 python -m qqbot send    --group <g> --text "内容"
 python -m qqbot at-all  --group <g> --text "内容"
+
+# 2026-12 新能力（只读）
+python -m qqbot announces    --group <g> --limit 10        # 群公告 + 入群须知
+python -m qqbot plat-members --group <g>                  # 平台成员列表（白名单能力）
+python -m qqbot blacklist    --group <g>                  # 群黑名单查询
+python -m qqbot strategy                                  # 入群自动审批策略列表
+
+# 2026-12 新能力（写操作，同样受 dry_run + --apply 约束）
+python -m qqbot blacklist-op --group <g> --op add|del --member <m>
+python -m qqbot strategy --action create --group <g> --remark "备注"
+python -m qqbot strategy --action update --id st_xxx --on|--off
+python -m qqbot strategy --action whitelist --id st_xxx --op add|del --user 123456
+python -m qqbot strategy --action execute --id st_xxx     # 全量扫描，约 10 分钟
+python -m qqbot strategy --action delete --id st_xxx
 ```
 
 ## 控制台
@@ -344,7 +361,8 @@ python -m qqbot at-all  --group <g> --text "内容"
 | 页面 | 内容 |
 |---|---|
 | 总览 | 状态条、6 张统计卡、24 小时消息趋势、实时事件流（可自动刷新）、事件类型分布 |
-| 群管理 | 群切换；概览（群信息 / 趋势 / 快捷操作）、成员（禁言解禁）、消息（剩余撤回时间 + 逐条撤回）、处置记录 |
+| 群管理 | 群切换；概览（群信息 / 管理员权限徽章 / 趋势 / 快捷操作）、成员（禁言解禁 + 从平台拉取）、消息（剩余撤回时间 + 逐条撤回）、公告、黑名单、处置记录 |
+| 审批策略 | 入群自动审批策略列表、新建、启停、白名单增删、手动全量扫描、删除 |
 | 规则 | 新建/**编辑**/启停/删除，包含或正则匹配，撤回/禁言/两者/回复，按群生效，命中测试 |
 | 定时 | 5 段 cron，多群目标，下次执行预览，上次结果 |
 | 事件 | 类型筛选、条数控制、原始 JSON 抽屉 |
@@ -553,11 +571,11 @@ seed = AppSecret 反复翻倍补到 32 字节
 | 限制 | 数值 |
 |---|---|
 | 撤回窗口 | 发出后 2 分钟 |
-| 被动回复 | 5 分钟内、每条消息最多 5 次 |
+| 被动回复 | 60 分钟内（2026-11 起，原 5 分钟）、每条消息最多 5 次（群主/管理员 50 次） |
 | 主动消息 | Bot 60 qpm，单群 20 qpm、每天 1000 条 |
 | @全体成员 | 每群每天 1 次（自然日），超限 `40034142` |
 | 禁言 | 上限 30 天，仅普通成员 |
-| 成员管理接口 | 需平台内邀，返回 `11253` |
+| 成员管理 / 群公告 / 权限状态接口 | 群成员列表、黑名单、群公告、bot_state 管理员权限等为白名单灰度，无权限返回 `11253` |
 
 ## 目录
 

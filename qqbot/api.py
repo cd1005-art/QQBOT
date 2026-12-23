@@ -182,3 +182,83 @@ class QQOpenAPI:
 
     def bot_self(self):
         return self.request("GET", "/users/@me")
+
+    # ---------------- 群信息 / 状态 / 权限（2026-12 能力） ----------------
+
+    def group_info(self, group_openid: str):
+        return self.request("GET", f"/v2/groups/{group_openid}/info")
+
+    def bot_state(self, group_openid: str):
+        """返回 member_role / recv_msg_setting / admin_permissions 等群内状态。"""
+        return self.request("GET", f"/v2/groups/{group_openid}/bot_state")
+
+    def group_announces(self, group_openid: str, cursor: str = "", limit: int = 10):
+        """群公告 + 入群须知合并列表（游标分页）。"""
+        return self.request("GET", f"/v2/groups/{group_openid}/announces",
+                            params={"cursor": cursor, "limit": limit})
+
+    def group_members(self, group_openid: str, cursor: str = ""):
+        """群成员列表（每页最多 30，官方标注内邀接入中，无权限返回 11253）。"""
+        return self.request("GET", f"/v2/groups/{group_openid}/members",
+                            params={"cursor": cursor})
+
+    def group_member(self, group_openid: str, member_openid: str):
+        return self.request("GET", f"/v2/groups/{group_openid}/members/{member_openid}")
+
+    def member_blacklist(self, group_openid: str, cursor: str = "", limit: int = 20):
+        return self.request("GET", f"/v2/groups/{group_openid}/member_blacklist",
+                            params={"cursor": cursor, "limit": limit})
+
+    def update_member_blacklist(self, group_openid: str, op: str, member_openids: list[str]):
+        """op=add 拉黑（目标须不在群中）/ op=del 移出黑名单，单次最多 20 个。"""
+        if op not in ("add", "del"):
+            raise ValueError("op 只能是 add 或 del")
+        if not member_openids:
+            raise ValueError("member_openids 不能为空")
+        if len(member_openids) > MAX_KICK_BATCH:
+            raise ValueError(f"单次最多 {MAX_KICK_BATCH} 个成员")
+        return self.request("POST", f"/v2/groups/{group_openid}/member_blacklist",
+                            {"op": op, "member_openids": member_openids})
+
+    def user_info(self, user_openid: str):
+        return self.request("GET", f"/v2/users/{user_openid}/info")
+
+    # ---------------- 入群自动审批策略（2026-08 能力） ----------------
+
+    def join_strategies(self, cursor: str = "", limit: int = 20):
+        return self.request("GET", "/v2/groups/join_approval_strategy",
+                            params={"cursor": cursor, "limit": limit})
+
+    def create_join_strategy(self, body: dict):
+        return self.request("POST", "/v2/groups/join_approval_strategy", body)
+
+    def update_join_strategy(self, strategy_id: str, body: dict):
+        return self.request("PATCH", f"/v2/groups/join_approval_strategy/{strategy_id}", body)
+
+    def delete_join_strategy(self, strategy_id: str):
+        return self.request("DELETE", f"/v2/groups/join_approval_strategy/{strategy_id}")
+
+    def execute_join_strategy(self, strategy_id: str):
+        return self.request("POST", f"/v2/groups/join_approval_strategy/{strategy_id}/execute", {})
+
+    def update_strategy_whitelist(self, strategy_id: str, op: str, users: list[str]):
+        """批量增删策略白名单 QQ 号，单次最多 10000 个。"""
+        if op not in ("add", "del"):
+            raise ValueError("op 只能是 add 或 del")
+        if not users:
+            raise ValueError("whitelist_users 不能为空")
+        if len(users) > 10000:
+            raise ValueError("单次最多 10000 个号码")
+        return self.request(
+            "POST", f"/v2/groups/join_approval_strategy/{strategy_id}/whitelist_users",
+            {"op": op, "whitelist_users": users})
+
+
+ERR_NO_PERMISSION = 11253
+
+
+def friendly_error(exc: ApiError) -> str:
+    """11253 是平台白名单灰度，给出可操作的提示而不是裸 HTTP 码。"""
+    if exc.code == ERR_NO_PERMISSION:
+        return f"接口需平台开通权限（11253，仅白名单机器人可用）：{exc.message}"
+    return str(exc)

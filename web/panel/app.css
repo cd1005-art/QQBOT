@@ -105,7 +105,7 @@ td.mono,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-si
   animation:sk 1.3s ease infinite;border-radius:6px;height:14px;margin:8px 0}
 @keyframes sk{0%{background-position:100% 50%}100%{background-position:0 50%}}
 
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding:0 12px;background:#12171f}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding:0 12px;background:#12171f;flex-wrap:wrap}
 .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--sub);
   padding:10px 12px;font-size:13px;cursor:pointer;font-family:inherit}
 .tabs button:hover{color:var(--text)}

@@ -18,7 +18,8 @@ from .auth import AuthError, TokenManager
 from .sign import Signer
 from .store import Store
 
-WRITE_CMDS = {"recall", "mute", "unmute", "mute-all", "kick", "approve", "send", "at-all"}
+WRITE_CMDS = {"recall", "mute", "unmute", "mute-all", "kick", "approve", "send", "at-all",
+              "blacklist-op", "strategy"}
 
 
 def build(argv: list[str] | None = None) -> argparse.ArgumentParser:

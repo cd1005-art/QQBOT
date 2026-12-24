@@ -86,6 +86,10 @@ class FakeApi:
         self._hit("approval_join", g, m, action, join_request_id)
         return 200, {}
 
+    def unmute_member(self, g, m):
+        self._hit("unmute_member", g, m)
+        return 200, {}
+
     def group_info(self, g):
         self._hit("group_info", g)
         return 200, {"group_name": "测试群", "group_member_num": 10}
@@ -196,6 +200,28 @@ def main() -> int:
 
         st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)
+
+        st, j, _ = call("GET", "/panel/api/groups/G1/policy", cookie=cookie)
+        assert st == 200 and j["data"]["flood_enabled"] == 0, (st, j)
+
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "flood_enabled": True, "flood_window_sec": 10,
+            "flood_max_msgs": 5, "flood_mute_minutes": 5,
+            "flood_action": "recall_mute", "welcome_enabled": True,
+            "welcome_text": "欢迎 {name}"}, cookie=cookie)
+        assert st == 200 and j["data"]["flood_enabled"] == 1, (st, j)
+        assert j["data"]["flood_max_msgs"] == 5 and j["data"]["welcome_text"] == "欢迎 {name}", j["data"]
+
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "flood_action": "bad"}, cookie=cookie)
+        assert st == 400, (st, j)
+
+        # 误判回滚：造一条禁言类处置记录
+        store.log_disposal(None, "G1", "M1", "MSG1", "flood-recall_mute", True, "刷屏")
+        did = store.recent_disposals(1)[0]["id"]
+        st, j, _ = call("POST", "/panel/api/disposals/revert", {"id": did}, cookie=cookie)
+        assert st == 200 and j["data"]["reverted"] is True, (st, j)
+        assert fake.calls[-1] == ("unmute_member", "G1", "M1"), fake.calls[-1]
 
         # 11253 → 友好提示
         fake.fail_11253 = True

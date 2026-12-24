@@ -172,7 +172,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/setting"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.store.get_group_setting(g)})
-            elif path.startswith("/panel/api/groups/") and path.endswith("/policy"):
+            elif path.startswith("/panel/api/groups/") and path.endswith("/policy") \
+                    and len(path.split("/")) == 6:
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_policy(g)})
             elif path == "/panel/api/settings":

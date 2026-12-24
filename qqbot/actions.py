@@ -80,10 +80,12 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
             if not 1 <= minutes <= MAX_MUTE_MINUTES:
                 raise ValueError(f"minutes 取值 1~{MAX_MUTE_MINUTES}")
             st, _ = api.mute_member(g, m, minutes)
+            store.add_mute(g, m, minutes, source="manual")
             body = {"members": [{"op": "add", "member_openid": m,
                                  "mute_expire_at": rfc3339(datetime.now(CST) + timedelta(minutes=minutes))}]}
         else:
             st, _ = api.unmute_member(g, m)
+            store.clear_mutes(g, m)
             body = {"members": [{"op": "del", "member_openid": m, "mute_expire_at": ""}]}
         store.log_action(name, g, m, json.dumps(body, ensure_ascii=False), True, f"HTTP {st}")
         return {"status": st}

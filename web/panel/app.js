@@ -268,7 +268,7 @@ async function viewGroups() {
 }
 
 const GROUP_TABS = [["overview", "概览"], ["members", "成员"], ["messages", "消息"],
-  ["joins", "入群申请"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
+  ["joins", "入群申请"], ["policy", "策略"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
 
 const PERM_LABEL = { remove_member: "移出成员", recall_others_message: "撤回他人消息", at_all_members: "@全体成员" };
 const ROLE_LABEL = { member: "普通成员", admin: "管理员", owner: "群主" };
@@ -285,6 +285,7 @@ async function loadGroup() {
   if (state.gtab === "members") return groupMembers(g);
   if (state.gtab === "messages") return groupMessages(g);
   if (state.gtab === "joins") return groupJoins(g);
+  if (state.gtab === "policy") return groupPolicy(g);
   if (state.gtab === "announces") return groupAnnounces(g);
   if (state.gtab === "blacklist") return groupBlacklist(g);
   if (state.gtab === "disposal") return groupDisposal(g);
@@ -731,14 +732,115 @@ async function groupDisposal(g) {
 
 function disposalTable(rows) {
   return `<table><thead><tr><th style="width:96px">时间</th><th style="width:70px">规则</th>
-    <th>成员</th><th style="width:100px">动作</th><th style="width:70px">结果</th><th>详情</th></tr></thead><tbody>
+    <th>成员</th><th style="width:100px">动作</th><th style="width:70px">结果</th><th>详情</th>
+    <th style="width:120px">标记</th></tr></thead><tbody>
     ${rows.map(d => `<tr><td style="color:var(--muted)">${ts(d.created_at)}</td>
       <td class="num">#${d.rule_id ?? "-"}</td>
       <td>${who(d.nickname, d.member_openid)}</td>
       <td>${esc(d.action)}</td>
-      <td>${d.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">未执行/失败</span>'}</td>
-      <td style="color:var(--muted);font-size:12px">${esc(d.result || "")}</td></tr>`).join("")}
+      <td>${d.mistaken ? '<span class="badge info">误判</span>' : (d.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">未执行/失败</span>')}</td>
+      <td style="color:var(--muted);font-size:12px">${esc(d.result || "")}${d.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
+      <td>${d.mistaken ? "-" : `<button class="btn sm" onclick="revertDisposal(${d.id})">误判/回滚</button>`}</td></tr>`).join("")}
   </tbody></table>`;
+}
+
+async function revertDisposal(id) {
+  const ok = await confirmBox("标记误判并回滚", "将标记该处置为误判；若动作包含禁言会立即解禁。撤回类动作无法恢复消息。", false);
+  if (!ok) return;
+  const j = await api("/panel/api/disposals/revert", { method: "POST", body: JSON.stringify({ id }) });
+  if (j.ok) { toast("已标记误判并回滚", "ok"); loadGroup(); }
+  else toast("回滚失败：" + j.error, "bad");
+}
+
+/* ---------------- 群级策略中心 ---------------- */
+
+async function groupPolicy(g) {
+  $("#gbody").innerHTML = skeleton(4);
+  const j = await api(`/panel/api/groups/${g}/policy`);
+  if (!j.ok) { $("#gbody").innerHTML = empty("读取策略失败", j.error); return; }
+  const p = j.data || {};
+  const opt = (v, list) => list.map(([val, label]) =>
+    `<option value="${val}" ${String(v) === String(val) ? "selected" : ""}>${label}</option>`).join("");
+  $("#gbody").innerHTML = `
+    <div class="panel-b">
+      <b style="font-size:13px">刷屏 / 复读检测</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+          <input type="checkbox" id="pfFloodEn" style="width:auto" ${p.flood_enabled ? "checked" : ""}> 启用</label>
+        <label class="field" style="margin:0;width:150px"><span>统计窗口（秒）</span>
+          <input id="pfFloodWin" type="number" min="3" max="600" value="${p.flood_window_sec ?? 10}"></label>
+        <label class="field" style="margin:0;width:150px"><span>窗口内消息阈值（0 关）</span>
+          <input id="pfFloodMax" type="number" min="0" max="100" value="${p.flood_max_msgs ?? 0}"></label>
+        <label class="field" style="margin:0;width:150px"><span>连续重复条数（0 关）</span>
+          <input id="pfFloodRep" type="number" min="0" max="50" value="${p.flood_repeat ?? 0}"></label>
+        <label class="field" style="margin:0;width:150px"><span>禁言时长（分钟）</span>
+          <input id="pfFloodMin" type="number" min="1" max="43200" value="${p.flood_mute_minutes ?? 10}"></label>
+        <label class="field" style="margin:0;width:150px"><span>处置动作</span>
+          <select id="pfFloodAct">${opt(p.flood_action || "mute", [["mute", "禁言"], ["recall_mute", "撤回+禁言"]])}</select></label>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">图片审核覆盖（-1 跟随全局）</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label class="field" style="margin:0;width:200px"><span>启用</span>
+          <select id="pfVisionEn">${opt(p.vision_enabled ?? -1, [["-1", "跟随全局"], ["0", "本群关闭"], ["1", "本群开启"]])}</select></label>
+        <label class="field" style="margin:0;width:200px"><span>动作（空=跟随全局）</span>
+          <select id="pfVisionAct">${opt(p.vision_action || "", [["", "跟随全局"], ["recall", "撤回"], ["mute", "禁言"], ["recall_mute", "撤回+禁言"], ["none", "只提示"]] )}</select></label>
+        <label class="field" style="margin:0;width:150px"><span>禁言时长（0=跟随全局）</span>
+          <input id="pfVisionMin" type="number" min="0" max="43200" value="${p.vision_minutes ?? 0}"></label>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">进群欢迎</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+          <input type="checkbox" id="pfWelEn" style="width:auto" ${p.welcome_enabled ? "checked" : ""}> 启用</label>
+        <label class="field grow" style="margin:0;min-width:300px"><span>欢迎文案（{name} 会替换成新成员昵称）</span>
+          <input id="pfWelText" maxlength="400" value="${esc(p.welcome_text || "")}" placeholder="欢迎 {name} 加入本群！"></label>
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">机器人不是群主/管理员时主动消息可能受限，发送失败会记审计。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">入群审批模式</b>
+      <div class="row mt8">
+        <label class="field" style="margin:0;width:220px"><span>面板侧审批策略标记</span>
+          <select id="pfJoinApp">${opt(p.join_approval || "manual", [["manual", "人工审核"], ["auto", "优先自动/白名单"]])}</select></label>
+      </div>
+      <div class="row mt12">
+        <button class="btn pri" onclick="saveGroupPolicy()">保存策略</button>
+        <span class="hint" id="pfHint" style="color:var(--muted);font-size:12px"></span>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">待自动解禁（${(p.pending_mutes || []).length}）</b>
+      ${(p.pending_mutes || []).length ? `<div class="flush mt8"><table><thead><tr>
+          <th>成员</th><th>来源</th><th style="width:90px">时长</th><th style="width:150px">到期时间</th></tr></thead><tbody>
+          ${p.pending_mutes.map(m => `<tr><td>${who(m.nickname, m.member_openid)}</td>
+            <td>${esc(m.source)}</td><td class="num">${m.minutes} 分钟</td>
+            <td style="color:var(--muted);font-size:12px">${ts(m.expires_at)}</td></tr>`).join("")}
+        </tbody></table></div>` : '<div class="hint mt8" style="color:var(--muted);font-size:12px">当前没有待解禁的成员；禁言（手动 / 规则 / 审核 / 刷屏）都会登记到期时间，到点由调度器自动解禁。</div>'}
+    </div>`;
+}
+
+async function saveGroupPolicy() {
+  const body = {
+    group: state.group,
+    flood_enabled: $("#pfFloodEn").checked,
+    flood_window_sec: Number($("#pfFloodWin").value || 10),
+    flood_max_msgs: Number($("#pfFloodMax").value || 0),
+    flood_repeat: Number($("#pfFloodRep").value || 0),
+    flood_mute_minutes: Number($("#pfFloodMin").value || 10),
+    flood_action: $("#pfFloodAct").value,
+    vision_enabled: Number($("#pfVisionEn").value),
+    vision_action: $("#pfVisionAct").value,
+    vision_minutes: Number($("#pfVisionMin").value || 0),
+    welcome_enabled: $("#pfWelEn").checked,
+    welcome_text: ($("#pfWelText") || {}).value || "",
+    join_approval: $("#pfJoinApp").value,
+  };
+  const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }
+  else toast("保存失败：" + j.error, "bad");
 }
 
 async function toggleGroupRules(enabled) {

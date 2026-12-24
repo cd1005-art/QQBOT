@@ -143,6 +143,31 @@ class Scheduler:
 
         for row in self.store.due_schedules(int(now)):
             self._execute(dict(row))
+        self._release_mutes(int(now))
+
+    def _release_mutes(self, now: int):
+        """到期自动解禁：mutes 表持久化，重启后照样会补执行。"""
+        rows = self.store.due_mutes(now)
+        if not rows:
+            return
+        for m in rows:
+            if self.cfg.dry_run:
+                self.store.mark_mute_done(m["id"], 1)
+                continue
+            try:
+                st, _ = self.api.unmute_member(m["group_openid"], m["member_openid"])
+                self.store.mark_mute_done(m["id"], 1)
+                self.store.log_action("auto-unmute", m["group_openid"], m["member_openid"],
+                                      json.dumps({"minutes": m["minutes"], "source": m["source"]}),
+                                      True, f"HTTP {st}")
+                print(f"[sched] 自动解禁 群={m['group_openid'][:8]}… 成员={m['member_openid'][:8]}… HTTP {st}",
+                      flush=True)
+            except ApiError as exc:
+                # 失败保留 done=0，下一轮 tick 重试
+                self.store.log_action("auto-unmute", m["group_openid"], m["member_openid"],
+                                      json.dumps({"minutes": m["minutes"], "source": m["source"]}),
+                                      False, f"{exc.code} {exc.message}")
+                print(f"[sched] 自动解禁失败 群={m['group_openid'][:8]}…: {exc}", flush=True)
 
     def _execute(self, row: dict):
         groups = []

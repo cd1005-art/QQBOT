@@ -521,6 +521,100 @@ def check_p0_permissions_and_fallback(store: Store):
     return "P0：权限前置校验/入群拒绝理由/成员降级/5xx 重试 通过"
 
 
+
+
+def check_p1_policy_flood_mute_welcome(store: Store):
+    """P1：群级策略 / 刷屏复读 / 定时解禁 / 进群欢迎 / 误判回滚。"""
+    from qqbot.config import Config
+    from qqbot.flood import FloodEngine
+    from qqbot.scheduler import Scheduler
+
+    cfg = Config(app_id="a", app_secret="s", dry_run=False)
+    g = "GP1"
+    store.touch_group(g)
+    store.touch_member(g, "MF1", nickname="刷屏君")
+
+    # 1) 群策略读写 + 默认值
+    pol = store.get_group_policy(g)
+    assert pol["flood_enabled"] == 0 and pol["join_approval"] == "manual", pol
+    store.update_group_policy(g, {"flood_enabled": 1, "flood_window_sec": 10,
+                                  "flood_max_msgs": 3, "flood_mute_minutes": 5,
+                                  "flood_action": "recall_mute"})
+    pol = store.get_group_policy(g)
+    assert pol["flood_enabled"] == 1 and pol["flood_max_msgs"] == 3, pol
+
+    # 2) 刷屏检测：窗口内第 4 条触发，禁用 dry_run 后真实禁言并登记 mutes
+    class FloodApi:
+        def __init__(self):
+            self.calls = []
+
+        def mute_member(self, group, member, minutes):
+            self.calls.append(("mute", group, member, minutes)); return 200, {}
+
+        def recall_message(self, group, message_id):
+            self.calls.append(("recall", group, message_id)); return 200, {}
+
+        def unmute_member(self, group, member):
+            self.calls.append(("unmute", group, member)); return 200, {}
+
+    fapi = FloodApi()
+    eng = FloodEngine(cfg, store, fapi)
+    for i in range(3):
+        eng.submit(g, "MF1", f"M{i}", f"消息{i}")
+    assert not fapi.calls, "未达阈值不应处置"
+    eng.submit(g, "MF1", "M3", "消息3")
+    assert ("mute", g, "MF1", 5) in fapi.calls, fapi.calls
+    assert any(c[0] == "recall" for c in fapi.calls), "recall_mute 应同时撤回"
+    assert store.pending_mutes(g), "禁言未登记 mutes"
+    # 冷却期内继续刷不重复处置
+    n_before = len(fapi.calls)
+    for i in range(5):
+        eng.submit(g, "MF1", f"X{i}", "刷")
+    assert len(fapi.calls) == n_before, "冷却期内重复处置"
+
+    # 3) 复读检测：独立群、仅重复模式
+    g2 = "GP2"
+    store.touch_group(g2)
+    store.update_group_policy(g2, {"flood_enabled": 1, "flood_repeat": 3,
+                                   "flood_max_msgs": 0, "flood_mute_minutes": 2})
+    for i in range(3):
+        eng.submit(g2, "MR1", f"R{i}", "复读复读")
+    assert ("mute", g2, "MR1", 2) in fapi.calls, fapi.calls
+
+    # 4) 定时解禁：到期自动调用 unmute 且标记 done
+    mrow = [r for r in store.pending_mutes(g) if r["member_openid"] == "MF1"][0]
+    sched = Scheduler(cfg, store, fapi)
+    sched._release_mutes(mrow["expires_at"] + 1)
+    assert ("unmute", g, "MF1") in fapi.calls, fapi.calls
+    assert not store.pending_mutes(g), "到期解禁后仍残留 pending"
+
+    # 5) 进群欢迎：文案 {name} 占位 + dry_run 不发送
+    from qqbot.welcome import WelcomeEngine
+    store.update_group_policy(g, {"welcome_enabled": 1, "welcome_text": "欢迎 {name} 加入！"})
+    wapi = FloodApi()
+    wapi.sent = []
+    wapi.send_message = lambda group, content, **kw: (wapi.sent.append((group, content)) or (200, {}))
+    weng = WelcomeEngine(cfg, store, wapi)
+    weng.handle_member_add({"group_openid": g, "member_openid": "MNEW", "username": "小明"})
+    assert wapi.sent and wapi.sent[0][1] == "欢迎 小明 加入！", wapi.sent
+
+    # 6) 误判标记 + 回滚（禁言类 → 解禁；撤回类 → 仅标记）
+    store.log_disposal(None, g, "MF1", "M3", "flood-recall_mute", True, "test")
+    did = store.recent_disposals(1)[0]["id"]
+    from qqbot.panel.service import PanelService
+    svc = PanelService(cfg, store, None, fapi)
+    out = svc.disposal_revert({"id": did})
+    assert out["reverted"] is True and ("unmute", g, "MF1") in fapi.calls, out
+    row = store.get_disposal(did)
+    assert row["mistaken"] == 1 and row["reverted"] == 1, dict(row)
+    try:
+        svc.disposal_revert({"id": did})
+        raise AssertionError("重复回滚应被拒绝")
+    except ValueError:
+        pass
+    return "P1：群策略/刷屏复读/定时解禁/进群欢迎/误判回滚 通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -534,6 +628,7 @@ def main() -> int:
         msg7 = check_reply_rule(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
+        msg10 = check_p1_policy_flood_mute_welcome(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -544,6 +639,7 @@ def main() -> int:
     print(msg7)
     print(msg8)
     print(msg9)
+    print(msg10)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

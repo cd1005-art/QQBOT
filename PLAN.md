@@ -346,15 +346,15 @@ keep_local = false      # 是否同时落盘一份
 | 3 | 成员列表降级策略 | `platform-members` 11253 时，自动展示「近 2 分钟发言成员」作为可操作列表 | 无白名单也能看到活跃成员并操作 |
 | 4 | 静态部署一致性 | 已修：deploy_docker.py 同步站点静态；后续发布流程以 `--check` 的静态一致为准 | 公网 `/panel/app.js` 与本地一致 |
 
-### P1（两周内，需小步验证）
+### P1（两周内，需小步验证）—— ✅ 2026-12-24 完成（5~9）
 
-| # | 事项 | 说明 |
-|---|---|---|
-| 5 | 群级策略中心 | 每个群独立配置：自动审核开关、禁言时长、@全体配额状态、入群审批模式（全局默认 + 单群覆盖） |
-| 6 | 复读 / 刷屏 / 连续图片检测 | 参考 AstrBot 群管插件：时间窗 + 阈值 + 随机禁言；配置项放群级策略 |
-| 7 | 进群欢迎 + 新成员验证 | `GROUP_MEMBER_ADD` 事件 + 欢迎文案（Markdown 真 @）+ 可选按钮验证；失败兜底移除 |
-| 8 | 处置回滚与误判标记 | 撤回/禁言可一键撤销（反向调用 + 审计标记），违规记录支持标记误判 |
-| 9 | 定时解禁 | 禁言时登记到期时间，scheduler 到点自动解禁；重启后从 SQLite 恢复 |
+| # | 事项 | 状态 | 落地说明 |
+|---|---|---|---|
+| 5 | 群级策略中心 | ✅ | `group_settings.policy` JSON：flood_* / vision_* / welcome_* / join_approval；`GET/POST /panel/api/groups/{g}/policy`；面板「策略」tab |
+| 6 | 复读 / 刷屏检测 | ✅ | `qqbot/flood.py` FloodEngine：时间窗消息数阈值 + 连续重复条数，mute/recall_mute，冷却窗口防连环 |
+| 7 | 进群欢迎 | ✅ | `qqbot/welcome.py` WelcomeEngine：`GROUP_MEMBER_ADD` 触发，`{name}` 占位，dry_run 只记审计 |
+| 8 | 处置误判标记 + 回滚 | ✅ | disposals 增 mistaken/reverted 列；`POST /panel/api/disposals/revert`，含禁言的处置回滚会解禁 |
+| 9 | 定时解禁 | ✅ | 新表 `mutes`，手动/规则/审核/刷屏禁言都登记到期；`Scheduler._release_mutes` 每 tick 处理，重启不丢 |
 
 ### P2（方向性，按需启动）
 

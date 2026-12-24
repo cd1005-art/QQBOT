@@ -49,8 +49,17 @@ class VisionEngine:
 
     # ---------------- 入队 ----------------
 
+    def _group_policy(self, group: str) -> dict:
+        try:
+            return self.store.get_group_policy(group) or {}
+        except Exception:
+            return {}
+
     def submit(self, group: str, member: str, message_id: str, attachments: list):
         if not self.cfg.vision_enabled or not attachments:
+            return
+        policy = self._group_policy(group)
+        if policy.get("vision_enabled") == 0:
             return
         images = [a for a in attachments
                   if str(a.get("content_type", "")).startswith("image/") and a.get("url")]
@@ -121,7 +130,9 @@ class VisionEngine:
             self.store.log_action("vision-ok", group, member, summary[:90], True, detail[:200])
             return
 
-        action = self.cfg.vision_action
+        policy = self._group_policy(group)
+        action = policy.get("vision_action") or self.cfg.vision_action
+        minutes = int(policy.get("vision_minutes") or 0) or self.cfg.vision_minutes
         results = []
         ok_all = True
         if action in ("recall", "recall_mute") and message_id:
@@ -134,8 +145,9 @@ class VisionEngine:
                 results.append(f"recall 失败: {exc.code} {exc.message}")
         if action in ("mute", "recall_mute") and member:
             try:
-                st, _ = self.api.mute_member(group, member, self.cfg.vision_minutes)
-                results.append(f"mute {self.cfg.vision_minutes}min HTTP {st}")
+                st, _ = self.api.mute_member(group, member, minutes)
+                self.store.add_mute(group, member, minutes, source="vision")
+                results.append(f"mute {minutes}min HTTP {st}")
             except ApiError as exc:
                 ok_all = False
                 results.append(f"mute 失败: {exc.code} {exc.message}")

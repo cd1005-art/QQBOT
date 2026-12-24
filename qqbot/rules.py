@@ -140,6 +140,7 @@ class Engine:
         if action in ("mute", "recall_mute") and member:
             try:
                 st, _ = self.api.mute_member(group, member, minutes)
+                self.store.add_mute(group, member, minutes, source="rule")
                 results.append(f"mute {minutes}min HTTP {st}")
             except ApiError as exc:
                 ok_all = False

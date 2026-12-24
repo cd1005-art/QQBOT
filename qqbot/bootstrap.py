@@ -17,6 +17,7 @@ from .api import QQOpenAPI
 from .auth import TokenManager
 from .chat import ChatEngine
 from .config import Config
+from .flood import FloodEngine
 from .moderation import VisionEngine
 from .panel import build_server as build_panel
 from .rules import Engine
@@ -24,25 +25,33 @@ from .scheduler import Scheduler
 from .sign import Signer
 from .store import Store
 from .webhook import _Pipeline, _Server, _Handler
+from .welcome import WelcomeEngine
 
 
 def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
-    """构造三个事件引擎与消息分发回调（不启动线程）。"""
+    """构造事件引擎与分发回调（不启动线程）。"""
     engine = Engine(cfg, store, api)
     chat = ChatEngine(cfg, store, api)
     vision = VisionEngine(cfg, store, api)
+    flood = FloodEngine(cfg, store, api)
+    welcome = WelcomeEngine(cfg, store, api)
 
     def on_message(event: str, data: dict):
         group = data.get("group_openid") or ""
         member = ((data.get("author") or {}).get("member_openid")
                   or (data.get("author") or {}).get("id") or "")
-        # 规则、图片审核只针对群聊；对话引擎群聊私聊都处理
+        # 规则、图片审核、刷屏检测只针对群聊；对话引擎群聊私聊都处理
         if group:
             engine.submit(group, member, data.get("id") or "", data.get("content") or "")
             vision.submit(group, member, data.get("id") or "", data.get("attachments") or [])
+            flood.submit(group, member, data.get("id") or "", data.get("content") or "")
         chat.submit(event, data)
 
-    return engine, chat, vision, on_message
+    def on_event(event: str, data: dict):
+        if event == "GROUP_MEMBER_ADD":
+            welcome.handle_member_add(data)
+
+    return engine, chat, vision, flood, welcome, on_message, on_event
 
 
 def run_server(cfg: Config, store: Store, signer: "Signer | None"):
@@ -50,10 +59,11 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
     api = QQOpenAPI(cfg, tokens)
 
-    engine, chat, vision, on_message = bind_engines(cfg, store, api)
+    engine, chat, vision, flood, welcome, on_message, on_event = bind_engines(cfg, store, api)
 
     pipeline = _Pipeline(store, verbose=cfg.log_events,
-                         on_message=on_message if cfg.has_credentials() else None)
+                         on_message=on_message if cfg.has_credentials() else None,
+                         on_event=on_event if cfg.has_credentials() else None)
     httpd = _Server((cfg.listen_host, cfg.listen_port), _Handler, cfg, signer, pipeline)
     scheduler = None
     try:

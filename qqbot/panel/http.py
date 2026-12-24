@@ -172,6 +172,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/setting"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.store.get_group_setting(g)})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/policy"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_policy(g)})
             elif path == "/panel/api/settings":
                 self._json({"ok": True, "data": p.settings()})
             elif path == "/panel/api/joins":
@@ -398,6 +401,28 @@ class _Handler(BaseHTTPRequestHandler):
             p.cfg.dry_run = enable
             p.store.log_action("dry-run", None, None, json.dumps({"enable": enable}), True, "changed")
             self._json({"ok": True, "data": {"dry_run": enable}})
+            return
+
+        if path == "/panel/api/groups/policy":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.save_group_policy(body)})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/disposals/revert":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.disposal_revert(body)})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
         if path == "/panel/api/action":

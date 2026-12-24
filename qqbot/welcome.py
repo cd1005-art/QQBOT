@@ -1,0 +1,52 @@
+"""入群欢迎：GROUP_MEMBER_ADD 事件 → 按群策略发欢迎消息（文案支持 {name} 占位）。
+
+设计要点：
+1. 文案来自群策略 welcome_text；welcome_enabled=0 时不发。
+2. 成员是机器人（bot=true）时不欢迎，避免两个机器人互相刷。
+3. 仅走被动回复/直接发送均可：成员刚入群，机器人主动消息开关由群主控制，
+   发送失败只记日志，不影响其他流程。
+4. dry_run 生效：只写审计，不实际发送。
+"""
+
+from __future__ import annotations
+
+from .api import ApiError, QQOpenAPI
+from .config import Config
+from .store import Store
+
+
+class WelcomeEngine:
+    def __init__(self, cfg: Config, store: Store, api: QQOpenAPI):
+        self.cfg = cfg
+        self.store = store
+        self.api = api
+
+    def handle_member_add(self, data: dict) -> None:
+        group = data.get("group_openid") or ""
+        member = (data.get("member_openid") or (data.get("member") or {}).get("member_openid")
+                  or data.get("op_member_openid") or "")
+        if not group or not member:
+            return
+        if data.get("bot") is True:
+            return
+        policy = self.store.get_group_policy(group)
+        if not policy.get("welcome_enabled"):
+            return
+        text = (policy.get("welcome_text") or "").strip()
+        if not text:
+            return
+        name = data.get("username") or data.get("member_nickname") or "新成员"
+        content = text.replace("{name}", name)
+
+        if self.cfg.dry_run:
+            self.store.log_action("welcome", group, member,
+                                  f'{{"content": "{content[:80]}"}}', False, "dry_run 锁定，未发送")
+            return
+        try:
+            st, _ = self.api.send_message(group, content)
+            self.store.log_action("welcome", group, member,
+                                  f'{{"content": "{content[:80]}"}}', True, f"HTTP {st}")
+        except ApiError as exc:
+            self.store.log_action("welcome", group, member,
+                                  f'{{"content": "{content[:80]}"}}', False, f"{exc.code} {exc.message}")
+            print(f"[welcome] 发送失败 群={group[:8]}…: {exc}", flush=True)

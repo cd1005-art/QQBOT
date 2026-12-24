@@ -24,10 +24,11 @@ from .store import Store
 class _Pipeline:
     """接收线程 → 队列 → 单写线程，SQLite 只有一个写者，避免锁竞争。"""
 
-    def __init__(self, store: Store, verbose: bool = True, on_message=None):
+    def __init__(self, store: Store, verbose: bool = True, on_message=None, on_event=None):
         self.store = store
         self.verbose = verbose
         self.on_message = on_message
+        self.on_event = on_event
         self.q: queue.Queue = queue.Queue(maxsize=20000)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="writer", daemon=True)
@@ -62,6 +63,11 @@ class _Pipeline:
                     self.on_message(event, data)
                 except Exception as exc:
                     print(f"[rules] 提交失败: {type(exc).__name__}: {exc}", flush=True)
+            if self.on_event:
+                try:
+                    self.on_event(event, data)
+                except Exception as exc:
+                    print(f"[hook] 事件处理失败 {event}: {type(exc).__name__}: {exc}", flush=True)
 
     def stop(self):
         self._stop.set()

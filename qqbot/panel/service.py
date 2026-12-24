@@ -484,6 +484,95 @@ class PanelService:
         _, data = self.api.join_strategies(cursor, limit)
         return data or {}
 
+    # ---------------- 群级策略中心 ----------------
+
+    def group_policy(self, g: str) -> dict:
+        policy = self.store.get_group_policy(g)
+        policy["group_openid"] = g
+        policy["pending_mutes"] = [dict(r) for r in self.store.pending_mutes(g, 20)]
+        return policy
+
+    def save_group_policy(self, body: dict) -> dict:
+        g = (body.get("group") or "").strip()
+        if not g:
+            raise ValueError("缺少 group")
+        patch: dict = {}
+        ints = {"flood_window_sec": (3, 600), "flood_max_msgs": (0, 100),
+                "flood_repeat": (0, 50), "flood_mute_minutes": (1, 43200),
+                "vision_minutes": (0, 43200)}
+        bools = {"flood_enabled", "welcome_enabled"}
+        for k in bools:
+            if k in body:
+                patch[k] = 1 if body[k] else 0
+        for k, (lo, hi) in ints.items():
+            if k in body and body[k] not in (None, ""):
+                val = int(body[k])
+                if not lo <= val <= hi:
+                    raise ValueError(f"{k} 取值 {lo}~{hi}")
+                patch[k] = val
+        if "flood_action" in body:
+            if body["flood_action"] not in ("mute", "recall_mute"):
+                raise ValueError("flood_action 只能是 mute 或 recall_mute")
+            patch["flood_action"] = body["flood_action"]
+        if "vision_enabled" in body and body["vision_enabled"] not in (None, "", -1, 0, 1):
+            raise ValueError("vision_enabled 只能是 -1(跟随全局)/0/1")
+        if "vision_enabled" in body and body["vision_enabled"] not in (None, ""):
+            patch["vision_enabled"] = int(body["vision_enabled"])
+        if "vision_action" in body:
+            act = str(body["vision_action"] or "")
+            if act not in ("", "recall", "mute", "recall_mute", "none"):
+                raise ValueError("vision_action 只能是 空/recall/mute/recall_mute/none")
+            patch["vision_action"] = act
+        if "welcome_text" in body:
+            txt = str(body["welcome_text"] or "").strip()
+            if len(txt) > 400:
+                raise ValueError("欢迎文案不超过 400 字")
+            patch["welcome_text"] = txt
+        if "join_approval" in body:
+            if body["join_approval"] not in ("manual", "auto"):
+                raise ValueError("join_approval 只能是 manual 或 auto")
+            patch["join_approval"] = body["join_approval"]
+        if not patch:
+            raise ValueError("没有可保存的策略字段")
+        self.store.update_group_policy(g, patch)
+        self.store.log_action("group-policy", g, None,
+                              json.dumps(patch, ensure_ascii=False), True, "saved")
+        return self.group_policy(g)
+
+    # ---------------- 处置误判标记与回滚 ----------------
+
+    def disposal_revert(self, body: dict) -> dict:
+        """标记误判并执行回滚（解禁 / 不再恢复已撤回消息）。"""
+        did = int(body.get("id") or 0)
+        if not did:
+            raise ValueError("缺少处置记录 id")
+        row = self.store.get_disposal(did)
+        if not row:
+            raise ValueError("处置记录不存在")
+        if row["reverted"]:
+            raise ValueError("该处置已回滚过")
+        if self.cfg.dry_run:
+            raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
+        action = row["action"] or ""
+        done: list[str] = []
+        failed: list[str] = []
+        g, m = row["group_openid"], row["member_openid"]
+        if ("mute" in action) and m and g:
+            try:
+                st, _ = self.api.unmute_member(g, m)
+                self.store.clear_mutes(g, m)
+                done.append(f"unmute HTTP {st}")
+            except ApiError as exc:
+                failed.append(f"unmute 失败: {exc.code} {exc.message}")
+        if not done and not failed:
+            # 纯撤回类处置：撤回无法恢复，仅标记误判
+            done.append("已标记误判（撤回类处置不可恢复）")
+        self.store.mark_disposal_mistaken(did, True, reverted=bool(done and not failed))
+        self.store.log_action("disposal-revert", g, m,
+                              json.dumps({"disposal_id": did, "action": action}, ensure_ascii=False),
+                              not failed, "; ".join(done + failed))
+        return {"id": did, "reverted": not failed, "done": done, "failed": failed}
+
     # ---------------- 兼容入口：写操作委托给 actions.py ----------------
 
     def action(self, name: str, p: dict) -> dict:

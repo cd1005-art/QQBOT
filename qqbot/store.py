@@ -143,6 +143,17 @@ CREATE TABLE IF NOT EXISTS group_settings (
     note         TEXT,
     updated_at   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mutes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_openid  TEXT NOT NULL,
+    member_openid TEXT NOT NULL,
+    minutes       INTEGER NOT NULL,
+    source        TEXT NOT NULL,              -- rule / vision / flood / manual
+    expires_at    INTEGER NOT NULL,
+    done          INTEGER NOT NULL DEFAULT 0, -- 0 待解禁 / 1 已解禁 / 2 已主动解除
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mutes_due ON mutes(done, expires_at);
 """
 
 
@@ -166,6 +177,16 @@ class Store:
                 conn.execute("ALTER TABLE chat_history ADD COLUMN kind TEXT")
             if "scene" not in ccols:
                 conn.execute("ALTER TABLE chat_history ADD COLUMN scene TEXT")
+            dcols = [r["name"] for r in conn.execute("PRAGMA table_info(disposals)").fetchall()]
+            if "mistaken" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN mistaken INTEGER NOT NULL DEFAULT 0")
+            if "mistaken_at" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN mistaken_at INTEGER")
+            if "reverted" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN reverted INTEGER NOT NULL DEFAULT 0")
+            gcols = [r["name"] for r in conn.execute("PRAGMA table_info(group_settings)").fetchall()]
+            if "policy" not in gcols:
+                conn.execute("ALTER TABLE group_settings ADD COLUMN policy TEXT")
 
     @contextmanager
     def _conn(self):
@@ -407,6 +428,102 @@ class Store:
                 "ON CONFLICT(group_openid) DO UPDATE SET auto_rules=excluded.auto_rules, "
                 "updated_at=excluded.updated_at",
                 (group_openid, int(enabled), int(time.time())))
+
+    # ---------------- 群级策略（JSON，字段缺省视为默认） ----------------
+
+    POLICY_DEFAULTS = {
+        "flood_enabled": 0,          # 刷屏检测开关
+        "flood_window_sec": 10,      # 统计窗口（秒）
+        "flood_max_msgs": 0,         # 窗口内消息数超过即判定（0=关闭）
+        "flood_repeat": 0,           # 连续重复条数阈值（0=关闭）
+        "flood_mute_minutes": 10,    # 刷屏禁言时长
+        "flood_action": "mute",      # mute | recall_mute
+        "vision_enabled": -1,        # -1 跟随全局 / 0 关闭 / 1 开启
+        "vision_action": "",         # 空 = 跟随全局
+        "vision_minutes": 0,         # 0 = 跟随全局
+        "welcome_enabled": 0,        # 进群欢迎开关
+        "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
+        "join_approval": "manual",   # manual | auto（面板侧人工/可疑转人工策略标记）
+    }
+
+    def get_group_policy(self, group_openid: str) -> dict:
+        import json as _json
+        with self._conn() as conn:
+            row = conn.execute("SELECT policy FROM group_settings WHERE group_openid=?",
+                               (group_openid,)).fetchone()
+        out = dict(self.POLICY_DEFAULTS)
+        if row and row["policy"]:
+            try:
+                out.update(_json.loads(row["policy"]) or {})
+            except Exception:
+                pass
+        return out
+
+    def update_group_policy(self, group_openid: str, patch: dict) -> dict:
+        import json as _json
+        cur = self.get_group_policy(group_openid)
+        cur.update(patch or {})
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO group_settings(group_openid, policy, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(group_openid) DO UPDATE SET policy=excluded.policy, "
+                "updated_at=excluded.updated_at",
+                (group_openid, _json.dumps(cur, ensure_ascii=False), int(time.time())))
+        return cur
+
+    # ---------------- 禁言到期表（定时解禁） ----------------
+
+    def add_mute(self, group_openid: str, member_openid: str, minutes: int,
+                 source: str = "manual", expires_at: int | None = None) -> int:
+        now = int(time.time())
+        expires = expires_at or (now + max(1, int(minutes)) * 60)
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO mutes(group_openid, member_openid, minutes, source, expires_at, created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (group_openid, member_openid, int(minutes), source, expires, now))
+            return cur.lastrowid
+
+    def due_mutes(self, now: int) -> list[sqlite3.Row]:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM mutes WHERE done=0 AND expires_at<=? ORDER BY expires_at", (now,)).fetchall()
+
+    def mark_mute_done(self, mute_id: int, state: int = 1):
+        with self._conn() as conn:
+            conn.execute("UPDATE mutes SET done=? WHERE id=?", (state, mute_id))
+
+    def clear_mutes(self, group_openid: str, member_openid: str):
+        """手动解禁时把未到期的记录一并标记为已解除（避免到点又解一次）。"""
+        with self._conn() as conn:
+            conn.execute("UPDATE mutes SET done=2 WHERE group_openid=? AND member_openid=? AND done=0",
+                         (group_openid, member_openid))
+
+    def pending_mutes(self, group_openid: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
+        sql = ("SELECT m.*, mb.nickname FROM mutes m LEFT JOIN members mb "
+               "ON mb.group_openid=m.group_openid AND mb.member_openid=m.member_openid "
+               "WHERE m.done=0")
+        args: list = []
+        if group_openid:
+            sql += " AND m.group_openid=?"
+            args.append(group_openid)
+        sql += " ORDER BY m.expires_at LIMIT ?"
+        args.append(limit)
+        with self._conn() as conn:
+            return conn.execute(sql, tuple(args)).fetchall()
+
+    # ---------------- 处置误判标记 / 回滚 ----------------
+
+    def get_disposal(self, did: int) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute("SELECT * FROM disposals WHERE id=?", (did,)).fetchone()
+
+    def mark_disposal_mistaken(self, did: int, mistaken: bool = True, reverted: bool = False):
+        with self._conn() as conn:
+            conn.execute("UPDATE disposals SET mistaken=?, mistaken_at=? WHERE id=?",
+                         (int(mistaken), int(time.time()), did))
+            if reverted:
+                conn.execute("UPDATE disposals SET reverted=1 WHERE id=?", (did,))
 
     # ---------------- 对话 ----------------
 

@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import json
 import queue
-import re
 import threading
 import time
 
+from . import matching
 from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
@@ -78,15 +78,7 @@ class Engine:
 
     @staticmethod
     def matches(rule: dict, text: str) -> bool:
-        pattern = rule.get("pattern") or ""
-        if not pattern:
-            return False
-        if rule.get("match_type") == "regex":
-            try:
-                return re.search(pattern, text) is not None
-            except re.error:
-                return False
-        return pattern.lower() in text.lower()
+        return matching.matches(rule, text)
 
     def _dedup(self, key: str) -> bool:
         now = time.time()

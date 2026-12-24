@@ -105,12 +105,23 @@ class QQOpenAPI:
         return self.request("GET", f"/v2/groups/{group_openid}/join_request_list",
                             params={"cursor": cursor, "limit": limit})
 
-    def approval_join(self, group_openid: str, member_openid: str, action: str = "approve"):
+    def approval_join(self, group_openid: str, member_openid: str, action: str = "approve",
+                      join_request_id: str | None = None, reject_reason: str | None = None,
+                      add_to_blacklist: bool = False):
+        """审批入群申请。join_request_id 可选（官方文档标注建议回传）。"""
         if action not in ("approve", "decline"):
             raise ValueError("action 只能是 approve 或 decline")
+        body: dict = {"op": action}
+        if join_request_id:
+            body["join_request_id"] = join_request_id
+        if action == "decline":
+            if reject_reason:
+                body["reject_reason"] = reject_reason
+            if add_to_blacklist:
+                body["add_to_member_blacklist"] = True
         return self.request(
             "POST", f"/v2/groups/{group_openid}/approval_join_request/{member_openid}",
-            {"op": action})
+            body)
 
     def send_message(self, group_openid: str, content: str,
                      msg_id: str | None = None, msg_seq: int = 1):

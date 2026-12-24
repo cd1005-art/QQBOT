@@ -94,7 +94,7 @@ class ChatEngine:
 
     def _handled_by_reply_rule(self, group: str, content: str) -> bool:
         """回复类规则优先：避免同一条消息既被规则回又被模型回。"""
-        from .rules import Engine
+        from . import matching
         if not self.store:
             return False
         for row in self.store.list_rules(enabled_only=True):
@@ -114,7 +114,7 @@ class ChatEngine:
                 params = {}
             if not (params.get("reply") or "").strip():
                 continue
-            if Engine.matches(rule, content):
+            if matching.matches(rule, content):
                 return True
         return False
 

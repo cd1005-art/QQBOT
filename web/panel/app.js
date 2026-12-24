@@ -268,7 +268,7 @@ async function viewGroups() {
 }
 
 const GROUP_TABS = [["overview", "概览"], ["members", "成员"], ["messages", "消息"],
-  ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
+  ["joins", "入群申请"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
 
 const PERM_LABEL = { remove_member: "移出成员", recall_others_message: "撤回他人消息", at_all_members: "@全体成员" };
 const ROLE_LABEL = { member: "普通成员", admin: "管理员", owner: "群主" };
@@ -284,6 +284,7 @@ async function loadGroup() {
   if (state.gtab === "overview") return groupOverview(g);
   if (state.gtab === "members") return groupMembers(g);
   if (state.gtab === "messages") return groupMessages(g);
+  if (state.gtab === "joins") return groupJoins(g);
   if (state.gtab === "announces") return groupAnnounces(g);
   if (state.gtab === "blacklist") return groupBlacklist(g);
   if (state.gtab === "disposal") return groupDisposal(g);
@@ -372,14 +373,15 @@ function platTable(d) {
   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
   return `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
       <th style="width:200px">平台成员</th><th>member_openid</th><th style="width:86px">角色</th>
-      <th style="width:150px">入群时间</th><th style="width:130px">操作</th></tr></thead><tbody>
+      <th style="width:150px">入群时间</th><th style="width:230px">操作</th></tr></thead><tbody>
       ${rows.map(m => `<tr>
         <td>${who(m.username, m.member_openid)}${m.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
         <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
         <td><span class="badge ${roleCls(m.member_role)}">${ROLE_LABEL[m.member_role] || esc(m.member_role || "-")}</span></td>
         <td style="color:var(--muted);font-size:12px">${esc(m.joined_at || "-")}</td>
         <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
-            <button class="btn sm bad" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
+            <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
+            <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
     ${d.next_cursor ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">还有下一页（next_cursor=${esc(d.next_cursor)}）</div>` : ""}`;
 }
@@ -445,7 +447,7 @@ function membersTable(rows) {
   if (!rows.length) return empty("暂无成员记录", "等群成员发一条消息");
   return `<table><thead><tr><th style="width:200px">成员</th><th>member_openid</th>
     <th style="width:64px">发言</th><th style="width:110px">首次出现</th>
-    <th style="width:90px">最近</th><th style="width:150px">操作</th></tr></thead><tbody>
+    <th style="width:90px">最近</th><th style="width:210px">操作</th></tr></thead><tbody>
     ${rows.map(m => `<tr data-k="${esc((m.member_openid + " " + (m.nickname || "")).toLowerCase())}">
       <td>${who(m.nickname, m.member_openid)}</td>
       <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
@@ -453,7 +455,8 @@ function membersTable(rows) {
       <td style="color:var(--muted);font-size:12px">${m.first_seen ? ts(m.first_seen, false) : "-"}</td>
       <td style="color:var(--muted)">${ago(m.last_seen)}</td>
       <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
-          <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button></td></tr>`).join("")}
+          <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button>
+          <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button></td></tr>`).join("")}
   </tbody></table>`;
 }
 function filterMembers() {
@@ -466,6 +469,59 @@ function askMute(member) {
   const n = parseInt(min, 10);
   if (!n || n < 1 || n > 43200) return toast("时长无效", "bad");
   act("mute", { member, minutes: n });
+}
+
+function askKick(member) {
+  act("kick", { member });
+}
+
+/* ---------------- 入群申请（人工审批） ---------------- */
+
+const SRC_LABEL = { self_apply: "主动申请", invited: "被邀请" };
+const METHOD_LABEL = { verify_message: "验证消息", admin_review_qa: "问答" };
+
+async function groupJoins(g, cursor = "") {
+  $("#gbody").innerHTML = skeleton(3);
+  const j = await api(`/panel/api/joins?group=${encodeURIComponent(g)}&limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+  if (!j.ok) {
+    $("#gbody").innerHTML = `<div class="panel-b"><div class="badge warn">${esc(j.error)}</div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">拉取入群申请需要机器人是群管理员。</div></div>`;
+    return;
+  }
+  const d = j.data || {}, rows = d.list || [];
+  if (!rows.length) {
+    $("#gbody").innerHTML = empty("暂无待审入群申请", "有人申请加群且开启了审核时会出现在这里");
+    return;
+  }
+  $("#gbody").innerHTML = `<div class="flush"><table><thead><tr>
+      <th style="width:170px">申请人</th><th>申请信息</th><th style="width:110px">来源</th>
+      <th style="width:150px">申请时间</th><th style="width:150px">操作</th></tr></thead><tbody>
+      ${rows.map(r => {
+        const v = r.verify_info || {};
+        const msg = v.verify_message || (v.review_qa_list || []).map(q => `${q.question}：${q.answer}`).join("；");
+        return `<tr>
+          <td>${who(r.username, r.member_openid)}${r.bot ? ' <span class="badge warn">机器人</span>' : ""}</td>
+          <td>${msg ? esc(msg) : '<span style="color:var(--muted)">-</span>'}
+            ${r.risk_tips ? `<div class="mt8"><span class="badge warn" title="platform risk hint">${esc(r.risk_tips)}</span></div>` : ""}
+            <div class="mono" style="font-size:11px;color:var(--muted)">${esc(r.member_openid)}</div></td>
+          <td><span class="badge info">${SRC_LABEL[r.apply_source] || esc(r.apply_source || "-")}</span></td>
+          <td style="color:var(--muted);font-size:12px">${esc(r.apply_at || "-")}</td>
+          <td><button class="btn sm pri" onclick="approveJoin('${esc(r.member_openid)}','approve','${esc(r.join_request_id || "")}')">通过</button>
+              <button class="btn sm bad" onclick="approveJoin('${esc(r.member_openid)}','decline','${esc(r.join_request_id || "")}')">拒绝</button></td></tr>`;
+      }).join("")}
+    </tbody></table></div>
+    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" onclick="groupJoins(state.group,'${esc(d.next_cursor)}')">下一页</button></div>` : ""}`;
+}
+
+async function approveJoin(member, op, joinRequestId) {
+  if (!state.group) return toast("请先选择群", "bad");
+  const label = op === "approve" ? "通过入群申请" : "拒绝入群申请";
+  const ok = await confirmBox(`确认${label}`, `目标群：${state.group}\n成员：${member}`, op === "decline");
+  if (!ok) return;
+  const j = await api("/panel/api/action", { method: "POST",
+    body: JSON.stringify({ action: "approve", group: state.group, member, op, join_request_id: joinRequestId }) });
+  if (j.ok) { toast(`${label}成功`, "ok"); groupJoins(state.group); }
+  else toast(`${label}失败：${j.error}`, "bad");
 }
 
 async function groupMessages(g) {

@@ -33,6 +33,9 @@ COMPOSE_DIR = "/www/server/panel/data/compose/QQBOT"
 CONTAINER = "qqbot"
 PANEL_PORT = 18901
 WEBHOOK_PORT = 18900
+# nginx 直接吐 /panel/ 静态文件，不走容器；每次部署必须同步，否则公网看到旧版前端
+SITE_PANEL_DIR = "/www/wwwroot/qqbot.oddpp.com/panel"
+LOCAL_PANEL_DIR = ROOT / "web" / "panel"
 
 
 def connect() -> paramiko.SSHClient:
@@ -62,6 +65,63 @@ def state(c) -> dict:
     return {"image": img, "status": status, "health": health, "panel": panel, "webhook": hook}
 
 
+def static_status(c) -> tuple[int, int]:
+    """返回 (不一致文件数, 远端文件数)。"""
+    sftp = c.open_sftp()
+    diff = 0
+    total = 0
+    try:
+        for f in sorted(LOCAL_PANEL_DIR.iterdir()):
+            if not f.is_file():
+                continue
+            total += 1
+            try:
+                with sftp.open(f"{SITE_PANEL_DIR}/{f.name}", "rb") as rf:
+                    if rf.read() != f.read_bytes():
+                        diff += 1
+            except IOError:
+                diff += 1
+    finally:
+        sftp.close()
+    return diff, total
+
+
+def sync_static(c) -> int:
+    """把本地 web/panel/* 上传到 nginx 站点目录（先备份旧文件）。"""
+    sftp = c.open_sftp()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    files = sorted(f for f in LOCAL_PANEL_DIR.iterdir() if f.is_file())
+    changed = 0
+    try:
+        try:
+            sftp.stat(SITE_PANEL_DIR)
+        except IOError:
+            sftp.mkdir(SITE_PANEL_DIR)
+        for f in files:
+            remote = f"{SITE_PANEL_DIR}/{f.name}"
+            local_bytes = f.read_bytes()
+            same = False
+            try:
+                with sftp.open(remote, "rb") as rf:
+                    same = rf.read() == local_bytes
+            except IOError:
+                same = False
+            if same:
+                continue
+            try:
+                sftp.rename(remote, f"{remote}.bak-{stamp}")
+            except IOError:
+                pass
+            with sftp.open(remote, "wb") as rf:
+                rf.write(local_bytes)
+            changed += 1
+        # 权限：nginx worker 为 www
+        c.exec_command(f"chown -R www:www {SITE_PANEL_DIR} && chmod 644 {SITE_PANEL_DIR}/*")[1].channel.recv_exit_status()
+    finally:
+        sftp.close()
+    return changed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只查看状态")
@@ -78,6 +138,8 @@ def main() -> int:
         print(f"  状态   {s['status']} / {s['health']}")
         print(f"  面板   HTTP {s['panel']}")
         print(f"  回调   HTTP {s['webhook']}")
+        diff, total = static_status(c)
+        print(f"  静态   {total - diff}/{total} 一致" + ("" if diff == 0 else f"（{diff} 个待同步，需执行部署）"))
         c.close()
         return 0
 
@@ -137,6 +199,9 @@ def main() -> int:
     if not ok:
         print("\n未通过健康检查，可用 --logs 查看原因")
         return 1
+
+    changed = sync_static(c)
+    print(f"\n静态文件同步：{changed} 个文件更新 → {SITE_PANEL_DIR}")
     print("\n更新完成")
     return 0
 

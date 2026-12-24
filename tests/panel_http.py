@@ -75,6 +75,21 @@ class FakeApi:
         self._hit("update_strategy_whitelist", sid, op, users)
         return 200, {"strategy_id": sid, "whitelist_user_count": len(users)}
 
+    def join_requests(self, g, cursor="", limit=20):
+        self._hit("join_requests", g, cursor, limit)
+        return 200, {"list": [{"member_openid": "M9", "username": "申请者",
+                               "join_request_id": "JR1", "apply_source": "self_apply",
+                               "verify_info": {"method": "verify_message", "verify_message": "你好"}}],
+                     "next_cursor": ""}
+
+    def approval_join(self, g, m, action="approve", join_request_id=None, **kw):
+        self._hit("approval_join", g, m, action, join_request_id)
+        return 200, {}
+
+    def kick_members(self, g, members, blacklist=False):
+        self._hit("kick_members", g, tuple(members), blacklist)
+        return 200, {"fail_openids": []}
+
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
@@ -147,6 +162,20 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/join-strategies/delete", {
             "strategy_id": "st_1"}, cookie=cookie)
         assert st == 200 and fake.calls[-1] == ("delete_join_strategy", "st_1"), (st, j)
+
+        st, j, _ = call("GET", "/panel/api/joins?group=G1&limit=20", cookie=cookie)
+        assert st == 200 and j["data"]["list"][0]["member_openid"] == "M9", (st, j)
+        assert fake.calls[-1] == ("join_requests", "G1", "", 20), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/action", {
+            "action": "approve", "group": "G1", "member": "M9",
+            "op": "decline", "join_request_id": "JR1"}, cookie=cookie)
+        assert st == 200, (st, j)
+        assert fake.calls[-1] == ("approval_join", "G1", "M9", "decline", "JR1"), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/action", {
+            "action": "kick", "group": "G1", "member": "M9"}, cookie=cookie)
+        assert st == 200, (st, j)
 
         # 11253 → 友好提示
         fake.fail_11253 = True

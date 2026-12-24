@@ -13,6 +13,7 @@ import sys
 from datetime import datetime, timedelta
 
 from . import config as config_mod
+from .config import Config
 from .api import CST, MAX_KICK_BATCH, MAX_MUTE_MINUTES, ApiError, QQOpenAPI, rfc3339
 from .auth import AuthError, TokenManager
 from .sign import Signer
@@ -217,8 +218,8 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.cmd
     try:
         if cmd == "serve":
-            from . import webhook as webhook_mod
-            webhook_mod.serve(cfg, store, signer)
+            from .bootstrap import run_server
+            run_server(cfg, store, signer)
             return 0
 
         if cmd == "check":

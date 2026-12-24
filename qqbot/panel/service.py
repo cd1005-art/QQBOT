@@ -1,0 +1,496 @@
+"""面板业务服务层：只做数据查询与配置读写，不碰 HTTP。
+
+分层位置：panel/http.py（HTTP/路由/登录） → panel/service.py（本模块） →
+actions.py（群管理写操作） / star.py（点星门槛） / qqbot.api（OpenAPI）。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import time
+
+from .. import cfgedit
+from ..actions import run_group_action, run_strategy_action
+from ..api import ApiError, QQOpenAPI, friendly_error
+from ..auth import AuthError, TokenManager
+from ..config import Config
+from ..imagegen import ImageGenClient
+from ..llm import LLMClient
+from ..scheduler import CronError, next_after, parse as cron_parse
+from ..star import StarService
+from ..store import Store
+
+SESSION_TTL = 12 * 3600
+
+
+class PanelService:
+    def __init__(self, cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI):
+        self.cfg = cfg
+        self.store = store
+        self.tokens = tokens
+        self.api = api
+        self._key = hashlib.sha256((cfg.app_secret or "no-secret").encode()).digest()
+        self._title_fail: dict[str, float] = {}
+        self.star = StarService(cfg, store)
+
+    def issue(self) -> str:
+        exp = str(int(time.time()) + SESSION_TTL).encode()
+        sig = hmac.new(self._key, exp, hashlib.sha256).hexdigest()[:32].encode()
+        return base64.urlsafe_b64encode(exp + b"." + sig).decode()
+
+    def valid(self, token: str) -> bool:
+        try:
+            raw = base64.urlsafe_b64decode(token.encode())
+            exp, sig = raw.split(b".", 1)
+            if int(exp) < time.time():
+                return False
+            return hmac.compare_digest(sig, hmac.new(self._key, exp, hashlib.sha256).hexdigest()[:32].encode())
+        except Exception:
+            return False
+
+    def overview(self) -> dict:
+        info = {}
+        try:
+            _, me = self.api.bot_self()
+            info = {"name": me.get("username"), "id": me.get("id"), "avatar": me.get("avatar")}
+        except (ApiError, AuthError) as exc:
+            info = {"name": "未连接", "error": str(exc)}
+        return {
+            "bot": info,
+            "stats": self.store.stats(),
+            "dry_run": self.cfg.dry_run,
+            "sandbox": self.cfg.sandbox,
+            "groups": [dict(r) for r in self.store.list_groups()[:10]],
+            "events": [dict(r) for r in self.store.event_stream(12)],
+            "types": [dict(r) for r in self.store.event_types()[:10]],
+            "hourly": self.store.hourly_messages(None, 24),
+        }
+
+    def sync_group_titles(self, limit: int = 8):
+        """群名只能查 info 接口拿到，拉过就缓存；失败记 10 分钟，避免每次加载都重试。"""
+        now = time.time()
+        for g in self.store.groups_missing_title(limit):
+            if now - self._title_fail.get(g, 0) < 600:
+                continue
+            try:
+                _, info = self.api.request("GET", f"/v2/groups/{g}/info")
+                title = info.get("group_name") or ""
+                if title:
+                    self.store.set_group_title(g, title)
+                else:
+                    self._title_fail[g] = now
+            except (ApiError, AuthError) as exc:
+                self._title_fail[g] = now
+                print(f"[panel] 取群名失败 {g[:8]}…: {exc}", flush=True)
+
+    def groups(self) -> list[dict]:
+        self.sync_group_titles()
+        return [dict(r) for r in self.store.list_groups()]
+
+    def group_detail(self, g: str) -> dict:
+        from .ingest import group_state
+        out: dict = {"group_openid": g, "info": None, "state": None, "error": None,
+                     "snapshot": group_state(self.store, g)}
+        try:
+            _, info = self.api.group_info(g)
+            out["info"] = info
+            self.store.set_group_title(g, info.get("group_name") or "")
+        except ApiError as exc:
+            out["error"] = friendly_error(exc)
+        try:
+            _, state = self.api.bot_state(g)
+            out["state"] = state
+        except ApiError as exc:
+            out["error"] = out["error"] or friendly_error(exc)
+        out["hourly"] = self.store.hourly_messages(g, 24)
+        out["top"] = [dict(r) for r in self.store.top_members(g, 5)]
+        out["stats"] = self.store.stats()
+        return out
+
+    def llm_settings(self) -> dict:
+        c = self.cfg
+        masked = ("*" * 10 + c.llm_api_key[-4:]) if c.llm_api_key else ""
+        return {
+            "enabled": c.llm_enabled, "base_url": c.llm_base_url, "api_key": masked,
+            "model": c.llm_model, "system": c.llm_system,
+            "max_tokens": c.llm_max_tokens, "temperature": c.llm_temperature,
+            "context_turns": c.llm_context_turns, "cooldown": c.llm_cooldown,
+            "daily_limit": c.llm_daily_limit, "trigger": c.llm_trigger,
+            "keywords": c.llm_keywords, "usage": self.store.chat_usage_today(),
+            "reply_at_user": c.reply_at_user,
+        }
+
+    def save_llm(self, body: dict) -> dict:
+        """整段一次性写盘：多次 patch 会产生「读-改-写」竞态，已出过事故。"""
+        c = self.cfg
+        items: dict = {}
+
+        if "base_url" in body:
+            c.llm_base_url = str(body["base_url"]).strip() or c.llm_base_url
+            items["base_url"] = c.llm_base_url
+        key = (body.get("api_key") or "").strip()
+        if key and not key.startswith("****"):
+            c.llm_api_key = key
+            items["api_key"] = key
+        if "model" in body:
+            c.llm_model = str(body["model"]).strip() or c.llm_model
+            items["model"] = c.llm_model
+        if "system" in body:
+            c.llm_system = str(body["system"]).strip() or c.llm_system
+            items["system"] = c.llm_system
+        if "trigger" in body:
+            trig = str(body["trigger"])
+            if trig not in ("at", "all"):
+                raise ValueError("trigger 只能是 at 或 all")
+            c.llm_trigger = trig
+            items["trigger"] = trig
+        for field_name, attr, cast in (
+                ("max_tokens", "llm_max_tokens", int), ("temperature", "llm_temperature", float),
+                ("context_turns", "llm_context_turns", int), ("cooldown", "llm_cooldown", int),
+                ("daily_limit", "llm_daily_limit", int)):
+            if field_name in body:
+                val = cast(body[field_name])
+                setattr(c, attr, val)
+                items[field_name] = val
+        if "keywords" in body:
+            kws = [k.strip() for k in str(body["keywords"]).replace("，", ",").split(",") if k.strip()]
+            c.llm_keywords = kws
+            items["keywords"] = kws
+        if "enabled" in body:
+            c.llm_enabled = bool(body["enabled"])
+            items["enabled"] = c.llm_enabled
+
+        if items:
+            cfgedit.patch_many(c.source_path, "llm", items)
+        self.store.log_action("llm-save", None, None,
+                              json.dumps({k: v for k, v in body.items() if k != "api_key"},
+                                         ensure_ascii=False), True, "saved")
+        return self.llm_settings()
+
+    def llm_test(self, prompt: str) -> dict:
+        if not self.cfg.llm_api_key:
+            raise ValueError("未配置 api_key")
+        client = LLMClient(self.cfg.llm_base_url, self.cfg.llm_api_key, self.cfg.llm_model,
+                           max_tokens=self.cfg.llm_max_tokens,
+                           temperature=self.cfg.llm_temperature, timeout=30)
+        answer, tokens = client.chat([
+            {"role": "system", "content": self.cfg.llm_system},
+            {"role": "user", "content": prompt},
+        ])
+        return {"answer": answer, "tokens": tokens, "model": self.cfg.llm_model}
+
+    def storage_settings(self) -> dict:
+        c = self.cfg
+        st = self.store.image_stats()
+        st["enabled"] = c.storage_enabled
+        st["base_url"] = c.storage_base_url
+        st["has_token"] = bool(c.storage_token)
+        st["recent"] = [dict(r) for r in self.store.recent_images(8)]
+        return st
+
+    def save_storage(self, body: dict) -> dict:
+        c = self.cfg
+        if "enabled" in body:
+            c.storage_enabled = bool(body["enabled"])
+            cfgedit.patch_many(c.source_path, "storage", {"enabled": c.storage_enabled})
+            self.store.log_action("storage", None, None, json.dumps(body), True, "saved")
+        return self.storage_settings()
+
+    def imagegen_settings(self) -> dict:
+        c = self.cfg
+        masked = ("*" * 10 + c.imagegen_api_key[-4:]) if c.imagegen_api_key else ""
+        return {
+            "enabled": c.imagegen_enabled,
+            "base_url": c.imagegen_base_url,
+            "effective_base": c.imagegen_base_url or c.llm_base_url,
+            "api_key": masked,
+            "model": c.imagegen_model,
+            "size": c.imagegen_size,
+            "prefix": c.imagegen_prefix,
+        }
+
+    def save_imagegen(self, body: dict) -> dict:
+        c = self.cfg
+        items = {}
+        if "enabled" in body:
+            c.imagegen_enabled = bool(body["enabled"]); items["enabled"] = c.imagegen_enabled
+        for field, attr in (("base_url", "imagegen_base_url"), ("model", "imagegen_model"),
+                            ("size", "imagegen_size"), ("prefix", "imagegen_prefix")):
+            if field in body:
+                val = str(body[field]).strip()
+                setattr(c, attr, val)
+                items[field] = val
+        key = (body.get("api_key") or "").strip()
+        if key and not key.startswith("****"):
+            c.imagegen_api_key = key
+            items["api_key"] = key
+        if items:
+            cfgedit.patch_many(c.source_path, "imagegen", items)
+        self.store.log_action("imagegen-save", None, None,
+                              json.dumps({k: v for k, v in body.items() if k != "api_key"},
+                                         ensure_ascii=False), True, "saved")
+        return self.imagegen_settings()
+
+    def imagegen_test(self, prompt: str, size: str = "") -> dict:
+        c = self.cfg
+        client = ImageGenClient(c.imagegen_base_url or c.llm_base_url,
+                                c.imagegen_api_key or c.llm_api_key,
+                                c.imagegen_model or "", size or c.imagegen_size)
+        url, blob, kind = client.generate((c.imagegen_prefix + prompt).strip())
+        return {"kind": kind, "url": url, "bytes": len(blob or b""),
+                "model": c.imagegen_model}
+
+    def vision_settings(self) -> dict:
+        c = self.cfg
+        return {
+            "enabled": c.vision_enabled,
+            "chat_enabled": c.vision_chat_enabled,
+            "image_search": c.image_search_enabled,
+            "categories": c.image_categories,
+            "all_categories": list(__import__("qqbot.imagepick", fromlist=["CATEGORIES"]).CATEGORIES.keys()),
+            "model": c.vision_model or c.llm_model,
+            "model_custom": bool(c.vision_model),
+            "base_url": c.vision_base_url or c.llm_base_url,
+            "action": c.vision_action,
+            "minutes": c.vision_minutes,
+            "notice": c.vision_notice,
+            "prompt": c.vision_prompt,
+            "usage": {
+                "checked": len([r for r in self.store.recent_audit(200)
+                                if r["action"] in ("vision", "vision-ok")]),
+                "blocked": len([r for r in self.store.recent_disposals(200)
+                                if (r["action"] or "").startswith("vision")]),
+            },
+        }
+
+    def save_vision(self, body: dict) -> dict:
+        c = self.cfg
+        items = {}
+        if "enabled" in body:
+            c.vision_enabled = bool(body["enabled"]); items["enabled"] = c.vision_enabled
+        if "chat_enabled" in body:
+            c.vision_chat_enabled = bool(body["chat_enabled"])
+            items["chat_enabled"] = c.vision_chat_enabled
+        if "image_search" in body:
+            c.image_search_enabled = bool(body["image_search"])
+            cfgedit.patch_many(c.source_path, "image", {"search_enabled": c.image_search_enabled})
+        if "categories" in body:
+            from .imagepick import CATEGORIES
+            picked = [str(x) for x in (body.get("categories") or []) if str(x) in CATEGORIES]
+            c.image_categories = picked
+            cfgedit.patch_many(c.source_path, "image", {"categories": picked})
+        if "model" in body:
+            c.vision_model = str(body["model"]).strip(); items["model"] = c.vision_model
+        if "base_url" in body:
+            c.vision_base_url = str(body["base_url"]).strip(); items["base_url"] = c.vision_base_url
+        if "action" in body:
+            act = str(body["action"])
+            if act not in ("recall", "mute", "recall_mute", "none"):
+                raise ValueError("action 只能是 recall / mute / recall_mute / none")
+            c.vision_action = act; items["action"] = act
+        if "minutes" in body:
+            m = int(body["minutes"])
+            if not 1 <= m <= 43200:
+                raise ValueError("minutes 1~43200")
+            c.vision_minutes = m; items["minutes"] = m
+        if "notice" in body:
+            c.vision_notice = str(body["notice"]).strip(); items["notice"] = c.vision_notice
+        if "prompt" in body:
+            c.vision_prompt = str(body["prompt"]).strip(); items["prompt"] = c.vision_prompt
+        if items:
+            cfgedit.patch_many(c.source_path, "vision", items)
+        self.store.log_action("vision-save", None, None,
+                              json.dumps({k: v for k, v in body.items() if k != "api_key"},
+                                         ensure_ascii=False), True, "saved")
+        return self.vision_settings()
+
+    def setup_status(self) -> dict:
+        missing = []
+        if not self.cfg.app_id:
+            missing.append("app_id")
+        if not self.cfg.app_secret:
+            missing.append("app_secret")
+        if not self.cfg.panel_password:
+            missing.append("panel_password")
+        return {"needed": bool(missing), "missing": missing,
+                "sandbox": self.cfg.sandbox, "config": str(self.cfg.source_path)}
+
+    def do_setup(self, body: dict) -> dict:
+        if not self.setup_status()["needed"]:
+            raise PermissionError("已完成初始化，如需修改请直接编辑 config.toml")
+        app_id = (body.get("app_id") or "").strip()
+        secret = (body.get("app_secret") or "").strip()
+        password = body.get("panel_password") or ""
+        if not app_id or not secret:
+            raise ValueError("AppID 与 AppSecret 必填")
+        if len(password) < 6:
+            raise ValueError("面板密码至少 6 位")
+
+        cfgedit.patch_many(self.cfg.source_path, "bot",
+                           {"app_id": app_id, "app_secret": secret})
+        cfgedit.patch_many(self.cfg.source_path, "panel", {"password": password})
+
+        # 热生效：cfg 与 token 缓存都是同一批对象，改完不用重启
+        self.cfg.app_id = app_id
+        self.cfg.app_secret = secret
+        self.cfg.panel_password = password
+        self.tokens.app_id = app_id
+        self.tokens.app_secret = secret
+        self.tokens._token = None
+        self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
+        return {"ok": True}
+
+    def create_rule(self, body: dict) -> dict:
+        name = (body.get("name") or "").strip()
+        match_type = body.get("match_type") or "contains"
+        pattern = (body.get("pattern") or "").strip()
+        action = body.get("action") or "recall"
+        minutes = int(body.get("minutes") or 10)
+        reply = (body.get("reply") or "").strip()
+        groups = [g for g in (body.get("groups") or []) if g]
+        if not name or not pattern:
+            raise ValueError("名称与匹配内容必填")
+        if match_type not in ("contains", "regex"):
+            raise ValueError("match_type 只能是 contains 或 regex")
+        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply"):
+            raise ValueError("action 只能是 recall / mute / recall_mute / reply / recall_reply")
+        if action in ("reply", "recall_reply") and not reply:
+            raise ValueError("回复类规则必须填写回复内容")
+        if len(reply) > 400:
+            raise ValueError("回复内容不超过 400 字")
+        if match_type == "regex":
+            import re as _re
+            try:
+                _re.compile(pattern)
+            except _re.error as exc:
+                raise ValueError(f"正则有误: {exc}")
+        if action in ("mute", "recall_mute") and not 1 <= minutes <= 43200:
+            raise ValueError("禁言时长 1~43200 分钟")
+
+        rid = self.store.add_rule(name, match_type, pattern, action,
+                                  json.dumps({"minutes": minutes, "reply": reply}, ensure_ascii=False),
+                                  json.dumps(groups, ensure_ascii=False))
+        self.store.log_action("rule-add", None, str(rid), json.dumps(body, ensure_ascii=False), True, "created")
+        return {"id": rid}
+
+    def update_rule(self, body: dict) -> dict:
+        rid = int(body.get("id") or 0)
+        if not rid:
+            raise ValueError("缺少规则 id")
+        name = (body.get("name") or "").strip()
+        match_type = body.get("match_type") or "contains"
+        pattern = (body.get("pattern") or "").strip()
+        action = body.get("action") or "recall"
+        minutes = int(body.get("minutes") or 10)
+        reply = (body.get("reply") or "").strip()
+        groups = [g for g in (body.get("groups") or []) if g]
+        if not name or not pattern:
+            raise ValueError("名称与匹配内容必填")
+        if match_type not in ("contains", "regex"):
+            raise ValueError("match_type 只能是 contains 或 regex")
+        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply"):
+            raise ValueError("动作不合法")
+        if action in ("reply", "recall_reply") and not reply:
+            raise ValueError("回复类规则必须填写回复内容")
+        if len(reply) > 400:
+            raise ValueError("回复内容不超过 400 字")
+        if match_type == "regex":
+            import re as _re
+            try:
+                _re.compile(pattern)
+            except _re.error as exc:
+                raise ValueError(f"正则有误: {exc}")
+        if action in ("mute", "recall_mute") and not 1 <= minutes <= 43200:
+            raise ValueError("禁言时长 1~43200 分钟")
+
+        self.store.update_rule(rid, name, match_type, pattern, action,
+                               json.dumps({"minutes": minutes, "reply": reply}, ensure_ascii=False),
+                               json.dumps(groups, ensure_ascii=False))
+        self.store.log_action("rule-update", None, str(rid),
+                              json.dumps(body, ensure_ascii=False), True, "updated")
+        return {"id": rid}
+
+    def create_schedule(self, body: dict) -> dict:
+        name = (body.get("name") or "").strip()
+        cron = (body.get("cron") or "").strip()
+        text = (body.get("text") or "").strip()
+        groups = [g for g in (body.get("groups") or []) if g]
+        if not name or not cron or not text:
+            raise ValueError("名称、cron、内容都必填")
+        try:
+            cron_parse(cron)
+        except CronError as exc:
+            raise ValueError(f"cron 无效: {exc}")
+        sid = self.store.add_schedule(name, cron, text, json.dumps(groups, ensure_ascii=False))
+        nxt = next_after(cron)
+        self.store.finish_schedule(sid, nxt, "已排程")
+        self.store.log_action("schedule-add", None, str(sid), json.dumps(body, ensure_ascii=False), True, "created")
+        return {"id": sid, "next_run": nxt}
+
+    def settings(self) -> dict:
+        return {
+            "app_id": self.cfg.app_id,
+            "app_secret": ("*" * 12 + self.cfg.app_secret[-4:]) if self.cfg.app_secret else "",
+            "sandbox": self.cfg.sandbox,
+            "dry_run": self.cfg.dry_run,
+            "allowed_groups": self.cfg.allowed_groups,
+            "at_all_template": self.cfg.at_all_template,
+            "reply_at_user": self.cfg.reply_at_user,
+            "repo": self.cfg.repo,
+            "require_star": self.cfg.require_star,
+            "star_user": self.cfg.star_user,
+            "soft_prompt": self.cfg.soft_prompt,
+            "soft_interval_hours": self.cfg.soft_interval_hours,
+            "starred": self.star.checked(),
+            "is_author": self.star.is_author(),
+            "listen": f"{self.cfg.listen_host}:{self.cfg.listen_port}{self.cfg.webhook_path}",
+            "panel": f"{self.cfg.panel_host}:{self.cfg.panel_port}",
+            "db": str(self.cfg.db_path),
+            "config": str(self.cfg.source_path),
+        }
+
+    def joins(self, g: str, cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.join_requests(g, cursor, limit)
+        return data or {}
+
+    def group_announces(self, g: str, cursor: str = "", limit: int = 10) -> dict:
+        _, data = self.api.group_announces(g, cursor, limit)
+        return data or {}
+
+    def platform_members(self, g: str, cursor: str = "") -> dict:
+        """平台成员列表。只读展示，不回写 members 表（避免把 msg_count 当发言数污染）。"""
+        _, data = self.api.group_members(g, cursor)
+        return data or {}
+
+    def blacklist(self, g: str, cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.member_blacklist(g, cursor, limit)
+        return data or {}
+
+    def strategies(self, cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.join_strategies(cursor, limit)
+        return data or {}
+
+    # ---------------- 兼容入口：写操作委托给 actions.py ----------------
+
+    def action(self, name: str, p: dict) -> dict:
+        return run_group_action(self.cfg, self.store, self.api, name, p)
+
+    def strategy_action(self, name: str, p: dict) -> dict:
+        return run_strategy_action(self.cfg, self.store, self.api, name, p)
+
+    # ---------------- Star 门槛（委托 StarService） ----------------
+
+    def star_status(self, force: bool = False) -> dict:
+        return self.star.status(force)
+
+    def star_checked(self):
+        return self.star.checked()
+
+    def star_prompt(self) -> dict:
+        return self.star.prompt()
+
+    def is_author(self) -> bool:
+        return self.star.is_author()

@@ -1,0 +1,455 @@
+"""面板 HTTP 层：路由、登录 Cookie、JSON 响应。业务全部委托 PanelService。"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .. import cfgedit
+from ..api import ApiError, QQOpenAPI, friendly_error
+from ..auth import AuthError, TokenManager
+from ..config import Config
+from ..imagegen import GenError
+from ..llm import LLMError
+from ..scheduler import next_after
+from ..store import Store
+from .service import SESSION_TTL, PanelService
+
+STATIC = Path(__file__).resolve().parent.parent.parent / "web" / "panel"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "qqbot-panel/0.3"
+
+    def log_message(self, fmt, *args):
+        return
+
+    @property
+    def panel(self) -> PanelService:
+        return self.server.panel
+
+    # ---------- 工具 ----------
+
+    def _send(self, code: int, body: bytes, ctype="application/json; charset=utf-8", cookie=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode())
+
+    def _cookie_token(self) -> str:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                if k == "qqbot_sid":
+                    return v
+        return ""
+
+    def _authed(self) -> bool:
+        return self.panel.valid(self._cookie_token())
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}")
+        except json.JSONDecodeError:
+            return {}
+
+    # ---------- 路由 ----------
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+
+        if path in ("/panel", "/panel/", "/panel/index.html"):
+            html = (STATIC / "index.html").read_bytes()
+            self._send(200, html, "text/html; charset=utf-8")
+            return
+        if path.startswith("/panel/") and not path.startswith("/panel/api/"):
+            name = path[len("/panel/"):] or "index.html"
+            f = (STATIC / name).resolve()
+            if f.is_file() and str(f).startswith(str(STATIC.resolve())):
+                ctype = {"css": "text/css; charset=utf-8",
+                         "js": "application/javascript; charset=utf-8",
+                         "html": "text/html; charset=utf-8"}.get(f.suffix.lstrip("."), "application/octet-stream")
+                self._send(200, f.read_bytes(), ctype)
+            else:
+                self._send(404, b"not found", "text/plain")
+            return
+        if path == "/panel/api/health":
+            self._json({"ok": True, "panel": True})
+            return
+        if path == "/panel/api/star":
+            self._json({"ok": True, "data": self.panel.star_status()})
+            return
+        if path == "/panel/api/prompt/star":
+            self._json({"ok": True, "data": self.panel.star_prompt()})
+            return
+        if path == "/panel/api/setup/status":
+            self._json({"ok": True, "data": self.panel.setup_status()})
+            return
+
+        if not path.startswith("/panel/api/"):
+            self._send(404, b"not found", "text/plain")
+            return
+        if not self._authed():
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return
+
+        p = self.panel
+        try:
+            if path == "/panel/api/overview":
+                self._json({"ok": True, "data": p.overview()})
+            elif path == "/panel/api/groups":
+                self._json({"ok": True, "data": p.groups()})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/platform-members"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.platform_members(g, qs.get("cursor", [""])[0])})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/announces"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_announces(
+                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["10"])[0]), 50))})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/blacklist"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.blacklist(
+                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["20"])[0]), 100))})
+            elif path == "/panel/api/join-strategies":
+                self._json({"ok": True, "data": p.strategies(
+                    qs.get("cursor", [""])[0], min(int(qs.get("limit", ["50"])[0]), 100))})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/members"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": [dict(r) for r in p.store.list_members(g, 200)]})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/messages"):
+                g = path.split("/")[4]
+                q = qs.get("q", [""])[0]
+                n = int(qs.get("limit", ["50"])[0])
+                rows = (p.store.search_messages(g, q, n) if q else p.store.messages(g, n))
+                self._json({"ok": True, "data": [dict(r) for r in rows]})
+            elif path == "/panel/api/events":
+                t = qs.get("type", [None])[0]
+                n = int(qs.get("limit", ["50"])[0])
+                self._json({"ok": True, "data": [dict(r) for r in p.store.event_stream(n, t)]})
+            elif path == "/panel/api/audit":
+                self._json({"ok": True, "data": [dict(r) for r in p.store.recent_audit(int(qs.get("limit", ["50"])[0]))]})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/stats"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_detail(g)})
+            elif path == "/panel/api/storage":
+                self._json({"ok": True, "data": p.storage_settings()})
+            elif path == "/panel/api/imagegen":
+                self._json({"ok": True, "data": p.imagegen_settings()})
+            elif path == "/panel/api/vision":
+                self._json({"ok": True, "data": p.vision_settings()})
+            elif path == "/panel/api/vision/results":
+                self._json({"ok": True, "data": [dict(r) for r in
+                                                 p.store.recent_disposals(int(qs.get("limit", ["30"])[0]))]})
+            elif path == "/panel/api/llm":
+                self._json({"ok": True, "data": p.llm_settings()})
+            elif path == "/panel/api/chat":
+                self._json({"ok": True, "data": [dict(r) for r in
+                                                 p.store.recent_chats(int(qs.get("limit", ["40"])[0]))]})
+            elif path == "/panel/api/rules":
+                self._json({"ok": True, "data": [dict(r) for r in p.store.list_rules()]})
+            elif path == "/panel/api/disposals":
+                self._json({"ok": True, "data": [dict(r) for r in
+                                                 p.store.recent_disposals(int(qs.get("limit", ["60"])[0]))]})
+            elif path == "/panel/api/schedules":
+                self._json({"ok": True, "data": [dict(r) for r in p.store.list_schedules()]})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/setting"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.store.get_group_setting(g)})
+            elif path == "/panel/api/settings":
+                self._json({"ok": True, "data": p.settings()})
+            elif path == "/panel/api/joins":
+                self._json({"ok": True, "data": p.joins(
+                    qs.get("group", [""])[0], qs.get("cursor", [""])[0],
+                    min(int(qs.get("limit", ["20"])[0]), 100))})
+            elif path == "/panel/api/me":
+                self._json({"ok": True, "data": {"dry_run": p.cfg.dry_run,
+                                                 "allowed_groups": p.cfg.allowed_groups}})
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+        except ApiError as exc:
+            self._json({"ok": False, "error": friendly_error(exc)}, 400)
+        except AuthError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:
+            self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        p = self.panel
+
+        if path == "/panel/api/prompt/star/dismiss":
+            p.store.set_kv("star_prompt_at", str(int(time.time())))
+            self._json({"ok": True, "data": p.star_prompt()})
+            return
+
+        if path == "/panel/api/star/check":
+            self._json({"ok": True, "data": p.star_status(force=True)})
+            return
+
+        if path == "/panel/api/setup":
+            try:
+                self._json(p.do_setup(self._body()))
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/login":
+            body = self._body()
+            if not p.cfg.panel_password:
+                self._json({"ok": False, "error": "未设置 panel.password，拒绝登录"}, 503)
+                return
+            given = str(body.get("password", "")).strip()
+            # 按字节比较：str 版在遇到非 ASCII 密码时会抛 TypeError
+            if not hmac.compare_digest(given.encode("utf-8"),
+                                       p.cfg.panel_password.encode("utf-8")):
+                self._json({"ok": False, "error": "密码错误"}, 403)
+                return
+            cookie = (f"qqbot_sid={p.issue()}; Path=/panel; HttpOnly; "
+                      f"SameSite=Lax; Max-Age={SESSION_TTL}")
+            self._send(200, json.dumps({"ok": True}).encode(), cookie=cookie)
+            return
+
+        if not self._authed():
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return
+
+        if path == "/panel/api/storage":
+            self._json({"ok": True, "data": p.save_storage(self._body())})
+            return
+
+        if path == "/panel/api/imagegen":
+            try:
+                self._json({"ok": True, "data": p.save_imagegen(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/imagegen/test":
+            body = self._body()
+            prompt = (body.get("prompt") or "一只橘猫").strip()
+            try:
+                self._json({"ok": True, "data": p.imagegen_test(prompt, body.get("size") or "")})
+            except GenError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/vision":
+            try:
+                self._json({"ok": True, "data": p.save_vision(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/llm":
+            try:
+                self._json({"ok": True, "data": p.save_llm(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/llm/test":
+            body = self._body()
+            prompt = (body.get("prompt") or "你好，用一句话介绍你自己").strip()
+            try:
+                self._json({"ok": True, "data": p.llm_test(prompt)})
+            except LLMError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/rules":
+            try:
+                self._json({"ok": True, "data": p.create_rule(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/rules/update":
+            try:
+                self._json({"ok": True, "data": p.update_rule(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/rules/toggle":
+            body = self._body()
+            p.store.set_rule_enabled(int(body.get("id") or 0), bool(body.get("enabled")))
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/rules/delete":
+            body = self._body()
+            p.store.delete_rule(int(body.get("id") or 0))
+            p.store.log_action("rule-del", None, str(body.get("id")), "{}", True, "deleted")
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/rules/test":
+            body = self._body()
+            from .rules import Engine as _E
+            rule = {"match_type": body.get("match_type") or "contains",
+                    "pattern": body.get("pattern") or ""}
+            text = body.get("text") or ""
+            try:
+                hit = _E.matches(rule, text)
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
+                return
+            self._json({"ok": True, "data": {"hit": hit}})
+            return
+
+        if path == "/panel/api/schedules":
+            try:
+                self._json({"ok": True, "data": p.create_schedule(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/schedules/toggle":
+            body = self._body()
+            sid = int(body.get("id") or 0)
+            enabled = bool(body.get("enabled"))
+            p.store.set_schedule_enabled(sid, enabled)
+            if enabled:
+                for r in p.store.list_schedules():
+                    if r["id"] == sid:
+                        p.store.finish_schedule(sid, next_after(r["cron"]), r["last_result"] or "已排程")
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/schedules/delete":
+            body = self._body()
+            p.store.delete_schedule(int(body.get("id") or 0))
+            p.store.log_action("schedule-del", None, str(body.get("id")), "{}", True, "deleted")
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/groups/auto-rules":
+            body = self._body()
+            g = body.get("group") or ""
+            if not g:
+                self._json({"ok": False, "error": "缺少 group"}, 400)
+                return
+            p.store.set_group_auto_rules(g, bool(body.get("enabled")))
+            p.store.log_action("group-auto-rules", g, None,
+                               json.dumps({"enabled": body.get("enabled")}), True, "changed")
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/settings/allowed-groups":
+            body = self._body()
+            groups = [str(g).strip() for g in (body.get("groups") or []) if str(g).strip()]
+            cfgedit.patch_many(p.cfg.source_path, "safety", {"allowed_groups": groups})
+            p.cfg.allowed_groups = groups
+            p.store.log_action("whitelist", None, None,
+                               json.dumps({"groups": groups}, ensure_ascii=False), True, "saved")
+            self._json({"ok": True, "data": {"allowed_groups": groups}})
+            return
+
+        if path == "/panel/api/settings/reply-at":
+            body = self._body()
+            enable = bool(body.get("enable"))
+            cfgedit.patch_many(p.cfg.source_path, "reply", {"at_user": enable})
+            p.cfg.reply_at_user = enable
+            p.store.log_action("reply-at", None, None, json.dumps({"enable": enable}), True, "changed")
+            self._json({"ok": True, "data": {"at_user": enable}})
+            return
+
+        if path == "/panel/api/settings/password":
+            body = self._body()
+            old, new = str(body.get("old") or "").strip(), str(body.get("new") or "").strip()
+            if not hmac.compare_digest(old.encode("utf-8"),
+                                       p.cfg.panel_password.encode("utf-8")):
+                self._json({"ok": False, "error": "原密码不正确"}, 403)
+                return
+            if len(new) < 6:
+                self._json({"ok": False, "error": "新密码至少 6 位"}, 400)
+                return
+            cfgedit.patch(p.cfg.source_path, "panel", "password", new)
+            p.cfg.panel_password = new
+            p.store.log_action("panel-password", None, None, "{}", True, "changed")
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/settings/dry-run":
+            body = self._body()
+            enable = bool(body.get("enable"))
+            cfgedit.patch(p.cfg.source_path, "safety", "dry_run", enable)
+            p.cfg.dry_run = enable
+            p.store.log_action("dry-run", None, None, json.dumps({"enable": enable}), True, "changed")
+            self._json({"ok": True, "data": {"dry_run": enable}})
+            return
+
+        if path == "/panel/api/action":
+            body = self._body()
+            try:
+                data = p.action(body.get("action", ""), body)
+                self._json({"ok": True, "data": data})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            except AuthError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+            return
+
+        if path.startswith("/panel/api/join-strategies/"):
+            name = path.rsplit("/", 1)[-1]
+            try:
+                data = p.strategy_action(name, self._body())
+                self._json({"ok": True, "data": data})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            except AuthError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+            return
+
+        self._json({"ok": False, "error": "not found"}, 404)
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, handler, panel: PanelService):
+        super().__init__(addr, handler)
+        self.panel = panel
+
+
+def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI) -> ThreadingHTTPServer:
+    """构造面板服务（不启动），由主进程负责线程与关停。"""
+    panel = PanelService(cfg, store, tokens, api)
+    httpd = _Server((cfg.panel_host, cfg.panel_port), _Handler, panel)
+    if not cfg.panel_password:
+        print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)
+    return httpd

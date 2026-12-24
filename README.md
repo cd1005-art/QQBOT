@@ -201,7 +201,7 @@ python -m qqbot serve                # 同时启动 webhook(18900) 与面板(189
 docker compose pull && docker compose up -d
 ```
 
-宝塔容器编排页面也可以点「重新部署」。想固定版本就把 `latest` 换成具体 tag（如 `v1.0.3`）。
+宝塔容器编排页面也可以点「重新部署」。想固定版本就把 `latest` 换成具体 tag（如 `v1.1.0`）。
 
 ### 方式 B：进程守护管理器（不用 Docker）
 

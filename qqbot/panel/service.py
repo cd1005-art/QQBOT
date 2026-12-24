@@ -573,6 +573,129 @@ class PanelService:
                               not failed, "; ".join(done + failed))
         return {"id": did, "reverted": not failed, "done": done, "failed": failed}
 
+    # ---------------- 自定义菜单 / 指令面板 ----------------
+
+    def _guard_write(self):
+        if self.cfg.dry_run:
+            raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
+
+    def get_menu(self) -> dict:
+        _, data = self.api.get_menu()
+        return data or {}
+
+    def save_menu(self, body: dict) -> dict:
+        """覆盖全局自定义菜单（仅单聊）。校验官方限制：最多 10 项、子菜单最多 5 项。"""
+        self._guard_write()
+        menu = body.get("menu")
+        if not isinstance(menu, dict):
+            raise ValueError("缺少 menu 对象")
+        items = menu.get("items") or []
+        if not isinstance(items, list):
+            raise ValueError("menu.items 必须是数组")
+        if len(items) > 10:
+            raise ValueError("菜单项最多 10 个")
+        for it in items:
+            if not isinstance(it, dict):
+                raise ValueError("菜单项必须是对象")
+            t = it.get("type")
+            if t not in ("switch", "send_message", "link", "menu"):
+                raise ValueError(f"菜单项类型不合法: {t}")
+            if not (it.get("name") or "").strip():
+                raise ValueError("菜单项缺少 name")
+            if t == "link" and not str(it.get("link") or "").startswith("https://"):
+                raise ValueError("link 必须以 https:// 开头")
+            if t == "menu":
+                subs = it.get("sub_menu_items") or []
+                if len(subs) > 5:
+                    raise ValueError("子菜单最多 5 个")
+                for sub in subs:
+                    if sub.get("type") not in ("send_message", "link"):
+                        raise ValueError("子菜单只支持 send_message / link")
+        st, data = self.api.set_menu(menu)
+        self.store.log_action("menu-save", None, None,
+                              json.dumps({"items": len(items)}, ensure_ascii=False),
+                              True, f"HTTP {st}")
+        return {"version": (data or {}).get("version"), "items": len(items)}
+
+    def panels(self, scope: str = "group", cursor: str = "", limit: int = 20) -> dict:
+        _, data = self.api.list_panels(scope, cursor, limit)
+        return data or {}
+
+    def save_panel(self, body: dict) -> dict:
+        """创建或修改指令面板（带 panel_id 为修改）。"""
+        self._guard_write()
+        panel_id = (body.get("panel_id") or "").strip()
+        scope = (body.get("scope") or "group").strip()
+        target_type = (body.get("target_type") or "all").strip()
+        if scope not in ("c2c", "group", "channel", "dm"):
+            raise ValueError("scope 只能是 c2c/group/channel/dm")
+        if target_type not in ("all", "specific"):
+            raise ValueError("target_type 只能是 all 或 specific")
+        if scope in ("channel", "dm") and target_type == "specific":
+            raise ValueError("channel/dm 场景只支持 all")
+        panel = body.get("panel")
+        if not isinstance(panel, dict):
+            raise ValueError("缺少 panel 对象")
+        items = panel.get("items") or []
+        if not isinstance(items, list) or len(items) > 20:
+            raise ValueError("panel.items 最多 20 个元素")
+        for it in items:
+            if it.get("type") not in ("command", "link"):
+                raise ValueError("面板元素 type 只能是 command 或 link")
+            if not (it.get("name") or "").strip():
+                raise ValueError("面板元素缺少 name")
+            if it.get("type") == "link" and not str(it.get("link") or "").startswith("https://"):
+                raise ValueError("link 必须以 https:// 开头")
+        if target_type == "specific":
+            gs = [x for x in (body.get("group_openids") or []) if str(x).strip()]
+            us = [x for x in (body.get("user_openids") or []) if str(x).strip()]
+            if scope == "group" and not gs:
+                raise ValueError("group + specific 需要 group_openids")
+            if scope == "c2c" and not us:
+                raise ValueError("c2c + specific 需要 user_openids")
+        if panel_id:
+            patch = {"panel": panel}
+            if body.get("target_type") is not None:
+                patch["target_type"] = target_type
+            st, data = self.api.update_panel(panel_id, patch)
+            action = "panel-update"
+        else:
+            req: dict = {"scope": scope, "target_type": target_type, "panel": panel}
+            if target_type == "specific":
+                if scope == "group":
+                    req["group_openids"] = [str(x).strip() for x in (body.get("group_openids") or [])][:20]
+                elif scope == "c2c":
+                    req["user_openids"] = [str(x).strip() for x in (body.get("user_openids") or [])][:20]
+            st, data = self.api.create_panel(req)
+            action = "panel-create"
+        self.store.log_action(action, None, panel_id or None,
+                              json.dumps({"scope": scope, "target_type": target_type,
+                                          "items": len(items)}, ensure_ascii=False),
+                              True, f"HTTP {st}")
+        return data or {}
+
+    def delete_panel(self, panel_id: str) -> dict:
+        self._guard_write()
+        if not panel_id:
+            raise ValueError("缺少 panel_id")
+        st, data = self.api.delete_panel(panel_id)
+        self.store.log_action("panel-delete", None, panel_id, "{}", True, f"HTTP {st}")
+        return data or {}
+
+    def panel_target(self, body: dict) -> dict:
+        self._guard_write()
+        panel_id = (body.get("panel_id") or "").strip()
+        if not panel_id:
+            raise ValueError("缺少 panel_id")
+        op = body.get("op") or "add"
+        gs = [str(x).strip() for x in (body.get("group_openids") or []) if str(x).strip()]
+        us = [str(x).strip() for x in (body.get("user_openids") or []) if str(x).strip()]
+        st, data = self.api.update_panel_target(panel_id, op, gs or None, us or None)
+        self.store.log_action("panel-target", None, panel_id,
+                              json.dumps({"op": op, "groups": len(gs), "users": len(us)}),
+                              True, f"HTTP {st}")
+        return data or {}
+
     # ---------------- 兼容入口：写操作委托给 actions.py ----------------
 
     def action(self, name: str, p: dict) -> dict:

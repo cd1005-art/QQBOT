@@ -86,6 +86,27 @@ class FakeApi:
         self._hit("approval_join", g, m, action, join_request_id)
         return 200, {}
 
+    def get_menu(self):
+        self._hit("get_menu"); return 200, {"menu": {"items": [{"type": "send_message", "name": "帮助", "send_message": "/help"}]}, "version": 3}
+
+    def set_menu(self, menu):
+        self._hit("set_menu", menu); return 200, {"version": 4}
+
+    def list_panels(self, scope, cursor="", limit=20):
+        self._hit("list_panels", scope); return 200, {"records": [{"panel_id": "P1", "scope": scope, "target_type": "all", "panel": {"items": [{"name": "签到", "type": "command", "desc": "每日签到"}]}}], "is_end": True}
+
+    def create_panel(self, body):
+        self._hit("create_panel", body); return 200, {"panel_id": "P2"}
+
+    def update_panel(self, pid, body):
+        self._hit("update_panel", pid, body); return 200, {}
+
+    def delete_panel(self, pid):
+        self._hit("delete_panel", pid); return 200, {}
+
+    def update_panel_target(self, pid, op, groups=None, users=None):
+        self._hit("update_panel_target", pid, op, groups, users); return 200, {}
+
     def unmute_member(self, g, m):
         self._hit("unmute_member", g, m)
         return 200, {}
@@ -222,6 +243,37 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/disposals/revert", {"id": did}, cookie=cookie)
         assert st == 200 and j["data"]["reverted"] is True, (st, j)
         assert fake.calls[-1] == ("unmute_member", "G1", "M1"), fake.calls[-1]
+
+        st, j, _ = call("GET", "/panel/api/menu", cookie=cookie)
+        assert st == 200 and j["data"]["menu"]["items"][0]["name"] == "帮助", (st, j)
+
+        st, j, _ = call("POST", "/panel/api/menu", {"menu": {"items": [
+            {"type": "send_message", "name": "帮助", "send_message": "/help"}]}}, cookie=cookie)
+        assert st == 200 and j["data"]["version"] == 4, (st, j)
+        assert fake.calls[-1][0] == "set_menu", fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/menu", {"menu": {"items": [
+            {"type": "link", "name": "x", "link": "http://bad"}]}}, cookie=cookie)
+        assert st == 400 and "https://" in j["error"], (st, j)
+
+        st, j, _ = call("GET", "/panel/api/panels?scope=group", cookie=cookie)
+        assert st == 200 and j["data"]["records"][0]["panel_id"] == "P1", (st, j)
+
+        st, j, _ = call("POST", "/panel/api/panels/save", {"scope": "group", "target_type": "all",
+            "panel": {"items": [{"name": "签到", "desc": "每日签到", "type": "command"}]}}, cookie=cookie)
+        assert st == 200 and j["data"]["panel_id"] == "P2", (st, j)
+        assert fake.calls[-1][0] == "create_panel", fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/panels/save", {"panel_id": "P1", "scope": "group",
+            "panel": {"items": [{"name": "签到2", "type": "command"}]}}, cookie=cookie)
+        assert st == 200 and fake.calls[-1][:2] == ("update_panel", "P1"), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/panels/target", {"panel_id": "P1", "op": "add",
+            "group_openids": ["G1"]}, cookie=cookie)
+        assert st == 200 and fake.calls[-1][:4] == ("update_panel_target", "P1", "add", ["G1"]), fake.calls[-1]
+
+        st, j, _ = call("POST", "/panel/api/panels/delete", {"panel_id": "P1"}, cookie=cookie)
+        assert st == 200 and fake.calls[-1] == ("delete_panel", "P1"), (st, j)
 
         # 11253 → 友好提示
         fake.fail_11253 = True

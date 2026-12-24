@@ -176,6 +176,12 @@ class _Handler(BaseHTTPRequestHandler):
                     and len(path.split("/")) == 6:
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_policy(g)})
+            elif path == "/panel/api/menu":
+                self._json({"ok": True, "data": p.get_menu()})
+            elif path == "/panel/api/panels":
+                self._json({"ok": True, "data": p.panels(
+                    qs.get("scope", ["group"])[0], qs.get("cursor", [""])[0],
+                    min(int(qs.get("limit", ["20"])[0]), 50))})
             elif path == "/panel/api/settings":
                 self._json({"ok": True, "data": p.settings()})
             elif path == "/panel/api/joins":
@@ -402,6 +408,27 @@ class _Handler(BaseHTTPRequestHandler):
             p.cfg.dry_run = enable
             p.store.log_action("dry-run", None, None, json.dumps({"enable": enable}), True, "changed")
             self._json({"ok": True, "data": {"dry_run": enable}})
+            return
+
+        if path in ("/panel/api/menu", "/panel/api/panels/save", "/panel/api/panels/delete",
+                    "/panel/api/panels/target"):
+            body = self._body()
+            try:
+                if path == "/panel/api/menu":
+                    data = p.save_menu(body)
+                elif path == "/panel/api/panels/save":
+                    data = p.save_panel(body)
+                elif path == "/panel/api/panels/delete":
+                    data = p.delete_panel(str(body.get("panel_id") or ""))
+                else:
+                    data = p.panel_target(body)
+                self._json({"ok": True, "data": data})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
         if path == "/panel/api/groups/policy":

@@ -19,6 +19,7 @@ CST = timezone(timedelta(hours=8))
 MAX_MUTE_MINUTES = 30 * 24 * 60
 MAX_KICK_BATCH = 20
 MAX_RETRIES = 2
+PANEL_SCOPES = ("c2c", "group", "channel", "dm")
 
 
 class ApiError(RuntimeError):
@@ -286,6 +287,52 @@ class QQOpenAPI:
         return self.request(
             "POST", f"/v2/groups/join_approval_strategy/{strategy_id}/whitelist_users",
             {"op": op, "whitelist_users": users})
+
+
+    # ---------------- 自定义菜单 / 指令面板（2026-08 能力） ----------------
+
+    def get_menu(self):
+        return self.request("GET", "/v2/menu")
+
+    def set_menu(self, menu: dict):
+        """覆盖全局自定义菜单（仅 C2C 单聊场景）。menu 形如 {"items": [...]}。"""
+        return self.request("PUT", "/v2/menu", {"menu": menu or {}})
+
+    def list_panels(self, scope: str, cursor: str = "", limit: int = 20):
+        if scope not in PANEL_SCOPES:
+            raise ValueError(f"scope 只能是 {'/'.join(PANEL_SCOPES)}")
+        return self.request("GET", "/v2/panels",
+                            params={"scope": scope, "cursor": cursor, "limit": limit})
+
+    def get_panel(self, panel_id: str):
+        return self.request("GET", f"/v2/panels/{panel_id}")
+
+    def create_panel(self, body: dict):
+        return self.request("POST", "/v2/panels", body)
+
+    def update_panel(self, panel_id: str, body: dict):
+        return self.request("PUT", f"/v2/panels/{panel_id}", body)
+
+    def delete_panel(self, panel_id: str):
+        return self.request("DELETE", f"/v2/panels/{panel_id}")
+
+    def update_panel_target(self, panel_id: str, op: str, group_openids: list[str] | None = None,
+                            user_openids: list[str] | None = None):
+        """specific 模式面板增删关联群/用户，单次最多 20 个。"""
+        if op not in ("add", "del"):
+            raise ValueError("op 只能是 add 或 del")
+        body: dict = {"op": op}
+        if group_openids:
+            if len(group_openids) > 20:
+                raise ValueError("单次最多 20 个群")
+            body["group_openids"] = group_openids
+        if user_openids:
+            if len(user_openids) > 20:
+                raise ValueError("单次最多 20 个用户")
+            body["user_openids"] = user_openids
+        if len(body) == 1:
+            raise ValueError("需要 group_openids 或 user_openids")
+        return self.request("PUT", f"/v2/panels/{panel_id}/target", body)
 
 
 ERR_NO_PERMISSION = 11253

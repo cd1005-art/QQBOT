@@ -306,12 +306,12 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/panel/api/rules/test":
             body = self._body()
-            from .rules import Engine as _E
+            from ..matching import matches as _matches
             rule = {"match_type": body.get("match_type") or "contains",
                     "pattern": body.get("pattern") or ""}
             text = body.get("text") or ""
             try:
-                hit = _E.matches(rule, text)
+                hit = _matches(rule, text)
             except Exception as exc:
                 self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
                 return

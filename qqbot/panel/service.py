@@ -91,7 +91,7 @@ class PanelService:
         return [dict(r) for r in self.store.list_groups()]
 
     def group_detail(self, g: str) -> dict:
-        from .ingest import group_state
+        from ..ingest import group_state
         out: dict = {"group_openid": g, "info": None, "state": None, "error": None,
                      "snapshot": group_state(self.store, g)}
         try:
@@ -278,7 +278,7 @@ class PanelService:
             c.image_search_enabled = bool(body["image_search"])
             cfgedit.patch_many(c.source_path, "image", {"search_enabled": c.image_search_enabled})
         if "categories" in body:
-            from .imagepick import CATEGORIES
+            from ..imagepick import CATEGORIES
             picked = [str(x) for x in (body.get("categories") or []) if str(x) in CATEGORIES]
             c.image_categories = picked
             cfgedit.patch_many(c.source_path, "image", {"categories": picked})

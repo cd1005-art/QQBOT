@@ -195,12 +195,13 @@ def main() -> int:
         print()
         run(c, f"docker logs --tail 15 {CONTAINER} 2>&1")
 
-    c.close()
     if not ok:
+        c.close()
         print("\n未通过健康检查，可用 --logs 查看原因")
         return 1
 
     changed = sync_static(c)
+    c.close()
     print(f"\n静态文件同步：{changed} 个文件更新 → {SITE_PANEL_DIR}")
     print("\n更新完成")
     return 0

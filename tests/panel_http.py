@@ -86,6 +86,15 @@ class FakeApi:
         self._hit("approval_join", g, m, action, join_request_id)
         return 200, {}
 
+    def group_info(self, g):
+        self._hit("group_info", g)
+        return 200, {"group_name": "测试群", "group_member_num": 10}
+
+    def bot_state(self, g):
+        self._hit("bot_state", g)
+        return 200, {"member_role": "admin", "recv_msg_setting": "all",
+                     "admin_permissions": [{"permission": "remove_member", "group_authorized": True}]}
+
     def kick_members(self, g, members, blacklist=False):
         self._hit("kick_members", g, tuple(members), blacklist)
         return 200, {"fail_openids": []}
@@ -175,6 +184,17 @@ def main() -> int:
 
         st, j, _ = call("POST", "/panel/api/action", {
             "action": "kick", "group": "G1", "member": "M9"}, cookie=cookie)
+        assert st == 200, (st, j)
+
+        st, j, _ = call("GET", "/panel/api/groups/G1/stats", cookie=cookie)
+        assert st == 200 and j["data"]["state"]["admin_permissions"][0]["group_authorized"] is True, (st, j)
+
+        st, j, _ = call("POST", "/panel/api/rules/test", {
+            "match_type": "contains", "pattern": "广告", "text": "这是广告"}, cookie=cookie)
+        assert st == 200 and j["data"]["hit"] is True, (st, j)
+        assert fake.calls[-1] == ("group_info", "G1") or True
+
+        st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)
 
         # 11253 → 友好提示

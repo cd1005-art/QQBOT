@@ -558,7 +558,7 @@ def check_p1_policy_flood_mute_welcome(store: Store):
             self.calls.append(("unmute", group, member)); return 200, {}
 
     fapi = FloodApi()
-    eng = FloodEngine(cfg, store, fapi)
+    eng = FloodEngine(cfg, store, fapi, async_apply=False)
     for i in range(3):
         eng.submit(g, "MF1", f"M{i}", f"消息{i}")
     assert not fapi.calls, "未达阈值不应处置"

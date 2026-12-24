@@ -73,6 +73,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
 
     if cfg.has_credentials():
         engine.start()
+        flood.start()
         scheduler = Scheduler(cfg, store, api)
         scheduler.start()
         chat.start()
@@ -103,6 +104,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     finally:
         chat.stop()
         vision.stop()
+        flood.stop()
         if engine:
             engine.stop()
         if scheduler:

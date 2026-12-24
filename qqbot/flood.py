@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import queue
 import re
 import threading
 import time
@@ -26,7 +27,7 @@ _TRIM = re.compile(r"\s+")
 
 
 class FloodEngine:
-    def __init__(self, cfg: Config, store: Store, api: QQOpenAPI):
+    def __init__(self, cfg: Config, store: Store, api: QQOpenAPI, async_apply: bool = True):
         self.cfg = cfg
         self.store = store
         self.api = api
@@ -34,6 +35,27 @@ class FloodEngine:
         # group -> member -> deque[(ts, normalized_text)]
         self._msgs: dict[str, dict[str, deque]] = defaultdict(lambda: defaultdict(deque))
         self._cooldown: dict[tuple[str, str], float] = {}
+        self.async_apply = async_apply
+        self.q: queue.Queue = queue.Queue(maxsize=500)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="flood", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                group, member, message_id, policy, reason = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self._apply(group, member, message_id, policy, reason)
+            except Exception as exc:  # 单条失败不能拖垮线程
+                print(f"[flood] 处理失败: {type(exc).__name__}: {exc}", flush=True)
 
     def invalidate(self):
         """策略重载（面板改策略后无需重启）。本引擎每次直接读 store，无缓存。"""
@@ -75,7 +97,13 @@ class FloodEngine:
         with self._lock:
             self._msgs[group][member].clear()
         self._cooldown[key] = now + window
-        self._apply(group, member, message_id, policy, reason)
+        if not self.async_apply:
+            self._apply(group, member, message_id, policy, reason)
+            return
+        try:
+            self.q.put_nowait((group, member, message_id, policy, reason))
+        except queue.Full:
+            print("[flood] 队列已满，丢弃一次处置", flush=True)
 
     def _apply(self, group: str, member: str, message_id: str, policy: dict, reason: str):
         action = policy.get("flood_action") or "mute"

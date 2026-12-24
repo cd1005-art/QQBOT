@@ -433,6 +433,94 @@ def check_new_apis(store: Store):
     return "2026-12 新接口与权限事件（快照/黑名单/审批策略/dry_run）通过"
 
 
+
+
+def check_p0_permissions_and_fallback(store: Store):
+    """P0：权限前置校验 / 入群申请拒绝理由 / 成员列表 11253 降级 / 5xx 重试。"""
+    from qqbot.permissions import PermissionCache
+    from qqbot.api import ApiError, QQOpenAPI
+    from qqbot.config import Config
+
+    class StubApi:
+        def __init__(self):
+            self.calls = []
+            self.state = {"member_role": "admin", "admin_permissions": [
+                {"permission": "remove_member", "group_authorized": False},
+                {"permission": "recall_others_message", "group_authorized": True},
+                {"permission": "at_all_members", "group_authorized": True}]}
+            self.fail_state = False
+
+        def bot_state(self, g):
+            self.calls.append(("bot_state", g))
+            if self.fail_state:
+                raise ApiError(403, 11253, "无权限")
+            return 200, self.state
+
+        def kick_members(self, g, members, blacklist=False):
+            self.calls.append(("kick", g, tuple(members), blacklist)); return 200, {}
+
+        def group_members(self, g, cursor=""):
+            self.calls.append(("group_members", g, cursor))
+            raise ApiError(403, 11253, "应用无接口访问权限")
+
+        def approval_join(self, g, m, action="approve", join_request_id=None, **kw):
+            self.calls.append(("approval_join", g, m, action, join_request_id, kw)); return 200, {}
+
+    cfg = Config(app_id="a", app_secret="s", dry_run=False)
+    stub = StubApi()
+    cache = PermissionCache(stub, ttl=300)
+    from qqbot.actions import run_group_action
+    # 未授权 remove_member → 拒绝并给出可读提示，且不会调用平台 kick
+    try:
+        run_group_action(cfg, store, stub, "kick", {"group": "G9", "members": ["M1"]}, perm_cache=cache)
+        raise AssertionError("未授权的 kick 应被拦截")
+    except PermissionError as exc:
+        assert "移出成员" in str(exc), exc
+    assert not any(c[0] == "kick" for c in stub.calls), stub.calls
+    # 已授权 recall_others_message → 放行（无 message_id 时走 last_message 校验，这里直接不拦截权限）
+    assert cache.check("G9", "recall", None) is None
+    # 缓存命中：再查一次不再打 bot_state
+    before = sum(1 for c in stub.calls if c[0] == "bot_state")
+    cache.check("G9", "kick", None)
+    assert sum(1 for c in stub.calls if c[0] == "bot_state") == before, "权限缓存未命中"
+    # 事件快照兜底：bot_state 失败时用 snapshot
+    stub.fail_state = True
+    cache.invalidate()
+    snap = {"admin_permissions": [{"permission": "at_all_members", "group_authorized": False}]}
+    assert cache.check("G9", "at-all", snap) is not None
+    assert cache.check("G9", "recall", snap) is None
+
+    # 入群拒绝理由 / 拉黑字段透传
+    run_group_action(cfg, store, stub, "approve", {
+        "group": "G9", "member": "M2", "op": "decline",
+        "join_request_id": "JR1", "reject_reason": "资料不符", "add_to_blacklist": True}, perm_cache=cache)
+    last = [c for c in stub.calls if c[0] == "approval_join"][-1]
+    assert last[3] == "decline" and last[4] == "JR1", last
+    assert last[5].get("reject_reason") == "资料不符" and last[5].get("add_to_blacklist") is True, last
+
+    # members 11253 降级：PlatformService 返回 fallback + 本地活跃成员
+    store.touch_group("G_FB")
+    store.touch_member("G_FB", "M_ACTIVE", nickname="活跃哥")
+    from qqbot.panel.service import PanelService
+    svc = PanelService(cfg, store, None, stub)
+    data = svc.platform_members("G_FB")
+    assert data.get("fallback") is True and data["members"][0]["member_openid"] == "M_ACTIVE", data
+
+    # 5xx 重试：ApiError 500 应重试后成功（monkeypatch _send）
+    api = QQOpenAPI(cfg, type("T", (), {"get": staticmethod(lambda force=False: "tk")})())
+    seq = {"n": 0}
+    def fake_send(method, path, body, params, token):
+        seq["n"] += 1
+        if seq["n"] < 3:
+            raise ApiError(502, None, "bad gateway")
+        return 200, {"ok": True}
+    api._send = fake_send  # type: ignore
+    st, data2 = api.request("GET", "/v2/x", _backoff=0)
+    assert st == 200 and seq["n"] == 3, seq
+    assert data2 == {"ok": True}
+    return "P0：权限前置校验/入群拒绝理由/成员降级/5xx 重试 通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -445,6 +533,7 @@ def main() -> int:
         msg6 = check_chat(store)
         msg7 = check_reply_rule(store)
         msg8 = check_new_apis(store)
+        msg9 = check_p0_permissions_and_fallback(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -454,6 +543,7 @@ def main() -> int:
     print(msg6)
     print(msg7)
     print(msg8)
+    print(msg9)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

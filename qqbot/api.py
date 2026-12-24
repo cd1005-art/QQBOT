@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,6 +18,7 @@ CST = timezone(timedelta(hours=8))
 
 MAX_MUTE_MINUTES = 30 * 24 * 60
 MAX_KICK_BATCH = 20
+MAX_RETRIES = 2
 
 
 class ApiError(RuntimeError):
@@ -63,15 +65,36 @@ class QQOpenAPI:
             raise ApiError(0, None, f"网络错误: {exc.reason}") from None
 
     def request(self, method: str, path: str, body: dict | None = None,
-                params: dict | None = None, _retry: bool = True):
+                params: dict | None = None, _retry: bool = True,
+                _backoff: float | None = None):
+        """带凭证刷新与指数退避重试的请求入口。
+
+        重试策略对齐官方《API 调用指南》：
+        - 401/403：强制刷新 access_token 后重试一次；
+        - HTTP 5xx / code 5xxxxxxx（服务端内部错误）：最多重试 2 次，0.5s、1s 退避；
+        - 网络层错误（status=0）：仅对幂等方法（GET/DELETE）重试，避免重复发送消息。
+        """
         token = self.tokens.get()
-        try:
-            return self._send(method, path, body, params, token)
-        except ApiError as exc:
-            if exc.status in (401, 403) and _retry:
-                self.tokens.get(force=True)
-                return self.request(method, path, body, params, _retry=False)
-            raise
+        delay = 0.5 if _backoff is None else _backoff
+        attempts = 0
+        while True:
+            try:
+                return self._send(method, path, body, params, token)
+            except ApiError as exc:
+                if exc.status in (401, 403) and _retry:
+                    self.tokens.get(force=True)
+                    return self.request(method, path, body, params,
+                                        _retry=False, _backoff=_backoff)
+                server_err = (exc.status >= 500 or (isinstance(exc.code, int)
+                                                    and 50000000 <= exc.code <= 59999999))
+                net_err = exc.status == 0 and method.upper() in ("GET", "DELETE")
+                if (server_err or net_err) and attempts < MAX_RETRIES:
+                    attempts += 1
+                    if delay > 0:
+                        time.sleep(delay * (2 ** (attempts - 1)))
+                    token = self.tokens.get()
+                    continue
+                raise
 
     # ---------------- 群管理 ----------------
 

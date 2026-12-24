@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 from .api import CST, MAX_MUTE_MINUTES, ApiError, QQOpenAPI, rfc3339
 from .config import Config
+from .permissions import PermissionCache
 from .store import Store
 
 
@@ -32,12 +33,31 @@ def _guard_group(cfg: Config, group: str):
         raise PermissionError(f"群 {group} 不在 allowed_groups 白名单")
 
 
+_perm_caches: dict[int, PermissionCache] = {}
+
+
+def _perm_cache(api: QQOpenAPI) -> PermissionCache:
+    key = id(api)
+    cache = _perm_caches.get(key)
+    if cache is None:
+        cache = PermissionCache(api)
+        _perm_caches[key] = cache
+    return cache
+
+
 def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
-                     name: str, p: dict) -> dict:
+                     name: str, p: dict, perm_cache: PermissionCache | None = None) -> dict:
     """单个群内的管理写操作。"""
     _guard_dry_run(cfg)
     g = p.get("group") or ""
     _guard_group(cfg, g)
+
+    # 权限前置校验：有明确 bot_state 数据且未授权时，直接给出可读提示，不等平台报错
+    cache = perm_cache or _perm_cache(api)
+    from .ingest import group_state as _group_state
+    denied = cache.check(g, name, snapshot=_group_state(store, g))
+    if denied:
+        raise PermissionError(denied)
 
     if name == "recall":
         mid = p.get("message_id") or ""
@@ -114,8 +134,14 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
         if act not in ("approve", "decline"):
             raise ValueError("op 只能是 approve 或 decline")
         join_request_id = p.get("join_request_id") or None
-        st, _ = api.approval_join(g, m, act, join_request_id=join_request_id)
-        store.log_action("approve", g, m, json.dumps({"op": act}), True, f"HTTP {st}")
+        reject_reason = (p.get("reject_reason") or "").strip() or None
+        add_black = bool(p.get("add_to_blacklist"))
+        st, _ = api.approval_join(g, m, act, join_request_id=join_request_id,
+                                  reject_reason=reject_reason, add_to_blacklist=add_black)
+        store.log_action("approve", g, m,
+                         json.dumps({"op": act, "reason": reject_reason or "",
+                                     "blacklist": add_black}, ensure_ascii=False),
+                         True, f"HTTP {st}")
         return {"status": st}
 
     if name == "kick":

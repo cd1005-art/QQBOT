@@ -461,9 +461,20 @@ class PanelService:
         return data or {}
 
     def platform_members(self, g: str, cursor: str = "") -> dict:
-        """平台成员列表。只读展示，不回写 members 表（避免把 msg_count 当发言数污染）。"""
-        _, data = self.api.group_members(g, cursor)
-        return data or {}
+        """平台成员列表。只读展示，不回写 members 表（避免把 msg_count 当发言数污染）。
+
+        平台返回 11253（白名单未开）时降级：返回本地最近 24h 活跃成员，前端可继续操作。
+        """
+        from ..api import ERR_NO_PERMISSION
+        try:
+            _, data = self.api.group_members(g, cursor)
+            return data or {}
+        except ApiError as exc:
+            if exc.code != ERR_NO_PERMISSION:
+                raise
+            rows = [dict(r) for r in self.store.recent_active_members(g, hours=24, limit=30)]
+            return {"members": rows, "next_cursor": "", "fallback": True,
+                    "reason": "平台成员列表接口未开通（11253），已降级为最近 24 小时活跃成员"}
 
     def blacklist(self, g: str, cursor: str = "", limit: int = 20) -> dict:
         _, data = self.api.member_blacklist(g, cursor, limit)

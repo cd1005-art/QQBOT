@@ -594,6 +594,20 @@ class Store:
                 "WHERE m.group_openid=? ORDER BY m.created_at DESC LIMIT ?",
                 (group_openid, limit)).fetchall()
 
+    def recent_active_members(self, group_openid: str, hours: int = 24,
+                              limit: int = 30) -> list[sqlite3.Row]:
+        """平台成员列表不可用（11253）时的降级：最近 N 小时发过言的成员。"""
+        since = int(time.time()) - hours * 3600
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT mb.member_openid, mb.nickname, mb.msg_count, mb.last_seen, "
+                "COUNT(x.message_id) AS recent_msgs FROM members mb "
+                "LEFT JOIN messages x ON x.group_openid=mb.group_openid "
+                "AND x.member_openid=mb.member_openid AND x.created_at>=? "
+                "WHERE mb.group_openid=? AND mb.last_seen>=? "
+                "GROUP BY mb.member_openid ORDER BY mb.last_seen DESC LIMIT ?",
+                (since, group_openid, since, limit)).fetchall()
+
     def event_stream(self, limit: int = 50, event_type: str | None = None) -> list[sqlite3.Row]:
         sql = "SELECT event_type, group_openid, payload, received_at FROM raw_events"
         args: tuple = ()

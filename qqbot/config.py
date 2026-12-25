@@ -99,6 +99,9 @@ class Config:
     ssh_port: int = 22
     ssh_user: str = "root"
     ssh_pass: str = ""
+    # 插件目录扫描（默认关闭；启用后加载 dir 下的 *.py）
+    plugins_enabled: bool = False
+    plugins_dir: Path = ROOT / "plugins"
 
     def has_credentials(self) -> bool:
         return bool(self.app_id and self.app_secret)
@@ -127,6 +130,7 @@ def load(path: str | Path | None = None) -> Config:
     imagegen = raw.get("imagegen", {})
     storage = raw.get("storage", {})
     about = raw.get("about", {})
+    plugins = raw.get("plugins", {})
 
     app_id = os.getenv("QQBOT_APP_ID") or bot.get("app_id", "")
     app_secret = os.getenv("QQBOT_APP_SECRET") or bot.get("app_secret", "")
@@ -208,4 +212,8 @@ def load(path: str | Path | None = None) -> Config:
         ssh_port=int(srv.get("port", 22)),
         ssh_user=os.getenv("QQBOT_SSH_USER") or str(srv.get("user", "root")),
         ssh_pass=os.getenv("QQBOT_SSH_PASS") or str(srv.get("password", "")),
+        plugins_enabled=bool(plugins.get("enabled", False)),
+        plugins_dir=(Path(str(plugins.get("dir", "plugins")))
+                     if Path(str(plugins.get("dir", "plugins"))).is_absolute()
+                     else ROOT / str(plugins.get("dir", "plugins"))),
     )

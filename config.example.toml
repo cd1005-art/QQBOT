@@ -123,3 +123,9 @@ at_all_template = "<qqbot-at-everyone />"
 
 [paths]
 db = "data/qqbot.db"
+
+[plugins]
+# 插件化事件管线：启用后加载 dir 目录下的 *.py（_ 开头忽略）
+# 插件需定义 PLUGIN 元数据与 on_event(ctx, event, data)，权限限定 reply/recall/mute
+enabled = false
+dir = "plugins"

@@ -615,6 +615,91 @@ def check_p1_policy_flood_mute_welcome(store: Store):
     return "P1：群策略/刷屏复读/定时解禁/进群欢迎/误判回滚 通过"
 
 
+
+
+def check_p2_plugins(store: Store):
+    """P2：插件加载、权限声明、受控上下文、dry_run 与异常隔离。"""
+    import pathlib
+    import tempfile as _tf
+    from qqbot.config import Config
+    from qqbot.plugins import PluginManager
+
+    class PApi:
+        def __init__(self):
+            self.calls = []
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1):
+            self.calls.append(("reply", group, text, msg_id)); return 200, {"id": "P"}
+
+        def recall_message(self, group, mid):
+            self.calls.append(("recall", group, mid)); return 200, {}
+
+        def mute_member(self, group, member, minutes):
+            self.calls.append(("mute", group, member, minutes)); return 200, {}
+
+    with _tf.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "p_reply.py").write_text(
+            'PLUGIN = {"name": "p_reply", "events": ["message"], "permissions": ["reply"]}\n'
+            'def on_event(ctx, event, data):\n'
+            '    ctx.reply(data.get("group_openid"), "收到：" + (data.get("content") or ""), msg_id=data.get("id"))\n',
+            encoding="utf-8")
+        (d / "p_noperm.py").write_text(
+            'PLUGIN = {"name": "p_noperm", "events": ["*"]}\n'
+            'def on_event(ctx, event, data):\n'
+            '    ctx.mute(data.get("group_openid"), "M1", 5)\n',
+            encoding="utf-8")
+        (d / "p_broken.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        (d / "_ignored.py").write_text("raise RuntimeError('should not load')\n", encoding="utf-8")
+
+        cfg = Config(app_id="a", app_secret="s", dry_run=False, plugins_enabled=True,
+                     plugins_dir=d)
+        store.touch_group("G1")
+        api = PApi()
+        mgr = PluginManager(cfg, store, api)
+        mgr.load()
+        names = sorted(p.meta["name"] for p in mgr.plugins)
+        assert names == ["p_noperm", "p_reply"], names
+        assert len(mgr.errors) == 1 and "p_broken" in mgr.errors[0] or "boom" in mgr.errors[0], mgr.errors
+
+        # 直接调处理函数（绕过队列线程，确定性验证）：
+        msg = {"group_openid": "G1", "id": "M1", "content": "你好"}
+        for p in mgr.plugins:
+            if p.meta["name"] == "p_reply":
+                p.handler(p.ctx, "GROUP_AT_MESSAGE_CREATE", msg)
+        assert api.calls and api.calls[-1] == ("reply", "G1", "收到：你好", "M1"), api.calls
+
+        # 未声明权限的插件调用被拒（抛 PermissionError），不能真的禁言
+        before = len(api.calls)
+        try:
+            for p in mgr.plugins:
+                if p.meta["name"] == "p_noperm":
+                    p.handler(p.ctx, "GROUP_MESSAGE_CREATE", msg)
+            raise AssertionError("未声明权限的插件不应能禁言")
+        except PermissionError as exc:
+            assert "未声明权限" in str(exc), exc
+        assert len(api.calls) == before, "越权调用产生了真实 API 调用"
+
+        # dry_run：声明了权限也不执行
+        cfg2 = Config(app_id="a", app_secret="s", dry_run=True, plugins_enabled=True, plugins_dir=d)
+        api2 = PApi()
+        mgr2 = PluginManager(cfg2, store, api2)
+        mgr2.load()
+        for p in mgr2.plugins:
+            if p.meta["name"] == "p_reply":
+                try:
+                    p.handler(p.ctx, "GROUP_AT_MESSAGE_CREATE", msg)
+                    raise AssertionError("dry_run 未拦截插件写操作")
+                except PermissionError:
+                    pass
+        assert not api2.calls, api2.calls
+
+        # 目录不存在：返回空列表不报错
+        mgr3 = PluginManager(Config(app_id="a", app_secret="s", plugins_dir=d / "nope"), store, PApi())
+        assert mgr3.load() == []
+    return "P2 插件管线：加载/权限声明/越权拒绝/dry_run/坏插件隔离 通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -629,6 +714,7 @@ def main() -> int:
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
+        msg11 = check_p2_plugins(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -640,6 +726,7 @@ def main() -> int:
     print(msg8)
     print(msg9)
     print(msg10)
+    print(msg11)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

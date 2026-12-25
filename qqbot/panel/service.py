@@ -27,11 +27,13 @@ SESSION_TTL = 12 * 3600
 
 
 class PanelService:
-    def __init__(self, cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI):
+    def __init__(self, cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
+                 plugins=None):
         self.cfg = cfg
         self.store = store
         self.tokens = tokens
         self.api = api
+        self.plugins = plugins
         self._key = hashlib.sha256((cfg.app_secret or "no-secret").encode()).digest()
         self._title_fail: dict[str, float] = {}
         self.star = StarService(cfg, store)
@@ -578,6 +580,13 @@ class PanelService:
     def _guard_write(self):
         if self.cfg.dry_run:
             raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
+
+    def plugins_info(self) -> dict:
+        if self.plugins is None:
+            return {"enabled": bool(self.cfg.plugins_enabled), "dir": str(self.cfg.plugins_dir),
+                    "plugins": [], "errors": []}
+        return {"enabled": bool(self.cfg.plugins_enabled), "dir": str(self.cfg.plugins_dir),
+                "plugins": self.plugins.describe(), "errors": list(self.plugins.errors)}
 
     def get_menu(self) -> dict:
         _, data = self.api.get_menu()

@@ -1210,6 +1210,9 @@ async function viewSettings() {
       </div>
     </div></div>
 
+    <div class="panel"><div class="panel-h">插件<span class="sp"></span>
+      <span class="hint" id="plugHint"></span></div><div class="panel-b" id="plugBox">加载中…</div></div>
+
     <div class="panel"><div class="panel-h">运行信息</div><div class="panel-b">
       <table><tbody>
         <tr><td style="color:var(--muted);width:150px">Webhook 监听</td><td class="mono">${esc(d.listen)}</td></tr>
@@ -1220,6 +1223,34 @@ async function viewSettings() {
       </tbody></table>
     </div></div>`;
   renderWhitelist(groups, d.allowed_groups || []);
+  loadPlugins();
+}
+
+async function loadPlugins() {
+  const box = $("#plugBox");
+  if (!box) return;
+  const j = await api("/panel/api/plugins");
+  if (!j.ok) { box.innerHTML = `<span class="badge warn">${esc(j.error || "读取失败")}</span>`; return; }
+  const d = j.data || {};
+  const list = d.plugins || [];
+  const hint = $("#plugHint");
+  if (hint) hint.textContent = d.enabled ? `已启用 · ${esc(d.dir)}` : "未启用（[plugins] enabled = false）";
+  if (!list.length) {
+    box.innerHTML = `<div class="hint" style="color:var(--muted);font-size:12px">
+      未加载插件。启用方法：在 config.toml 设置 <span class="mono">[plugins] enabled = true</span>，
+      把插件 .py 放入 <span class="mono">${esc(d.dir || "plugins")}</span> 目录后重启服务。
+      ${(d.errors || []).length ? `<div class="mt8 badge warn">加载失败：${esc(d.errors.join("；"))}</div>` : ""}</div>`;
+    return;
+  }
+  box.innerHTML = `<table><thead><tr><th style="width:140px">插件</th><th style="width:70px">版本</th>
+    <th>说明</th><th style="width:170px">订阅事件</th><th style="width:150px">权限</th></tr></thead><tbody>
+    ${list.map(p => `<tr><td><b>${esc(p.name)}</b><div class="mono" style="font-size:11px;color:var(--muted)">${esc(p.file)}</div></td>
+      <td class="mono">${esc(p.version || "-")}</td>
+      <td style="color:var(--sub);font-size:12px">${esc(p.description || "-")}</td>
+      <td style="font-size:12px">${(p.events || []).map(e => `<span class="badge info">${esc(e)}</span>`).join(" ") || "-"}</td>
+      <td>${(p.permissions || []).map(e => `<span class="badge">${esc(e)}</span>`).join(" ") || '<span class="badge">只读</span>'}</td></tr>`).join("")}
+  </tbody></table>
+  ${(d.errors || []).length ? `<div class="mt8 badge warn">加载失败：${esc(d.errors.join("；"))}</div>` : ""}`;
 }
 
 async function toggleDry(current) {

@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY qqbot ./qqbot
 COPY web ./web
+COPY plugins ./plugins
 COPY config.example.toml ./config.example.toml
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /app/data /app/config

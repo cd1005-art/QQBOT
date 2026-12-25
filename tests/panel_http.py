@@ -244,6 +244,9 @@ def main() -> int:
         assert st == 200 and j["data"]["reverted"] is True, (st, j)
         assert fake.calls[-1] == ("unmute_member", "G1", "M1"), fake.calls[-1]
 
+        st, j, _ = call("GET", "/panel/api/plugins", cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is False and j["data"]["plugins"] == [], (st, j)
+
         st, j, _ = call("GET", "/panel/api/menu", cookie=cookie)
         assert st == 200 and j["data"]["menu"]["items"][0]["name"] == "帮助", (st, j)
 

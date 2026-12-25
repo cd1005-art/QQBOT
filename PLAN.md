@@ -360,7 +360,7 @@ keep_local = false      # 是否同时落盘一份
 
 | # | 事项 | 说明 |
 |---|---|---|
-| 10 | 插件化事件管线 | 参考 AstrBot 插件分层：事件钩子 + 权限声明，允许第三方写规则插件（先不做市场） |
+| 10 | 插件化事件管线 | ✅ 2026-12-25 完成：`qqbot/plugins.py`（`PLUGIN` 元数据 + `on_event` + `permissions: reply/recall/mute`），`ctx` 受控且继承 dry_run / 白名单守卫；`[plugins] enabled/dir` 默认关闭；示例 `plugins/example_hello.py`；面板设置页展示插件 |
 | 11 | 前端模块拆分 | app.js 拆 ES module（views/api/ui），无需构建 |
 | 12 | 多机器人实例 | 配置从单 bot 扩为多 bot（app_id 维度隔离数据库与面板登录） |
 | 13 | 官方指令面板 / 自定义菜单 | ✅ 2026-12-25 完成：`GET/PUT /v2/menu`、`GET/POST/PUT/DELETE /v2/panels` + `/target`；面板「指令面板」页（场景切换、面板 CRUD、关联对象、单聊菜单编辑）；写操作受 dry_run 约束 |

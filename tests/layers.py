@@ -35,7 +35,7 @@ LAYERS = {
     "config": 1, "store": 1, "auth": 1,
     "api": 2,
     "rules": 3, "moderation": 3, "chat": 3, "scheduler": 3, "actions": 3,
-    "star": 3, "ingest": 3, "permissions": 3, "flood": 3, "welcome": 3,
+    "star": 3, "ingest": 3, "permissions": 3, "flood": 3, "welcome": 3, "plugins": 3,
     "webhook": 4, "panel.service": 4, "panel.http": 4,
     "bootstrap": 5,
     "cli": 6, "__main__": 6, "__init__": 0, "panel": 4,

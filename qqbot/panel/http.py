@@ -178,6 +178,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.group_policy(g)})
             elif path == "/panel/api/menu":
                 self._json({"ok": True, "data": p.get_menu()})
+            elif path == "/panel/api/plugins":
+                self._json({"ok": True, "data": p.plugins_info()})
             elif path == "/panel/api/panels":
                 self._json({"ok": True, "data": p.panels(
                     qs.get("scope", ["group"])[0], qs.get("cursor", [""])[0],
@@ -499,9 +501,10 @@ class _Server(ThreadingHTTPServer):
         self.panel = panel
 
 
-def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI) -> ThreadingHTTPServer:
+def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
+                 plugins=None) -> ThreadingHTTPServer:
     """构造面板服务（不启动），由主进程负责线程与关停。"""
-    panel = PanelService(cfg, store, tokens, api)
+    panel = PanelService(cfg, store, tokens, api, plugins=plugins)
     httpd = _Server((cfg.panel_host, cfg.panel_port), _Handler, panel)
     if not cfg.panel_password:
         print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)

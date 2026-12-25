@@ -20,6 +20,7 @@ from .config import Config
 from .flood import FloodEngine
 from .moderation import VisionEngine
 from .panel import build_server as build_panel
+from .plugins import PluginManager
 from .rules import Engine
 from .scheduler import Scheduler
 from .sign import Signer
@@ -35,6 +36,11 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     vision = VisionEngine(cfg, store, api)
     flood = FloodEngine(cfg, store, api)
     welcome = WelcomeEngine(cfg, store, api)
+    plugins = PluginManager(cfg, store, api)
+    if cfg.plugins_enabled:
+        plugins.load()
+        print(f"[plugin] 已启用插件 {len(plugins.plugins)} 个" +
+              (f"，失败 {len(plugins.errors)} 个" if plugins.errors else ""), flush=True)
 
     def on_message(event: str, data: dict):
         group = data.get("group_openid") or ""
@@ -50,8 +56,9 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     def on_event(event: str, data: dict):
         if event == "GROUP_MEMBER_ADD":
             welcome.handle_member_add(data)
+        plugins.dispatch(event, data)
 
-    return engine, chat, vision, flood, welcome, on_message, on_event
+    return engine, chat, vision, flood, welcome, plugins, on_message, on_event
 
 
 def run_server(cfg: Config, store: Store, signer: "Signer | None"):
@@ -59,7 +66,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
     api = QQOpenAPI(cfg, tokens)
 
-    engine, chat, vision, flood, welcome, on_message, on_event = bind_engines(cfg, store, api)
+    engine, chat, vision, flood, welcome, plugins, on_message, on_event = bind_engines(cfg, store, api)
 
     pipeline = _Pipeline(store, verbose=cfg.log_events,
                          on_message=on_message if cfg.has_credentials() else None,
@@ -74,6 +81,8 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     if cfg.has_credentials():
         engine.start()
         flood.start()
+        if cfg.plugins_enabled:
+            plugins.start()
         scheduler = Scheduler(cfg, store, api)
         scheduler.start()
         chat.start()
@@ -85,7 +94,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
 
     panel_httpd = None
     if cfg.panel_enabled:
-        panel_httpd = build_panel(cfg, store, tokens, api)
+        panel_httpd = build_panel(cfg, store, tokens, api, plugins=plugins)
         threading.Thread(target=panel_httpd.serve_forever, kwargs={"poll_interval": 0.5},
                          daemon=True).start()
         print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/", flush=True)
@@ -105,6 +114,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
         chat.stop()
         vision.stop()
         flood.stop()
+        plugins.stop()
         if engine:
             engine.stop()
         if scheduler:

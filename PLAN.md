@@ -365,6 +365,12 @@ keep_local = false      # 是否同时落盘一份
 | 12 | 多机器人实例 | ✅ 2026-12-25 完成：`[[bots]]` 多实例配置（`config.load_all`）；`key` 维度隔离 db（`data/bots/<key>/qqbot.db`）、webhook 路径（`/qqbot/webhook/<key>` 共享监听按路径路由）、面板端口（+序号）与登录 Cookie（`qqbot_sid_<key>`）；CLI `--bot` 选实例，`serve` 启动全部 |
 | 13 | 官方指令面板 / 自定义菜单 | ✅ 2026-12-25 完成：`GET/PUT /v2/menu`、`GET/POST/PUT/DELETE /v2/panels` + `/target`；面板「指令面板」页（场景切换、面板 CRUD、关联对象、单聊菜单编辑）；写操作受 dry_run 约束 |
 
+### 面板回归自动化（2026-12-26）
+
+- `tests/panel_frontend.py`：不联网的前端契约检查——`index.html` 与所有 ES module 导入的 `?v=` 版本一致、导入目标存在且具名符号确实导出、全部内联 `onclick/onchange/...` 调用的函数都能在导出里找到（防「ESM 拆分漏导出 → 按钮点不动」）。
+- 加 `--live` 后走面板密码登录做线上只读冒烟：静态 Cache-Control 必须 no-cache，18 个只读接口 + 7 个群接口逐个断言 `ok`。
+- 改前端流程：`bump_web_version.py` 换版本号 → `python tests/panel_frontend.py` → 提交/打 tag → 部署 → `--live` 复验。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

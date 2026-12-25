@@ -118,6 +118,8 @@ cp config.example.toml config.toml   # 填 app_id / app_secret / panel.password
 python tests/smoke.py                # 离线自检
 python -m qqbot check                # 本地模拟平台校验与事件推送
 python -m qqbot serve                # 同时启动 webhook(18900) 与面板(18901)
+python tests/panel_frontend.py       # 前端静态契约：改完 web/panel 的 JS 先跑它
+python tests/panel_frontend.py --live   # 部署后线上只读冒烟：登录 + 只读接口 + 静态缓存头
 ```
 
 打开 `http://127.0.0.1:18901/panel/`。若 `app_id` / `app_secret` / 面板密码任一为空，会直接进入**初始化引导**，填完即写 `config.toml` 并热生效，不需要重启。
@@ -643,6 +645,7 @@ docs/shots/     README 用截图
 deploy/         systemd 单元、nginx 片段
 Dockerfile / docker-compose.yml
 tests/smoke.py  离线测试：官方向量、落库、去重、cron、规则、调度
+tests/panel_frontend.py  前端契约（模块版本/导入导出/内联 handler）+ --live 线上只读冒烟
 tools/deploy.py 一键部署（可选，含 SSH 上传）
 PLAN.md         版本路线（P0 / P1 / P2）
 ```

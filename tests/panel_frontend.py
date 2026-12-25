@@ -1,0 +1,301 @@
+"""面板前端静态契约测试 + 线上只读冒烟。
+
+静态部分（默认执行，不联网）：
+  1. index.html 的 app.css / app.js 版本参数与所有 ES module 相对导入的 ?v= 一致
+  2. 所有相对导入目标文件存在，具名导入的符号在目标模块里确有导出
+  3. 内联事件处理器（onclick/onchange/oninput/onkeydown）引用的函数都能在导出里找到
+     —— 之前 ESM 拆分漏导出导致按钮点不动，靠它兜住
+
+线上部分（--live）：用面板密码走 HTTP 登录，逐个只读接口断言 ok，并检查静态文件缓存头。
+
+用法：
+  python tests/panel_frontend.py                    # 只跑静态检查
+  python tests/panel_frontend.py --live             # 加跑线上只读冒烟（默认 https://qqbot.oddpp.com/panel/）
+  python tests/panel_frontend.py --live <base_url>  # 指定面板地址
+"""
+
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import os
+import re
+import ssl
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PANEL = ROOT / "web" / "panel"
+
+EXPORT_FN_RE = re.compile(r"export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)")
+EXPORT_VAR_RE = re.compile(r"export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
+EXPORT_LIST_RE = re.compile(r"export\s*\{([^}]+)\}")
+IMPORT_RE = re.compile(r'import\s+(?:(\*\s+as\s+\w+)|\{([^}]+)\})\s+from\s+"(\.{1,2}/[^"]+)"')
+HANDLER_RE = re.compile(r'on(?:click|change|input|keydown|submit)="([^"]+)"')
+CALL_RE = re.compile(r"(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(")
+
+# 内联处理器里允许出现的 JS 内置 / 浏览器全局，不属于面板导出
+BUILTINS = {
+    "if", "for", "while", "switch", "catch", "return", "function", "typeof", "new",
+    "parseInt", "parseFloat", "String", "Number", "Boolean", "Array", "JSON", "Math",
+    "Date", "Object", "Promise", "RegExp", "encodeURIComponent", "decodeURIComponent",
+    "setTimeout", "setInterval", "clearTimeout", "alert", "confirm", "prompt", "fetch",
+    "isNaN", "isFinite", "Error", "Map", "Set", "window", "document",
+}
+
+
+def _norm(p: Path) -> str:
+    return p.resolve().as_posix()
+
+
+def collect_exports(path: Path) -> set[str]:
+    src = path.read_text(encoding="utf-8")
+    names = set(EXPORT_FN_RE.findall(src)) | set(EXPORT_VAR_RE.findall(src))
+    for block in EXPORT_LIST_RE.findall(src):
+        for part in block.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            # a as b → 外部可见名是 b
+            names.add(part.split(" as ")[-1].strip())
+    return names
+
+
+def check_static() -> list[str]:
+    errs: list[str] = []
+    js_files = sorted(PANEL.rglob("*.js"))
+    rel_map = {p.relative_to(PANEL).as_posix(): p for p in js_files}
+
+    # 1) index.html 版本号
+    html = (PANEL / "index.html").read_text(encoding="utf-8")
+    m_css = re.search(r"app\.css\?v=([\w.]+)", html)
+    m_js = re.search(r"app\.js\?v=([\w.]+)", html)
+    if not m_css or not m_js:
+        errs.append("index.html 缺少 app.css?v= / app.js?v= 版本参数")
+        return errs
+    ver = m_js.group(1)
+    if m_css.group(1) != ver:
+        errs.append(f"index.html 资源版本不一致：css={m_css.group(1)} js={ver}")
+
+    # 2) 相对导入：目标存在 + 带同一版本 + 具名符号确实导出
+    exports_cache: dict[str, set[str]] = {}
+
+    def exports_of(rel: str) -> set[str]:
+        if rel not in exports_cache:
+            exports_cache[rel] = collect_exports(rel_map[rel]) if rel in rel_map else set()
+        return exports_cache[rel]
+
+    all_imports_ok = True
+    for rel, p in rel_map.items():
+        src = p.read_text(encoding="utf-8")
+        for _star, names, target in IMPORT_RE.findall(src):
+            target_path = target.split("?")[0]
+            resolved = Path(os.path.normpath((PANEL / rel).parent / target_path))
+            try:
+                target_rel = resolved.relative_to(PANEL.resolve()).as_posix()
+            except ValueError:
+                errs.append(f"{rel}: 导入路径越界 {target}")
+                all_imports_ok = False
+                continue
+            if target_rel not in rel_map:
+                errs.append(f"{rel}: 导入目标不存在 {target}")
+                all_imports_ok = False
+                continue
+            if not target.endswith(f"?v={ver}"):
+                errs.append(f"{rel}: 导入 {target} 未带当前资源版本 ?v={ver}")
+                all_imports_ok = False
+            if names:
+                have = exports_of(target_rel)
+                for part in names.split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    origin = part.split(" as ")[0].strip()
+                    if origin and origin not in have:
+                        errs.append(f"{rel}: 从 {target_rel} 导入的 {origin} 并不存在")
+                        all_imports_ok = False
+
+    # 3) 内联处理器引用的函数必须可解析（app.js 把各模块导出挂到 window）
+    known = set()
+    for p in js_files:
+        if p == PANEL / "app.js":
+            continue
+        known |= collect_exports(p)
+    # app.js 自己导出的也全局暴露
+    known |= collect_exports(PANEL / "app.js")
+
+    for p in js_files + [PANEL / "index.html"]:
+        src = p.read_text(encoding="utf-8")
+        rel = p.relative_to(PANEL).as_posix()
+        for attr in HANDLER_RE.findall(src):
+            # 模板字符串里可能含 ${...} 插值，先去掉
+            cleaned = re.sub(r"\$\{[^}]*\}", "0", attr)
+            for name in CALL_RE.findall(cleaned):
+                if name in BUILTINS or name in known:
+                    continue
+                errs.append(f"{rel}: 内联处理器调用未定义函数 {name}() → {attr[:80]}")
+
+    return errs
+
+
+# ---------------- 线上只读冒烟 ----------------
+
+def _password() -> str:
+    pw = os.getenv("QQBOT_PANEL_PASSWORD", "")
+    if pw:
+        return pw
+    cfg = ROOT / "config.toml"
+    if cfg.exists():
+        m = re.search(r'(?ms)^\[panel\].*?^\s*password\s*=\s*"([^"]*)"', cfg.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    return ""
+
+
+def check_live(base: str) -> list[str]:
+    errs: list[str] = []
+    base = base.rstrip("/")
+    if not base.endswith("/panel"):
+        base += "/panel"
+
+    # 不走系统代理：本机 curl 经验同样适用于 urllib
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    )
+
+    def req(path: str, data: dict | None = None):
+        url = base + path
+        body = json.dumps(data).encode() if data is not None else None
+        r = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        with opener.open(r, timeout=15) as resp:
+            raw = resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+            return resp.status, dict(resp.headers), raw
+
+    # 静态：index 版本号与 JS 缓存头
+    try:
+        st, hd, raw = req("/index.html")
+        html = raw.decode("utf-8", "replace")
+        m = re.search(r"app\.js\?v=([\w.]+)", html)
+        if st != 200 or not m:
+            errs.append(f"线上 index.html 异常 status={st}")
+            return errs
+        ver = m.group(1)
+        st, hd, js = req(f"/app.js?v={ver}")
+        if st != 200:
+            errs.append(f"线上 app.js 取不到 status={st}")
+        if not js.decode("utf-8", "replace").startswith("/* QQBOT"):
+            errs.append("线上 app.js 内容异常")
+        st, hd, _ = req(f"/js/views/groups.js?v={ver}")
+        cc = (hd.get("Cache-Control") or "").lower()
+        if "no-cache" not in cc:
+            errs.append(f"线上 JS 缓存头不是 no-cache（实际 {hd.get('Cache-Control')!r}）")
+        print(f"  静态  index v={ver} / JS Cache-Control={hd.get('Cache-Control')}")
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"线上静态检查失败：{exc}")
+        return errs
+
+    # 登录
+    pw = _password()
+    if not pw:
+        errs.append("缺少面板密码（env QQBOT_PANEL_PASSWORD 或 config.toml [panel].password）")
+        return errs
+    try:
+        st, _, raw = req("/api/login", {"password": pw})
+        j = json.loads(raw)
+        if not j.get("ok"):
+            errs.append(f"线上登录失败：{j.get('error')}")
+            return errs
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"线上登录请求失败：{exc}")
+        return errs
+
+    # 只读接口逐个断言
+    def get(path: str):
+        return json.loads(req(path)[2])
+
+    checks: list[tuple[str, str]] = [
+        ("me", "/api/me"),
+        ("overview", "/api/overview"),
+        ("groups", "/api/groups"),
+        ("rules", "/api/rules"),
+        ("schedules", "/api/schedules"),
+        ("disposals", "/api/disposals?limit=1"),
+        ("events", "/api/events?limit=1"),
+        ("audit", "/api/audit?limit=1"),
+        ("plugins", "/api/plugins"),
+        ("join-strategies", "/api/join-strategies?limit=5"),
+        ("menu", "/api/menu"),
+        ("panels", "/api/panels"),
+        ("settings", "/api/settings"),
+        ("storage", "/api/storage"),
+        ("vision", "/api/vision"),
+        ("llm", "/api/llm"),
+        ("chat", "/api/chat?limit=1"),
+        ("imagegen", "/api/imagegen"),
+    ]
+    for name, path in checks:
+        try:
+            j = get(path)
+            if not j.get("ok"):
+                errs.append(f"线上只读接口 {name} 失败：{j.get('error')}")
+        except Exception as exc:  # noqa: BLE001
+            errs.append(f"线上只读接口 {name} 异常：{exc}")
+
+    # 有群数据就再查群维度的只读接口
+    try:
+        groups = get("/api/groups").get("data") or []
+        if groups:
+            g = groups[0]["group_openid"]
+            for name, path in [
+                ("group-stats", f"/api/groups/{g}/stats"),
+                ("group-policy", f"/api/groups/{g}/policy"),
+                ("group-members", f"/api/groups/{g}/members"),
+                ("group-announces", f"/api/groups/{g}/announces?limit=5"),
+                ("platform-members", f"/api/groups/{g}/platform-members"),
+                ("group-joins", f"/api/joins?group={g}&limit=1"),
+                ("group-setting", f"/api/groups/{g}/setting"),
+            ]:
+                try:
+                    j = get(path)
+                    if not j.get("ok"):
+                        errs.append(f"线上群接口 {name} 失败：{j.get('error')}")
+                except Exception as exc:  # noqa: BLE001
+                    errs.append(f"线上群接口 {name} 异常：{exc}")
+            print(f"  接口  {len(checks)} 个只读接口 + 7 个群接口已检查（首个群 {g[:8]}…）")
+        else:
+            print(f"  接口  {len(checks)} 个只读接口已检查（暂无群数据，跳过群维度）")
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"线上群接口检查异常：{exc}")
+    return errs
+
+
+def main() -> int:
+    errs = check_static()
+    if errs:
+        print(f"panel frontend FAIL ({len(errs)} 项)")
+        for e in errs[:30]:
+            print("  -", e)
+        return 1
+    print(f"panel frontend static ok（{len(list(PANEL.rglob('*.js')))} 个模块）")
+
+    if "--live" in sys.argv:
+        args = [a for a in sys.argv[1:] if not a.startswith("--")]
+        base = args[0] if args else os.getenv("QQBOT_PANEL_URL", "https://qqbot.oddpp.com")
+        print(f"线上只读冒烟：{base}")
+        live_errs = check_live(base)
+        if live_errs:
+            print(f"panel live FAIL ({len(live_errs)} 项)")
+            for e in live_errs[:30]:
+                print("  -", e)
+            return 1
+        print("panel live ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

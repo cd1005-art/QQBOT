@@ -358,6 +358,12 @@ nginx 参考 `deploy/nginx-qqbot-webhook.conf`：
 > ⚠️ 静态文件由 nginx 直出，不在 Python 进程里。用 Docker 部署时，前端改动必须同步到站点目录
 > （`/www/wwwroot/qqbot.oddpp.com/panel/`）。`tools/deploy_docker.py` 会在重建容器后自动同步并备份旧文件，
 > `python tools/deploy_docker.py --check` 可查看静态一致性；只重建容器不同步静态，公网会停留在旧版面板。
+>
+> ⚠️ 宝塔站点默认给 `*.js / *.css` 加 `expires 12h`，会盖住面板的 `no-cache`，导致用户浏览器缓存旧模块。
+> 部署脚本会自动写入 nginx 扩展配置（`extension/<域名>/qqbot-panel.conf`）把 `/panel/` 钉成 `no-cache`，
+> 并在 `--check` 时探测响应头（显示 `缓存 no-cache, must-revalidate` 才正常）。
+> 发版改前端时用 `python tools/bump_web_version.py <日期+序号>` 统一更新 `index.html` 与所有 ES module 导入的 `?v=`，
+> 每次发版换一个新的资源版本号，避免新旧模块混用。
 
 ```bash
 sudo cp deploy/qqbot.service /etc/systemd/system/

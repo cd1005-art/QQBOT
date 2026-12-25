@@ -18,6 +18,7 @@ from .auth import TokenManager
 from .chat import ChatEngine
 from .config import Config
 from .flood import FloodEngine
+from .joinflow import JoinEngine
 from .moderation import VisionEngine
 from .panel import build_server as build_panel
 from .plugins import PluginManager
@@ -36,6 +37,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     vision = VisionEngine(cfg, store, api)
     flood = FloodEngine(cfg, store, api)
     welcome = WelcomeEngine(cfg, store, api)
+    joinflow = JoinEngine(cfg, store, api)
     plugins = PluginManager(cfg, store, api)
     if cfg.plugins_enabled:
         plugins.load()
@@ -56,9 +58,11 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     def on_event(event: str, data: dict):
         if event == "GROUP_MEMBER_ADD":
             welcome.handle_member_add(data)
+        elif event == "GROUP_JOIN_REQUEST":
+            joinflow.handle_join_request(data)
         plugins.dispatch(event, data)
 
-    return engine, chat, vision, flood, welcome, plugins, on_message, on_event
+    return engine, chat, vision, flood, welcome, joinflow, plugins, on_message, on_event
 
 
 class BotRuntime:
@@ -70,8 +74,8 @@ class BotRuntime:
         self.signer = signer
         self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
         self.api = QQOpenAPI(cfg, self.tokens)
-        (self.engine, self.chat, self.vision, self.flood, self.welcome, self.plugins,
-         self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
+        (self.engine, self.chat, self.vision, self.flood, self.welcome, self.joinflow,
+         self.plugins, self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
             on_message=self.on_message if cfg.has_credentials() else None,

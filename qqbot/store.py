@@ -443,7 +443,7 @@ class Store:
         "vision_minutes": 0,         # 0 = 跟随全局
         "welcome_enabled": 0,        # 进群欢迎开关
         "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
-        "join_approval": "manual",   # manual | auto（面板侧人工/可疑转人工策略标记）
+        "join_approval": "manual",   # manual 人工审核 | auto 低风险自动通过（风险提示/机器人转人工）
     }
 
     def get_group_policy(self, group_openid: str) -> dict:

@@ -350,7 +350,7 @@ keep_local = false      # 是否同时落盘一份
 
 | # | 事项 | 状态 | 落地说明 |
 |---|---|---|---|
-| 5 | 群级策略中心 | ✅ | `group_settings.policy` JSON：flood_* / vision_* / welcome_* / join_approval；`GET/POST /panel/api/groups/{g}/policy`；面板「策略」tab |
+| 5 | 群级策略中心 | ✅ | `group_settings.policy` JSON：flood_* / vision_* / welcome_* / join_approval；`GET/POST /panel/api/groups/{g}/policy`；面板「策略」tab；`join_approval=auto` 由 `joinflow.py` 在 `GROUP_JOIN_REQUEST` 事件生效：低风险自动通过、风险提示/机器人转人工 |
 | 6 | 复读 / 刷屏检测 | ✅ | `qqbot/flood.py` FloodEngine：时间窗消息数阈值 + 连续重复条数，mute/recall_mute，冷却窗口防连环 |
 | 7 | 进群欢迎 | ✅ | `qqbot/welcome.py` WelcomeEngine：`GROUP_MEMBER_ADD` 触发，`{name}` 占位，dry_run 只记审计 |
 | 8 | 处置误判标记 + 回滚 | ✅ | disposals 增 mistaken/reverted 列；`POST /panel/api/disposals/revert`，含禁言的处置回滚会解禁 |

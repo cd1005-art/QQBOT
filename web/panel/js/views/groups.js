@@ -373,9 +373,11 @@ export async function groupPolicy(g) {
     <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">入群审批模式</b>
       <div class="row mt8">
-        <label class="field" style="margin:0;width:220px"><span>面板侧审批策略标记</span>
-          <select id="pfJoinApp">${opt(p.join_approval || "manual", [["manual", "人工审核"], ["auto", "优先自动/白名单"]])}</select></label>
+        <label class="field" style="margin:0;width:280px"><span>入群申请处理方式</span>
+          <select id="pfJoinApp">${opt(p.join_approval || "manual", [["manual", "人工审核（面板工作台处理）"], ["auto", "自动通过低风险（风险提示/机器人转人工）"]])}</select></label>
       </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        自动通过只针对平台无风险提示、非机器人账号的入群申请；带风险提示或机器人账号会记审计「转人工」并留在入群申请列表。</div>
       <div class="row mt12">
         <button class="btn pri" onclick="saveGroupPolicy()">保存策略</button>
         <span class="hint" id="pfHint" style="color:var(--muted);font-size:12px"></span>

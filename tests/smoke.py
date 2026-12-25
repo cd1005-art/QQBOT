@@ -796,6 +796,65 @@ app_secret = "s"
     return "P2 多机器人实例：db/路径/端口/Cookie 隔离与校验 通过"
 
 
+
+
+def check_join_auto(store: Store):
+    """群策略 join_approval=auto：低风险自动通过、风险提示/机器人转人工、dry_run 拦截。"""
+    from qqbot.config import Config
+    from qqbot.joinflow import JoinEngine
+    from qqbot.api import ApiError
+
+    class JA:
+        def __init__(self):
+            self.calls = []
+
+        def approval_join(self, group, member, action="approve", join_request_id=None, **kw):
+            self.calls.append((group, member, action, join_request_id)); return 200, {}
+
+    cfg = Config(app_id="a", app_secret="s", dry_run=False)
+    api = JA()
+    eng = JoinEngine(cfg, store, api)
+    g = "GJ"
+
+    # manual 模式：不处理
+    eng.handle_join_request({"group_openid": g, "member_openid": "M1", "join_request_id": "JR0"})
+    assert not api.calls, api.calls
+
+    # auto：低风险自动通过（带 join_request_id）
+    store.update_group_policy(g, {"join_approval": "auto"})
+    eng.handle_join_request({"group_openid": g, "member_openid": "M1", "join_request_id": "JR1"})
+    assert api.calls == [(g, "M1", "approve", "JR1")], api.calls
+    assert any(r["action"] == "join-auto" and r["ok"] == 1 for r in store.recent_audit(5))
+
+    # 风险提示 / 机器人账号：不调接口，记 join-review
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "M2",
+                             "join_request_id": "JR2", "risk_tips": "可疑账号"})
+    eng.handle_join_request({"group_openid": g, "member_openid": "M3",
+                             "join_request_id": "JR3", "bot": True})
+    assert not api.calls, api.calls
+    audits = [r["action"] for r in store.recent_audit(10)]
+    assert audits.count("join-review") >= 2, audits
+
+    # dry_run：不调接口，记失败审计
+    cfg.dry_run = True
+    eng.handle_join_request({"group_openid": g, "member_openid": "M4", "join_request_id": "JR4"})
+    assert not api.calls
+    assert any("dry_run" in (r["result"] or "") for r in store.recent_audit(5))
+
+    # 接口失败：不抛出，记失败审计
+    cfg.dry_run = False
+
+    class FailApi:
+        def approval_join(self, *a, **k):
+            raise ApiError(403, 11253, "无权限")
+
+    JoinEngine(cfg, store, FailApi()).handle_join_request(
+        {"group_openid": g, "member_openid": "M5", "join_request_id": "JR5"})
+    assert any(r["action"] == "join-auto" and r["ok"] == 0 for r in store.recent_audit(5))
+    return "入群自动审批（低风险通过 / 风险转人工 / dry_run / 失败留痕）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -812,6 +871,7 @@ def main() -> int:
         msg10 = check_p1_policy_flood_mute_welcome(store)
         msg11 = check_p2_plugins(store)
         msg12 = check_multi_bot_config()
+        msg13 = check_join_auto(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -825,6 +885,7 @@ def main() -> int:
     print(msg10)
     print(msg11)
     print(msg12)
+    print(msg13)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

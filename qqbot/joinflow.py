@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 
 from .api import ApiError, QQOpenAPI
 from .config import Config
@@ -21,6 +23,37 @@ class JoinEngine:
         self.cfg = cfg
         self.store = store
         self.api = api
+        self.q: queue.Queue = queue.Queue(maxsize=1000)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="joinflow", daemon=True)
+
+    # ---------------- 生命周期 ----------------
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def submit(self, data: dict):
+        """入队即返回：审批 API 调用不阻塞 webhook 写入线程。"""
+        try:
+            self.q.put_nowait(dict(data))
+        except queue.Full:
+            print("[join] 队列已满，丢弃一条入群申请", flush=True)
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                data = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.handle_join_request(data)
+            except Exception as exc:
+                print(f"[join] 处理失败: {type(exc).__name__}: {exc}", flush=True)
+
+    # ---------------- 业务 ----------------
 
     def handle_join_request(self, data: dict) -> None:
         group = data.get("group_openid") or ""

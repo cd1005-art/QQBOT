@@ -345,6 +345,9 @@ docker run -d --name qqbot \
 
 ## 部署
 
+> 维护者备注：GHCR 拉取偶发卡死时，可用 `python tools/deploy_docker.py --local-build`
+> 上传当前仓库归档，在服务器上以现有镜像为底增量构建（内容 = 当前 HEAD），再重建容器与同步静态文件。
+
 
 nginx 参考 `deploy/nginx-qqbot-webhook.conf`：
 

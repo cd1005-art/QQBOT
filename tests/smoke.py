@@ -800,6 +800,7 @@ app_secret = "s"
 
 def check_join_auto(store: Store):
     """群策略 join_approval=auto：低风险自动通过、风险提示/机器人转人工、dry_run 拦截。"""
+    import time
     from qqbot.config import Config
     from qqbot.joinflow import JoinEngine
     from qqbot.api import ApiError
@@ -852,7 +853,38 @@ def check_join_auto(store: Store):
     JoinEngine(cfg, store, FailApi()).handle_join_request(
         {"group_openid": g, "member_openid": "M5", "join_request_id": "JR5"})
     assert any(r["action"] == "join-auto" and r["ok"] == 0 for r in store.recent_audit(5))
-    return "入群自动审批（低风险通过 / 风险转人工 / dry_run / 失败留痕）通过"
+
+    # 异步队列：submit 立即返回，后台线程处理并写审计
+    api.calls.clear()
+    async_eng = JoinEngine(cfg, store, api)
+    async_eng.start()
+    try:
+        async_eng.submit({"group_openid": g, "member_openid": "M6", "join_request_id": "JR6"})
+        deadline = time.time() + 3
+        while time.time() < deadline and not api.calls:
+            time.sleep(0.05)
+        assert api.calls == [(g, "M6", "approve", "JR6")], api.calls
+    finally:
+        async_eng.stop()
+        async_eng._thread.join(timeout=2)
+
+    # 欢迎引擎同样异步化：submit 后由后台线程处理
+    from qqbot.welcome import WelcomeEngine
+    store.update_group_policy(g, {"welcome_enabled": 1, "welcome_text": "欢迎 {name}"})
+    api.sent = []
+    api.send_message = lambda group, content, **kw: (api.sent.append((group, content)) or (200, {}))
+    weng = WelcomeEngine(cfg, store, api)
+    weng.start()
+    try:
+        weng.submit({"group_openid": g, "member_openid": "M7", "username": "阿七"})
+        deadline = time.time() + 3
+        while time.time() < deadline and not api.sent:
+            time.sleep(0.05)
+        assert api.sent and api.sent[0][1] == "欢迎 阿七", api.sent
+    finally:
+        weng.stop()
+        weng._thread.join(timeout=2)
+    return "入群自动审批（低风险通过 / 风险转人工 / dry_run / 失败留痕 / 异步队列）通过"
 
 
 def main() -> int:

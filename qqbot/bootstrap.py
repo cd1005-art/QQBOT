@@ -57,9 +57,9 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
 
     def on_event(event: str, data: dict):
         if event == "GROUP_MEMBER_ADD":
-            welcome.handle_member_add(data)
+            welcome.submit(data)
         elif event == "GROUP_JOIN_REQUEST":
-            joinflow.handle_join_request(data)
+            joinflow.submit(data)
         plugins.dispatch(event, data)
 
     return engine, chat, vision, flood, welcome, joinflow, plugins, on_message, on_event
@@ -92,6 +92,8 @@ class BotRuntime:
         if cfg.has_credentials():
             self.engine.start()
             self.flood.start()
+            self.welcome.start()
+            self.joinflow.start()
             if cfg.plugins_enabled:
                 self.plugins.start()
             self.scheduler = Scheduler(cfg, store, self.api)
@@ -113,6 +115,8 @@ class BotRuntime:
         self.chat.stop()
         self.vision.stop()
         self.flood.stop()
+        self.welcome.stop()
+        self.joinflow.stop()
         self.plugins.stop()
         if self.engine:
             self.engine.stop()

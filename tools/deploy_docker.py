@@ -7,6 +7,7 @@ QQBOT 已从 192.168.5.48 迁走，那台机不再用于本项目。
   python tools/deploy_docker.py            # 更新到 latest 并重启
   python tools/deploy_docker.py --check    # 只看当前状态
   python tools/deploy_docker.py --tag v1.0.3   # 临时指定版本
+  python tools/deploy_docker.py --local-build  # GHCR 拉不动时：本地归档上传，服务器基于现有镜像增量构建
   python tools/deploy_docker.py --logs     # 顺带打印最近日志
 """
 
@@ -14,7 +15,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -140,11 +143,70 @@ def sync_static(c) -> int:
     return changed
 
 
+def _local_version() -> str:
+    import re
+    text = (ROOT / "qqbot" / "__init__.py").read_text(encoding="utf-8")
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    return m.group(1) if m else "0.0.0"
+
+
+def local_build(c, base_image: str) -> tuple[int, str]:
+    """不依赖 GHCR 的兜底构建：git archive 上传 → 服务器上用当前镜像做底增量 COPY。
+
+    用途：GHCR 拉取偶发卡死（层 Download complete 后长时间不动）。
+    产物内容与本仓库 HEAD 一致；与 CI 镜像层不同，但运行行为相同。
+    """
+    ver = _local_version()
+    tmp = tempfile.NamedTemporaryFile(prefix="qqbot_src_", suffix=".tgz", delete=False)
+    tmp.close()
+    try:
+        subprocess.run(
+            ["git", "-C", str(ROOT), "archive", "--format=tar.gz", "-o", tmp.name, "HEAD",
+             "qqbot", "web", "plugins", "config.example.toml", "requirements.txt", "docker"],
+            check=True, capture_output=True)
+        sftp = c.open_sftp()
+        sftp.put(tmp.name, "/tmp/qqbot_src_local.tgz")
+        sftp.close()
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
+    code, out = run(c, "rm -rf /tmp/qqbot_build && mkdir -p /tmp/qqbot_build && "
+                       "tar -xzf /tmp/qqbot_src_local.tgz -C /tmp/qqbot_build && echo ok",
+                    timeout=60, quiet=True)
+    if code != 0:
+        return code, out
+
+    # 以当前运行镜像为底（本地已有，不联网）
+    code, _ = run(c, f"docker tag {base_image} qqbot-local-base:latest", timeout=60, quiet=True)
+    if code != 0:
+        return code, "无法标记本地基础镜像"
+    df = ("FROM qqbot-local-base:latest\n"
+          "COPY qqbot /app/qqbot\n"
+          "COPY web /app/web\n"
+          "COPY plugins /app/plugins\n"
+          "COPY config.example.toml /app/config.example.toml\n")
+    sftp = c.open_sftp()
+    with sftp.open("/tmp/qqbot_build/Dockerfile.patch", "w") as f:
+        f.write(df)
+    sftp.close()
+    cmd = (f"cd /tmp/qqbot_build && docker build --pull=false -f Dockerfile.patch "
+           f"-t ghcr.io/cd1005-art/qqbot:v{ver} -t ghcr.io/cd1005-art/qqbot:latest . "
+           f"2>&1 | tail -6")
+    code, out = run(c, cmd, timeout=300)
+    run(c, "rm -rf /tmp/qqbot_build /tmp/qqbot_src_local.tgz; echo cleaned", timeout=30, quiet=True)
+    return code, out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只查看状态")
     ap.add_argument("--tag", default="", help="指定镜像标签，默认 latest")
     ap.add_argument("--logs", action="store_true", help="结束后打印日志")
+    ap.add_argument("--local-build", action="store_true",
+                    help="GHCR 拉取失败时的兜底：上传源码在本机增量构建镜像（内容=当前 HEAD）")
     args = ap.parse_args()
 
     c = connect()
@@ -161,7 +223,17 @@ def main() -> int:
         c.close()
         return 0
 
-    if not args.tag:
+    if args.local_build:
+        _, base_img = run(c, f"docker inspect {CONTAINER} --format '{{{{.Image}}}}'", quiet=True)
+        if not base_img:
+            base_img = "ghcr.io/cd1005-art/qqbot:latest"
+        code, _ = local_build(c, base_img)
+        if code != 0:
+            print("本地构建失败")
+            c.close()
+            return 1
+        code, _ = run(c, f"cd {COMPOSE_DIR} && docker compose up -d", timeout=300)
+    elif not args.tag:
         # 保持编排文件里的 latest 不变，直接拉
         code, _ = run(c, f"cd {COMPOSE_DIR} && docker compose pull", timeout=600)
         if code != 0:

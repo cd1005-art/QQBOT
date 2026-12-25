@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+import queue
+import threading
+
 from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
@@ -20,6 +23,37 @@ class WelcomeEngine:
         self.cfg = cfg
         self.store = store
         self.api = api
+        self.q: queue.Queue = queue.Queue(maxsize=1000)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="welcome", daemon=True)
+
+    # ---------------- 生命周期 ----------------
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def submit(self, data: dict):
+        """入队即返回：网络调用不放在 webhook 写入线程里做。"""
+        try:
+            self.q.put_nowait(dict(data))
+        except queue.Full:
+            print("[welcome] 队列已满，丢弃一条入群事件", flush=True)
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                data = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.handle_member_add(data)
+            except Exception as exc:
+                print(f"[welcome] 处理失败: {type(exc).__name__}: {exc}", flush=True)
+
+    # ---------------- 业务 ----------------
 
     def handle_member_add(self, data: dict) -> None:
         group = data.get("group_openid") or ""

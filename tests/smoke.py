@@ -700,6 +700,102 @@ def check_p2_plugins(store: Store):
     return "P2 插件管线：加载/权限声明/越权拒绝/dry_run/坏插件隔离 通过"
 
 
+
+
+def check_multi_bot_config():
+    """P2：多机器人实例配置（app_id 隔离 db / webhook 路径 / 面板端口 / 登录 Cookie）。"""
+    import tempfile
+    import pathlib
+    from qqbot import config as cfg_mod
+    from qqbot.panel.service import PanelService
+
+    with tempfile.TemporaryDirectory() as tmp:
+        toml = """
+[bot]
+name = "默认"
+app_id = "1001"
+app_secret = "s1"
+
+[safety]
+dry_run = true
+
+[webhook]
+port = 18900
+path = "/qqbot/webhook"
+
+[panel]
+enabled = true
+port = 18901
+password = "pw"
+
+[paths]
+db = "data/qqbot.db"
+
+[[bots]]
+key = "alpha"
+name = "机器人A"
+app_id = "2001"
+app_secret = "sa"
+
+[[bots]]
+key = "beta"
+name = "机器人B"
+app_id = "2002"
+app_secret = "sb"
+panel_password = "bpw"
+"""
+        f = pathlib.Path(tmp) / "config.toml"
+        f.write_text(toml, encoding="utf-8")
+        cfgs = cfg_mod.load_all(f)
+        assert len(cfgs) == 2, cfgs
+        a, b = cfgs
+        assert (a.bot_key, a.app_id, a.app_secret) == ("alpha", "2001", "sa"), (a.bot_key, a.app_id)
+        assert (b.bot_key, b.app_id, b.app_secret) == ("beta", "2002", "sb")
+        # db 按实例隔离
+        assert a.db_path != b.db_path
+        assert a.db_path == cfg_mod.ROOT / "data" / "bots" / "alpha" / "qqbot.db", a.db_path
+        assert b.db_path == cfg_mod.ROOT / "data" / "bots" / "beta" / "qqbot.db", b.db_path
+        # webhook 路径共享监听端口、按实例分路径
+        assert a.webhook_path == "/qqbot/webhook/alpha" and b.webhook_path == "/qqbot/webhook/beta"
+        assert a.listen_port == b.listen_port == 18900
+        # 面板端口依次错开
+        assert a.panel_port == 18901 and b.panel_port == 18902, (a.panel_port, b.panel_port)
+        # 面板密码：alpha 继承全局，beta 用自己的
+        assert a.panel_password == "pw" and b.panel_password == "bpw"
+        # 登录 Cookie 隔离
+        pa = PanelService(a, None, None, None)  # type: ignore[arg-type]
+        pb = PanelService(b, None, None, None)  # type: ignore[arg-type]
+        assert pa.cookie_name == "qqbot_sid_alpha" and pb.cookie_name == "qqbot_sid_beta"
+        assert pa.cookie_name != pb.cookie_name
+
+        # 单 bot 配置仍返回 1 个、bot_key 为空、Cookie 名保持旧值
+        single = pathlib.Path(tmp) / "single.toml"
+        single.write_text("[bot]\napp_id = \"1\"\napp_secret = \"x\"\n", encoding="utf-8")
+        one = cfg_mod.load_all(single)
+        assert len(one) == 1 and one[0].bot_key == "" and one[0].webhook_path == "/qqbot/webhook"
+        assert PanelService(one[0], None, None, None).cookie_name == "qqbot_sid"  # type: ignore[arg-type]
+
+        # key 重复 / 缺 app_id 报 ConfigError
+        dup = pathlib.Path(tmp) / "dup.toml"
+        dup.write_text(toml.replace('key = "beta"', 'key = "alpha"'), encoding="utf-8")
+        try:
+            cfg_mod.load_all(dup)
+            raise AssertionError("重复 key 应报错")
+        except cfg_mod.ConfigError:
+            pass
+        bad = pathlib.Path(tmp) / "bad.toml"
+        bad.write_text("""[[bots]]
+key = "x"
+app_secret = "s"
+""", encoding="utf-8")
+        try:
+            cfg_mod.load_all(bad)
+            raise AssertionError("缺 app_id 应报错")
+        except cfg_mod.ConfigError:
+            pass
+    return "P2 多机器人实例：db/路径/端口/Cookie 隔离与校验 通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -715,6 +811,7 @@ def main() -> int:
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
         msg11 = check_p2_plugins(store)
+        msg12 = check_multi_bot_config()
     print(msg1)
     print(msg2)
     print(msg3)
@@ -727,6 +824,7 @@ def main() -> int:
     print(msg9)
     print(msg10)
     print(msg11)
+    print(msg12)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

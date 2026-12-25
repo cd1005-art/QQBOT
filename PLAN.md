@@ -362,7 +362,7 @@ keep_local = false      # 是否同时落盘一份
 |---|---|---|
 | 10 | 插件化事件管线 | ✅ 2026-12-25 完成：`qqbot/plugins.py`（`PLUGIN` 元数据 + `on_event` + `permissions: reply/recall/mute`），`ctx` 受控且继承 dry_run / 白名单守卫；`[plugins] enabled/dir` 默认关闭；示例 `plugins/example_hello.py`；面板设置页展示插件 |
 | 11 | 前端模块拆分 | ✅ 2026-12-25 完成：`web/panel/app.js` 仅保留入口（路由/启动/登录），拆出 `js/core.js`（工具/弹层/图表）+ `js/views/{dashboard,groups,joins,chat,events,settings,rules,schedules,panels,approvals}.js`；`index.html` 改 `type="module"`；部署脚本 `sync_static` 支持子目录 |
-| 12 | 多机器人实例 | 配置从单 bot 扩为多 bot（app_id 维度隔离数据库与面板登录） |
+| 12 | 多机器人实例 | ✅ 2026-12-25 完成：`[[bots]]` 多实例配置（`config.load_all`）；`key` 维度隔离 db（`data/bots/<key>/qqbot.db`）、webhook 路径（`/qqbot/webhook/<key>` 共享监听按路径路由）、面板端口（+序号）与登录 Cookie（`qqbot_sid_<key>`）；CLI `--bot` 选实例，`serve` 启动全部 |
 | 13 | 官方指令面板 / 自定义菜单 | ✅ 2026-12-25 完成：`GET/PUT /v2/menu`、`GET/POST/PUT/DELETE /v2/panels` + `/target`；面板「指令面板」页（场景切换、面板 CRUD、关联对象、单聊菜单编辑）；写操作受 dry_run 约束 |
 
 ### 明确不做

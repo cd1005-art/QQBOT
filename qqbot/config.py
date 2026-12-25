@@ -5,7 +5,9 @@ Python 3.11+ 用标准库 tomllib；3.9/3.10 回落到 tomli（requirements 已�
 
 from __future__ import annotations
 
+import copy
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,20 +104,30 @@ class Config:
     # 插件目录扫描（默认关闭；启用后加载 dir 下的 *.py）
     plugins_enabled: bool = False
     plugins_dir: Path = ROOT / "plugins"
+    # 多机器人实例标识（[bots] 模式下为实例 key；单 bot 为空）
+    bot_key: str = ""
 
     def has_credentials(self) -> bool:
         return bool(self.app_id and self.app_secret)
 
 
-def load(path: str | Path | None = None) -> Config:
+def _cfg_path(path: str | Path | None) -> Path:
     cfg_path = Path(path or os.getenv("QQBOT_CONFIG") or ROOT / "config.toml")
     if not cfg_path.exists():
         raise ConfigError(
             f"缺少配置文件：{cfg_path}\n复制 config.example.toml 为 config.toml 后填写"
         )
-    with cfg_path.open("rb") as fh:
-        raw = _toml.load(fh)
+    return cfg_path
 
+
+def _read_toml(cfg_path: Path) -> dict:
+    with cfg_path.open("rb") as fh:
+        return _toml.load(fh)
+
+
+def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
+    """由已解析的 TOML dict 构造 Config。env=False 用于 [bots] 多实例（避免全局环境变量串号）。"""
+    getenv = os.getenv if env else (lambda _k, _d=None: None)
     bot = raw.get("bot", {})
     safety = raw.get("safety", {})
     hook = raw.get("webhook", {})
@@ -132,9 +144,9 @@ def load(path: str | Path | None = None) -> Config:
     about = raw.get("about", {})
     plugins = raw.get("plugins", {})
 
-    app_id = os.getenv("QQBOT_APP_ID") or bot.get("app_id", "")
-    app_secret = os.getenv("QQBOT_APP_SECRET") or bot.get("app_secret", "")
-    env_sandbox = os.getenv("QQBOT_SANDBOX")
+    app_id = getenv("QQBOT_APP_ID") or bot.get("app_id", "")
+    app_secret = getenv("QQBOT_APP_SECRET") or bot.get("app_secret", "")
+    env_sandbox = getenv("QQBOT_SANDBOX") if env else None
     if env_sandbox is not None:
         sandbox = env_sandbox.strip().lower() in ("1", "true", "yes", "on")
     else:
@@ -162,7 +174,7 @@ def load(path: str | Path | None = None) -> Config:
         panel_enabled=bool(panel.get("enabled", True)),
         panel_host=bind or str(panel.get("host", "127.0.0.1")),
         panel_port=int(panel.get("port", 18901)),
-        panel_password=os.getenv("QQBOT_PANEL_PASSWORD") or str(panel.get("password", "")),
+        panel_password=getenv("QQBOT_PANEL_PASSWORD") or str(panel.get("password", "")),
         bot_name=str((raw.get("bot", {}) or {}).get("name", "机器人")),
         llm_enabled=bool(llm.get("enabled", False)),
         llm_base_url=str(llm.get("base_url", "https://api.openai.com/v1")),
@@ -217,3 +229,99 @@ def load(path: str | Path | None = None) -> Config:
                      if Path(str(plugins.get("dir", "plugins"))).is_absolute()
                      else ROOT / str(plugins.get("dir", "plugins"))),
     )
+
+
+def load(path: str | Path | None = None) -> Config:
+    """单机器人配置（兼容旧用法）。多机器人请用 load_all()。"""
+    cfg_path = _cfg_path(path)
+    return _from_raw(_read_toml(cfg_path), cfg_path)
+
+
+_KEY_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def load_all(path: str | Path | None = None) -> list[Config]:
+    """加载全部机器人实例。
+
+    - 未配置 [[bots]]：返回 [load(path)]（单机器人，行为与旧版一致）。
+    - 配置了 [[bots]]：每个条目是一台机器人（key/name、app_id、app_secret，可选 db、
+      webhook_path、panel_port、panel_password）。默认按 key 隔离：
+        db          → <paths.db 所在目录>/bots/<key>/qqbot.db
+        webhook_path→ <webhook.path>/<key>
+        panel_port  → panel.port + 顺序号（第一台沿用全局端口）
+        panel_password → 条目值，否则沿用全局 panel.password
+    """
+    cfg_path = _cfg_path(path)
+    raw = _read_toml(cfg_path)
+    bots = raw.get("bots") or []
+    if not bots:
+        return [_from_raw(raw, cfg_path)]
+    if not isinstance(bots, list):
+        raise ConfigError("[[bots]] 必须是数组表")
+
+    base_hook = raw.get("webhook", {}) or {}
+    base_panel = raw.get("panel", {}) or {}
+    base_paths = raw.get("paths", {}) or {}
+    base_webhook_path = str(base_hook.get("path", "/qqbot/webhook")).rstrip("/")
+    base_panel_port = int(base_panel.get("port", 18901))
+    base_db_rel = str(base_paths.get("db", "data/qqbot.db"))
+    base_db = Path(base_db_rel) if Path(base_db_rel).is_absolute() else ROOT / base_db_rel
+    base_db_dir = base_db.parent / "bots"
+
+    out: list[Config] = []
+    seen_keys: set[str] = set()
+    seen_paths: set[str] = set()
+    seen_ports: set[int] = set()
+    for i, b in enumerate(bots):
+        if not isinstance(b, dict):
+            raise ConfigError(f"[[bots]] 第 {i+1} 项必须是表")
+        app_id = str(b.get("app_id", "")).strip()
+        if not app_id:
+            raise ConfigError(f"[[bots]] 第 {i+1} 项缺少 app_id")
+        key_raw = str(b.get("key") or b.get("name") or app_id).strip()
+        key = _KEY_RE.sub("_", key_raw) or f"bot{i+1}"
+        if key in seen_keys:
+            raise ConfigError(f"[[bots]] 实例 key 重复：{key}")
+        seen_keys.add(key)
+
+        raw2 = copy.deepcopy(raw)
+        raw2.pop("bots", None)
+        bot_sec = dict(raw2.get("bot", {}) or {})
+        for f in ("app_id", "app_secret", "sandbox", "name"):
+            if f in b:
+                bot_sec[f] = b[f]
+        bot_sec["app_id"] = app_id
+        raw2["bot"] = bot_sec
+
+        paths = dict(raw2.get("paths", {}) or {})
+        if b.get("db"):
+            paths["db"] = str(b["db"])
+        else:
+            paths["db"] = str(base_db_dir / key / "qqbot.db")
+        raw2["paths"] = paths
+
+        hook = dict(raw2.get("webhook", {}) or {})
+        hook["path"] = str(b.get("webhook_path") or f"{base_webhook_path}/{key}")
+        raw2["webhook"] = hook
+
+        panel = dict(raw2.get("panel", {}) or {})
+        if b.get("panel_port") is not None:
+            panel["port"] = int(b["panel_port"])
+        elif i > 0:
+            panel["port"] = base_panel_port + i
+        if b.get("panel_password") is not None:
+            panel["password"] = str(b["panel_password"])
+        raw2["panel"] = panel
+
+        cfg = _from_raw(raw2, cfg_path, env=False)
+        cfg.bot_key = key
+        if cfg.webhook_path in seen_paths:
+            raise ConfigError(f"[[bots]] webhook_path 重复：{cfg.webhook_path}")
+        seen_paths.add(cfg.webhook_path)
+        if cfg.panel_port in seen_ports:
+            raise ConfigError(f"[[bots]] panel_port 重复：{cfg.panel_port}")
+        seen_ports.add(cfg.panel_port)
+        if cfg.listen_port != int(base_hook.get("port", 18900)):
+            raise ConfigError("[[bots]] 下各实例共享同一个 webhook 监听端口，不能单独改 [webhook].port")
+        out.append(cfg)
+    return out

@@ -38,6 +38,11 @@ class PanelService:
         self._title_fail: dict[str, float] = {}
         self.star = StarService(cfg, store)
 
+    @property
+    def cookie_name(self) -> str:
+        """多机器人实例隔离：不同实例用不同 Cookie 名，避免同域名下端口共享 Cookie 串号。"""
+        return f"qqbot_sid_{self.cfg.bot_key}" if self.cfg.bot_key else "qqbot_sid"
+
     def issue(self) -> str:
         exp = str(int(time.time()) + SESSION_TTL).encode()
         sig = hmac.new(self._key, exp, hashlib.sha256).hexdigest()[:32].encode()

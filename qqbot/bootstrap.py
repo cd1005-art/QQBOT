@@ -61,43 +61,77 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     return engine, chat, vision, flood, welcome, plugins, on_message, on_event
 
 
-def run_server(cfg: Config, store: Store, signer: "Signer | None"):
-    """主进程入口：webhook + 面板双端口，按配置启动各引擎。"""
-    tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
-    api = QQOpenAPI(cfg, tokens)
+class BotRuntime:
+    """单台机器人的运行时：tokens/api/引擎/调度器/面板。"""
 
-    engine, chat, vision, flood, welcome, plugins, on_message, on_event = bind_engines(cfg, store, api)
+    def __init__(self, cfg: Config, store: Store, signer: "Signer | None"):
+        self.cfg = cfg
+        self.store = store
+        self.signer = signer
+        self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
+        self.api = QQOpenAPI(cfg, self.tokens)
+        (self.engine, self.chat, self.vision, self.flood, self.welcome, self.plugins,
+         self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
+        self.pipeline = _Pipeline(
+            store, verbose=cfg.log_events,
+            on_message=self.on_message if cfg.has_credentials() else None,
+            on_event=self.on_event if cfg.has_credentials() else None)
+        self.scheduler = None
+        self.panel_httpd = None
 
-    pipeline = _Pipeline(store, verbose=cfg.log_events,
-                         on_message=on_message if cfg.has_credentials() else None,
-                         on_event=on_event if cfg.has_credentials() else None)
-    httpd = _Server((cfg.listen_host, cfg.listen_port), _Handler, cfg, signer, pipeline)
-    scheduler = None
+    def start(self):
+        cfg, store = self.cfg, self.store
+        try:
+            store.set_kv("bot_name", cfg.bot_name or "机器人")
+        except Exception:
+            pass
+        if cfg.has_credentials():
+            self.engine.start()
+            self.flood.start()
+            if cfg.plugins_enabled:
+                self.plugins.start()
+            self.scheduler = Scheduler(cfg, store, self.api)
+            self.scheduler.start()
+            self.chat.start()
+            self.vision.start()
+            if cfg.vision_enabled:
+                print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
+            if cfg.llm_enabled:
+                print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
+        if cfg.panel_enabled:
+            self.panel_httpd = build_panel(cfg, store, self.tokens, self.api, plugins=self.plugins)
+            threading.Thread(target=self.panel_httpd.serve_forever, kwargs={"poll_interval": 0.5},
+                             daemon=True).start()
+            print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/"
+                  + (f"（实例 {cfg.bot_key}）" if cfg.bot_key else ""), flush=True)
+
+    def stop(self):
+        self.chat.stop()
+        self.vision.stop()
+        self.flood.stop()
+        self.plugins.stop()
+        if self.engine:
+            self.engine.stop()
+        if self.scheduler:
+            self.scheduler.stop()
+        self.pipeline.stop()
+        if self.panel_httpd:
+            self.panel_httpd.shutdown()
+            self.panel_httpd.server_close()
+
+
+def _make_signer(cfg: Config) -> "Signer | None":
     try:
-        store.set_kv("bot_name", cfg.bot_name or "机器人")
-    except Exception:
-        pass
+        return Signer(cfg.app_secret)
+    except ValueError:
+        return None
 
-    if cfg.has_credentials():
-        engine.start()
-        flood.start()
-        if cfg.plugins_enabled:
-            plugins.start()
-        scheduler = Scheduler(cfg, store, api)
-        scheduler.start()
-        chat.start()
-        vision.start()
-        if cfg.vision_enabled:
-            print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
-        if cfg.llm_enabled:
-            print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
 
-    panel_httpd = None
-    if cfg.panel_enabled:
-        panel_httpd = build_panel(cfg, store, tokens, api, plugins=plugins)
-        threading.Thread(target=panel_httpd.serve_forever, kwargs={"poll_interval": 0.5},
-                         daemon=True).start()
-        print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/", flush=True)
+def run_server(cfg: Config, store: Store, signer: "Signer | None"):
+    """单机器人主进程入口：webhook + 面板双端口。"""
+    rt = BotRuntime(cfg, store, signer)
+    httpd = _Server((cfg.listen_host, cfg.listen_port), _Handler, cfg, signer, rt.pipeline)
+    rt.start()
 
     def _shutdown(signum, frame):
         print(f"\n[serve] 收到信号 {signum}，停止监听", flush=True)
@@ -111,17 +145,43 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
-        chat.stop()
-        vision.stop()
-        flood.stop()
-        plugins.stop()
-        if engine:
-            engine.stop()
-        if scheduler:
-            scheduler.stop()
-        pipeline.stop()
         httpd.server_close()
-        if panel_httpd:
-            panel_httpd.shutdown()
-            panel_httpd.server_close()
+        rt.stop()
+        print("[serve] 已退出", flush=True)
+
+
+def run_all(configs: list[Config]):
+    """多机器人入口：共享一个 webhook 监听（按路径路由），每台独立引擎 + 独立面板端口。"""
+    if len(configs) == 1:
+        cfg = configs[0]
+        return run_server(cfg, Store(cfg.db_path), _make_signer(cfg))
+    runtimes: list[BotRuntime] = []
+    routes: dict = {}
+    for cfg in configs:
+        signer = _make_signer(cfg)
+        rt = BotRuntime(cfg, Store(cfg.db_path), signer)
+        runtimes.append(rt)
+        routes[cfg.webhook_path] = {"cfg": cfg, "signer": signer, "pipeline": rt.pipeline}
+    first = configs[0]
+    httpd = _Server((first.listen_host, first.listen_port), _Handler, first, None, None,
+                    routes=routes)
+
+    def _shutdown(signum, frame):
+        print(f"\n[serve] 收到信号 {signum}，停止监听", flush=True)
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    for cfg, rt in zip(configs, runtimes):
+        rt.start()
+        print(f"[serve] 实例 {cfg.bot_key or cfg.app_id} 监听 "
+              f"http://{cfg.listen_host}:{cfg.listen_port}{cfg.webhook_path}  db={cfg.db_path}",
+              flush=True)
+    try:
+        httpd.serve_forever(poll_interval=0.5)
+    finally:
+        httpd.server_close()
+        for rt in runtimes:
+            rt.stop()
         print("[serve] 已退出", flush=True)

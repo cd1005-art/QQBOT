@@ -261,6 +261,39 @@ QQ 开放平台把开发者分为个人主体与企业主体，两者在**使用
 
 来源：[QQ Bot 常见问题答疑](https://bot.qq.com/wiki/bot_FAQ)、[发送单聊消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
 
+## 多机器人实例（可选）
+
+一个进程可以同时跑多台机器人，配置写在 `config.toml` 的 `[[bots]]` 数组里（不写则保持单机器人，行为不变）：
+
+```toml
+[[bots]]
+key = "alpha"
+name = "机器人A"
+app_id = "102000001"
+app_secret = "..."
+
+[[bots]]
+key = "beta"
+name = "机器人B"
+app_id = "102000002"
+app_secret = "..."
+panel_port = 18902
+panel_password = "独立面板密码"
+```
+
+默认按 `key` 隔离：
+
+| 项 | 默认值 |
+|---|---|
+| 数据库 | `<paths.db 所在目录>/bots/<key>/qqbot.db` |
+| webhook 路径 | `<webhook.path>/<key>`（共享同一个监听端口，按路径路由） |
+| 面板端口 | `[panel].port + 顺序号`（第一台 18901，第二台 18902 …） |
+| 面板登录 | 独立 `panel_password`（未填则沿用全局），Cookie 名 `qqbot_sid_<key>` |
+
+- 平台侧每台机器人的回调地址分别填 `https://你的域名/qqbot/webhook/alpha`、`.../beta`（nginx 现有 `location ^~ /qqbot/webhook` 已覆盖子路径）
+- 每台面板都是独立端口，需要给新端口补一条 nginx 反代（或只让主机器人暴露面板）
+- CLI 操作其他实例：`python -m qqbot --bot beta groups`（`serve` 不带 `--bot` 时启动全部）
+
 ## 平台侧配置
 
 | 项 | 值 |

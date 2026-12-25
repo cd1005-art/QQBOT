@@ -50,10 +50,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode())
 
     def _cookie_token(self) -> str:
+        name = self.panel.cookie_name
         for part in (self.headers.get("Cookie") or "").split(";"):
             if "=" in part:
                 k, v = part.strip().split("=", 1)
-                if k == "qqbot_sid":
+                if k == name:
                     return v
         return ""
 
@@ -235,7 +236,7 @@ class _Handler(BaseHTTPRequestHandler):
                                        p.cfg.panel_password.encode("utf-8")):
                 self._json({"ok": False, "error": "密码错误"}, 403)
                 return
-            cookie = (f"qqbot_sid={p.issue()}; Path=/panel; HttpOnly; "
+            cookie = (f"{p.cookie_name}={p.issue()}; Path=/panel; HttpOnly; "
                       f"SameSite=Lax; Max-Age={SESSION_TTL}")
             self._send(200, json.dumps({"ok": True}).encode(), cookie=cookie)
             return

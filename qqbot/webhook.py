@@ -77,11 +77,17 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, handler, cfg: Config, signer: "Signer | None", pipeline: _Pipeline):
+    def __init__(self, addr, handler, cfg: Config, signer: "Signer | None", pipeline: _Pipeline,
+                 routes: dict | None = None):
         super().__init__(addr, handler)
         self.cfg = cfg
         self.signer = signer
         self.pipeline = pipeline
+        # 多机器人实例：path -> {"cfg", "signer", "pipeline"}；单机器人时自动用默认一条
+        self.routes = routes or {cfg.webhook_path: {"cfg": cfg, "signer": signer, "pipeline": pipeline}}
+
+    def resolve(self, path: str) -> dict | None:
+        return self.routes.get(path)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -120,13 +126,14 @@ class _Handler(BaseHTTPRequestHandler):
     # ---------- 路由 ----------
 
     def do_GET(self):
-        if self.path.split("?")[0] == self.server.cfg.webhook_path:
+        if self.server.resolve(self.path.split("?")[0]):
             self._reply(200, b'{"ok":true,"service":"qqbot-webhook"}')
         else:
             self._reply(404, b'{"ok":false}')
 
     def do_POST(self):
-        if self.path.split("?")[0] != self.server.cfg.webhook_path:
+        route = self.server.resolve(self.path.split("?")[0])
+        if not route:
             self._reply(404, b'{"ok":false}')
             return
 
@@ -144,7 +151,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(400, b'{"ok":false}')
             return
 
-        if self.server.signer is None:
+        signer = route["signer"]
+        if signer is None:
             self._reply(503, b'{"ok":false,"error":"setup required"}')
             return
 
@@ -152,7 +160,7 @@ class _Handler(BaseHTTPRequestHandler):
             d = payload.get("d") or {}
             token_field = d.get("plain_token", "")
             event_ts = d.get("event_ts", "")
-            signature = self.server.signer.sign_validation(token_field, event_ts)
+            signature = signer.sign_validation(token_field, event_ts)
             resp = json.dumps({"plain_token": token_field, "signature": signature}).encode()
             print(f"[校验] 回调地址校验通过 ip={self._client_ip()} ts={event_ts}", flush=True)
             self._reply(200, resp)
@@ -161,14 +169,14 @@ class _Handler(BaseHTTPRequestHandler):
         # 事件推送：验签失败直接 401，不落库
         sig = self.headers.get("X-Signature-Ed25519", "")
         ts = self.headers.get("X-Signature-Timestamp", "")
-        if not self.server.signer.verify_event(sig, ts, body):
+        if not signer.verify_event(sig, ts, body):
             print(f"[拒绝] 验签失败 ip={self._client_ip()} event={payload.get('t')}", flush=True)
             self._reply(401, b'{"ok":false}')
             return
 
         event = payload.get("t") or ""
         data = payload.get("d") or {}
-        self.server.pipeline.put((event, data, body.decode("utf-8", "replace"), payload.get("id")))
+        route["pipeline"].put((event, data, body.decode("utf-8", "replace"), payload.get("id")))
         # 先回 200，落库异步
         self._reply(200, b"{}")
 

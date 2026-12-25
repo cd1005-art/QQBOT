@@ -26,6 +26,8 @@ WRITE_CMDS = {"recall", "mute", "unmute", "mute-all", "kick", "approve", "send",
 def build(argv: list[str] | None = None) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qqbot", description="QQ 群管理（官方 OpenAPI + Webhook）")
     p.add_argument("--config", default=None)
+    p.add_argument("--bot", default=None,
+                   help="多机器人配置（[[bots]]）时选择实例 key；serve 不给则全部启动")
     p.add_argument("--apply", action="store_true", help="真正执行写操作")
     p.add_argument("--json", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="<命令>")
@@ -198,10 +200,28 @@ def cmd_check(cfg: Config, store: Store, signer: Signer) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = build(argv).parse_args(argv)
     try:
-        cfg = config_mod.load(args.config)
+        configs = config_mod.load_all(args.config)
     except config_mod.ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2
+    if args.bot:
+        picked = [c for c in configs if c.bot_key == args.bot or c.app_id == args.bot]
+        if not picked:
+            print(f"未找到机器人实例：{args.bot}（可选：{', '.join(c.bot_key or c.app_id for c in configs)}）",
+                  file=sys.stderr)
+            return 2
+        configs = picked
+
+    if args.cmd == "serve":
+        from .bootstrap import run_all
+        run_all(configs)
+        return 0
+
+    if len(configs) > 1:
+        print("配置了多个机器人实例，请用 --bot <key> 选择（可选："
+              + ", ".join(c.bot_key or c.app_id for c in configs) + "）", file=sys.stderr)
+        return 2
+    cfg = configs[0]
 
     store = Store(cfg.db_path)
     tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
@@ -217,11 +237,6 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = args.cmd
     try:
-        if cmd == "serve":
-            from .bootstrap import run_server
-            run_server(cfg, store, signer)
-            return 0
-
         if cmd == "check":
             return cmd_check(cfg, store, signer)
 

@@ -1,0 +1,309 @@
+/* QQBOT 控制台模块：views/rules（ES module，无构建） */
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js";
+import { disposalTable } from "./groups.js";
+
+export async function viewRules() {
+  $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
+    <span class="meta">命中即处置，处置结果写入「处置记录」</span>
+    <button class="btn pri" onclick="toggleRuleForm()">新建规则</button></div>
+    <div class="panel" id="visionChatCard"><div class="panel-h">图片识别<span class="sp"></span>
+      <span class="hint">让模型看懂图，参与群聊回答</span></div>
+      <div class="panel-b" style="border-bottom:1px solid var(--line)">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <b style="font-size:13px">网络找图</b>
+            <div class="hint" style="color:var(--muted);font-size:12px">
+              群友说「来张二次元图片」「找张搞笑图」时，从图源找一张发到群里。支持：二次元、动漫、搞笑、沙雕、恐怖、风景、宠物、猫、狗、游戏、汽车、美食、美女。</div>
+          </div>
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+            <input type="checkbox" id="vSearchOn" style="width:auto" onchange="saveVisionLite()"> 启用找图</label>
+        </div>
+        <div class="mt12" style="border-top:1px solid var(--line);padding-top:10px">
+          <div class="hint" style="color:var(--muted);font-size:12px;margin-bottom:6px">
+            允许的类别（<b style="color:#f7dca0">必须勾选才生效</b>；一个都不勾 = 全部禁止。美女/恐怖/沙雕易触发平台审核）</div>
+          <div class="row" id="vCats" style="gap:12px"></div>
+        </div>
+        <div class="row" id="sinkRow" style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px"></div>
+      </div>
+      <div class="panel-b">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <b style="font-size:13px">对话时理解图片</b>
+            <div class="hint" style="color:var(--muted);font-size:12px">
+              开启后，@机器人 发图（或图配文字）会把图片一起交给模型；关闭则只按文字回答。</div>
+          </div>
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+            <input type="checkbox" id="vChatOn" style="width:auto" onchange="saveVisionLite()"> 启用识别</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="visionCard"><div class="panel-h">图片审核<span class="sp"></span>
+      <span class="hint">视觉模型判断违规，命中即处置</span></div>
+      <div class="panel-b">
+        <div class="row" style="align-items:flex-end;margin-bottom:10px">
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px">
+            <input type="checkbox" id="vOn" style="width:auto"> 启用</label>
+          <label class="field" style="margin:0;width:190px"><span>模型</span>
+            <input id="vModel" placeholder="留空跟随对话模型"></label>
+          <label class="field" style="margin:0;width:160px"><span>违规动作</span>
+            <select id="vAction">
+              <option value="recall_mute">撤回 + 禁言</option>
+              <option value="recall">仅撤回</option>
+              <option value="mute">仅禁言</option>
+              <option value="none">只记录</option>
+            </select></label>
+          <label class="field" style="margin:0;width:110px"><span>禁言分钟</span>
+            <input id="vMinutes" value="10"></label>
+          <label class="field grow" style="margin:0"><span>违规提示（留空不发言）</span>
+            <input id="vNotice" placeholder="图片违规，已处理"></label>
+        </div>
+        <label class="field" style="margin-bottom:8px"><span>判定提示词（留空用内置）</span>
+          <textarea id="vPrompt" placeholder="留空使用内置提示词：只输出 JSON"></textarea></label>
+        <div class="row">
+          <button class="btn pri" id="vSaveBtn" onclick="saveVision()">保存审核配置</button>
+          <span class="hint" id="vStat" style="color:var(--muted);font-size:12px"></span>
+        </div>
+      </div>
+      <div class="flush" id="vResults"></div>
+    </div>
+    <div class="panel hide" id="ruleForm"><div class="panel-h" id="ruleFormTitle">新建规则</div><div class="panel-b">
+      <div class="row" style="align-items:flex-end">
+        <label class="field" style="margin:0;width:220px"><span>名称</span><input id="rName" placeholder="例如：广告词拦截"></label>
+        <label class="field" style="margin:0;width:130px"><span>匹配方式</span>
+          <select id="rType"><option value="contains">包含</option><option value="regex">正则</option></select></label>
+        <label class="field grow" style="margin:0"><span>匹配内容</span><input id="rPattern" placeholder="广告 / 加群 / https?://"></label>
+        <label class="field" style="margin:0;width:150px"><span>动作</span>
+          <select id="rAction" onchange="syncMinutes()">
+            <option value="recall">撤回</option>
+            <option value="mute">禁言</option>
+            <option value="recall_mute">撤回 + 禁言</option>
+            <option value="reply">关键词回复</option>
+            <option value="recall_reply">撤回 + 回复</option>
+          </select></label>
+        <label class="field" style="margin:0;width:110px"><span>禁言分钟</span><input id="rMinutes" value="10" disabled></label>
+      </div>
+      <label class="field mt12 hide" id="rReplyWrap"><span>回复内容（被动回复，随原消息发出）</span>
+        <textarea id="rReply" placeholder="例如：本群禁止发广告，请自重。"></textarea></label>
+      <div class="mt12" style="font-size:12px;color:var(--sub);margin-bottom:6px">作用群（不勾选 = 全部群）</div>
+      <div id="rGroups" class="row" style="gap:14px"></div>
+      <div class="row mt12">
+        <input id="rTestText" class="grow" placeholder="测试文本：粘贴一段话验证是否命中">
+        <button class="btn" onclick="testRule()">测试命中</button>
+        <button class="btn pri" id="ruleSaveBtn" onclick="saveRule()">保存规则</button>
+        <button class="btn hide" id="ruleCancelBtn" onclick="cancelRuleEdit()">取消编辑</button>
+      </div>
+      <div class="hint mt8" id="rTestOut" style="font-size:12px;color:var(--muted)"></div>
+    </div></div>
+    <div class="panel"><div class="flush" id="ruleBox">${skeleton(4)}</div></div>`;
+  const g = await api("/panel/api/groups");
+  state.groups = g.ok ? g.data : [];
+  $("#rGroups").innerHTML = state.groups.length
+    ? state.groups.map(x => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px">
+        <input type="checkbox" class="rg" value="${esc(x.group_openid)}" style="width:auto" title="${esc(x.group_openid)}">
+        <span>${esc(groupLabel(x))}</span></label>`).join("")
+    : '<span class="hint" style="color:var(--muted);font-size:12px">暂无群</span>';
+  loadRules();
+  loadVision();
+}
+
+export async function loadVision() {
+  const j = await api("/panel/api/vision");
+  if (!j.ok) return;
+  const d = j.data;
+  $("#vOn").checked = !!d.enabled;
+  $("#vChatOn").checked = !!d.chat_enabled;
+  $("#vSearchOn").checked = !!d.image_search;
+  const RISKY = ["美女", "恐怖", "沙雕"];
+  const picked = (d.categories || []);
+  $("#vCats").innerHTML = (d.all_categories || []).map(k => `
+    <label style="display:flex;gap:5px;align-items:center;font-size:12.5px;color:${RISKY.includes(k) ? "#f7dca0" : "inherit"}">
+      <input type="checkbox" class="vcat" value="${esc(k)}" style="width:auto" ${(d.categories || []).includes(k) ? "checked" : ""}>
+      ${esc(k)}${RISKY.includes(k) ? " ⚠" : ""}</label>`).join("")
+    + (picked.length ? "" : `<span style="font-size:12px;color:#f7dca0">当前没有勾选任何类别，找图不会生效</span>`);
+  $("#vModel").value = d.model_custom ? d.model : "";
+  $("#vModel").placeholder = d.model_custom ? "" : `留空跟随：${d.model || "-"}`;
+  $("#vAction").value = d.action || "recall_mute";
+  $("#vMinutes").value = d.minutes || 10;
+  $("#vNotice").value = d.notice || "";
+  $("#vPrompt").value = d.prompt || "";
+  $("#vStat").textContent = `近 200 次操作中：识别 ${(d.usage || {}).checked || 0} 次，拦截 ${(d.usage || {}).blocked || 0} 次`;
+  loadVisionResults();
+  loadStorage();
+}
+
+export async function loadStorage() {
+  const j = await api("/panel/api/storage");
+  if (!j.ok) return;
+  const d = j.data;
+  const mb = (d.bytes / 1024 / 1024).toFixed(2);
+  $("#sinkRow").innerHTML = `
+    <div style="flex:1">
+      <b style="font-size:12.5px">图片归档</b>
+      <span style="font-size:12px;color:var(--muted);margin-left:8px">
+        ${d.has_token
+          ? `已上传 ${d.count} 张 · ${mb} MB${d.last_at ? " · 最近 " + ago(d.last_at) : ""}`
+          : "未配置 token，未启用"}
+      </span>
+    </div>
+    <button class="btn sm ${d.enabled ? "pri" : ""}" onclick="toggleStorage(${d.enabled})">
+      ${d.enabled ? "已开启" : "已关闭"}</button>`;
+}
+
+export async function toggleStorage(current) {
+  const j = await api("/panel/api/storage", { method: "POST",
+    body: JSON.stringify({ enabled: !current }) });
+  if (j.ok) { toast(`图片归档已${!current ? "开启" : "关闭"}`, "ok"); loadStorage(); }
+  else toast(j.error || "操作失败", "bad");
+}
+
+export async function saveVisionLite() {
+  const j = await api("/panel/api/vision", { method: "POST",
+    body: JSON.stringify({ chat_enabled: $("#vChatOn").checked,
+                           image_search: $("#vSearchOn").checked }) });
+  if (j.ok) toast("图片能力已更新", "ok");
+  else { toast(j.error || "保存失败", "bad"); $("#vChatOn").checked = !$("#vChatOn").checked; }
+}
+
+export async function saveVision() {
+  const btn = $("#vSaveBtn");
+  const label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+  const cats = $$(".vcat:checked").map(x => x.value);
+  const body = { enabled: $("#vOn").checked, chat_enabled: $("#vChatOn").checked,
+    categories: cats,
+    model: $("#vModel").value.trim(),
+    action: $("#vAction").value, minutes: parseInt($("#vMinutes").value || "10", 10),
+    notice: $("#vNotice").value.trim(), prompt: $("#vPrompt").value.trim() };
+  try {
+    const j = await api("/panel/api/vision", { method: "POST", body: JSON.stringify(body) });
+    if (j.ok) { toast("图片审核配置已保存", "ok"); loadVision(); }
+    else toast(j.error || "保存失败", "bad");
+  } catch (e) {
+    toast("保存失败：" + e.message, "bad");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
+export async function loadVisionResults() {
+  const j = await api("/panel/api/vision/results?limit=8");
+  const rows = (j.ok ? j.data : []).filter(r => (r.action || "").startsWith("vision") || r.action === "vision-ok");
+  $("#vResults").innerHTML = rows.length
+    ? disposalTable(rows)
+    : empty("暂无识别记录", "群里有图片消息时会自动判断");
+}
+
+export function toggleRuleForm() { $("#ruleForm").classList.toggle("hide"); }
+
+export function syncMinutes() {
+  const a = $("#rAction").value;
+  const needMute = a === "mute" || a === "recall_mute";
+  const needReply = a === "reply" || a === "recall_reply";
+  $("#rMinutes").disabled = !needMute;
+  $("#rReplyWrap").classList.toggle("hide", !needReply);
+}
+
+export function ruleGroups() { return $$(".rg:checked").map(x => x.value); }
+
+export async function testRule() {
+  const j = await api("/panel/api/rules/test", { method: "POST", body: JSON.stringify({
+    match_type: $("#rType").value, pattern: $("#rPattern").value, text: $("#rTestText").value }) });
+  $("#rTestOut").innerHTML = j.ok
+    ? (j.data.hit ? '<span class="badge ok">命中</span>' : '<span class="badge">未命中</span>')
+    : `<span class="badge bad">${esc(j.error)}</span>`;
+}
+
+export function cancelRuleEdit() {
+  state.editingRule = null;
+  $("#ruleFormTitle").textContent = "新建规则";
+  $("#ruleSaveBtn").textContent = "保存规则";
+  $("#ruleCancelBtn").classList.add("hide");
+  $("#ruleForm").classList.add("hide");
+  ["rName", "rPattern", "rReply", "rTestText"].forEach(id => { const el = $("#" + id); if (el) el.value = ""; });
+}
+
+export async function editRule(id) {
+  const j = await api("/panel/api/rules");
+  const rule = (j.ok ? j.data : []).find(r => r.id === id);
+  if (!rule) { toast("规则不存在，刷新试试", "bad"); return; }
+  const params = safeJson(rule.params, {});
+  const groups = safeJson(rule.groups, []);
+
+  state.editingRule = id;
+  $("#ruleForm").classList.remove("hide");
+  $("#ruleFormTitle").textContent = `编辑规则 #${id}`;
+  $("#ruleSaveBtn").textContent = "保存修改";
+  $("#ruleCancelBtn").classList.remove("hide");
+
+  $("#rName").value = rule.name || "";
+  $("#rType").value = rule.match_type || "contains";
+  $("#rPattern").value = rule.pattern || "";
+  $("#rAction").value = rule.action || "recall";
+  $("#rMinutes").value = params.minutes || 10;
+  $("#rReply").value = params.reply || "";
+  syncMinutes();
+  $$(".rg").forEach(box => { box.checked = groups.includes(box.value); });
+  $("#ruleForm").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+export async function saveRule() {
+  const body = { name: $("#rName").value.trim(), match_type: $("#rType").value,
+    pattern: $("#rPattern").value.trim(), action: $("#rAction").value,
+    minutes: parseInt($("#rMinutes").value || "10", 10),
+    reply: $("#rReply").value.trim(), groups: ruleGroups() };
+  const editing = state.editingRule;
+  if (editing) body.id = editing;
+  const j = await api(editing ? "/panel/api/rules/update" : "/panel/api/rules",
+    { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) {
+    toast(editing ? "规则已更新" : "规则已创建", "ok");
+    cancelRuleEdit();
+    loadRules();
+  } else toast(j.error || "保存失败", "bad");
+}
+
+export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
+                      reply: "回复", recall_reply: "撤回+回复" };
+
+export async function loadRules() {
+  const j = await api("/panel/api/rules");
+  const rows = j.ok ? j.data : [];
+  if (!rows.length) { $("#ruleBox").innerHTML = empty("还没有规则", "点右上角「新建规则」开始"); return; }
+  $("#ruleBox").innerHTML = `<table style="display:inline-table;width:auto"><thead><tr>
+    <th style="width:1%;white-space:nowrap">名称</th><th style="width:1%;white-space:nowrap">方式</th>
+    <th style="width:1%;white-space:nowrap">匹配</th><th style="width:1%;white-space:nowrap">动作</th>
+    <th style="width:1%;white-space:nowrap">作用群</th><th style="width:1%;white-space:nowrap">命中</th>
+    <th style="width:1%;white-space:nowrap">最近</th>
+    <th style="width:1%;white-space:nowrap">操作</th></tr></thead><tbody>
+    ${rows.map(r => {
+      const groups = safeJson(r.groups, []);
+      const params = safeJson(r.params, {});
+      return `<tr>
+        <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.name)}">${esc(r.name)}</td>
+        <td style="white-space:nowrap">${r.match_type === "regex" ? "正则" : "包含"}</td>
+        <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.pattern)}">${esc(r.pattern)}</td>
+        <td style="white-space:nowrap">${ACTION_TEXT[r.action] || esc(r.action)}${["mute", "recall_mute"].includes(r.action) ? `<span class="muted" style="font-size:11px"> ${params.minutes || 10}m</span>` : ""}${["reply", "recall_reply"].includes(r.action) ? `<div class="muted" style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">“${esc(params.reply || "")}”</div>` : ""}</td>
+        <td style="color:var(--muted);font-size:12px;white-space:nowrap">${groups.length ? groups.length + " 个群" : "全部"}</td>
+        <td class="num" style="white-space:nowrap">${r.hits}</td>
+        <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
+        <td style="white-space:nowrap"><button class="btn sm" onclick="editRule(${r.id})">编辑</button>
+            <button class="btn sm" onclick="toggleRule(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
+            <button class="btn sm bad" onclick="delRule(${r.id},'${esc(r.name)}')">删除</button></td>
+      </tr>`;
+    }).join("")}
+  </tbody></table>`;
+}
+
+export async function toggleRule(id, enabled) {
+  const j = await api("/panel/api/rules/toggle", { method: "POST", body: JSON.stringify({ id, enabled: !!enabled }) });
+  if (j.ok) { toast("已更新", "ok"); loadRules(); } else toast(j.error || "失败", "bad");
+}
+
+export async function delRule(id, name) {
+  if (!await confirmBox("删除规则", `确认删除「${name}」？历史处置记录保留。`, true)) return;
+  const j = await api("/panel/api/rules/delete", { method: "POST", body: JSON.stringify({ id }) });
+  if (j.ok) { toast("已删除", "ok"); loadRules(); } else toast(j.error || "失败", "bad");
+}
+
+/* ---------------- 定时 ---------------- */

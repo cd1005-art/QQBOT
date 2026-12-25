@@ -593,7 +593,7 @@ seed = AppSecret 反复翻倍补到 32 字节
 
 ```
 qqbot/          后端：配置 / 鉴权 / API / 验签 / 落库 / 事件 / webhook / 面板 / 规则 / 定时 / CLI
-web/panel/      控制台：index.html + app.css + app.js + setup.html（原生，无构建）
+web/panel/      控制台：index.html + app.css + setup.html + app.js（入口）+ js/（core + views 原生 ES module，无构建）
 web/landing.html 项目落地页
 web/docs.html    文档页
 docker/         entrypoint.sh

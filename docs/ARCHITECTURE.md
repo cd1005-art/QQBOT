@@ -80,5 +80,5 @@ L6: cli        → api auth bootstrap ingest sign store webhook | __main__ → c
 ## 6. 后续可继续拆的点
 
 - `panel/service.py` 仍约 480 行，`settings` / `overview` / 各配置 save 可再按域拆（`settings_service` / `vision_service`）。
-- 前端 `app.js` 约 1600 行单文件无构建；若要长期维护，建议拆按页面模块（原生 ES module，不需要打包器）。
+- ~~前端 `app.js` 单文件~~ → 2026-12-25 已拆为原生 ES module（`web/panel/app.js` 入口 + `js/core.js` + `js/views/*.js`），入口用 `Object.assign(window, ...)` 暴露内联 onclick 所需函数。
 - `store.py` 605 行、14 张表，可拆按域 repository（groups / rules / schedules / chat），目前查询为面板直接调用。

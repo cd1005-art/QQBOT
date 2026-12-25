@@ -65,18 +65,23 @@ def state(c) -> dict:
     return {"image": img, "status": status, "health": health, "panel": panel, "webhook": hook}
 
 
+def _panel_files():
+    """web/panel 下全部文件（含 js/ 子目录），按相对路径排序。"""
+    return sorted((f for f in LOCAL_PANEL_DIR.rglob("*") if f.is_file()),
+                  key=lambda x: x.relative_to(LOCAL_PANEL_DIR).as_posix())
+
+
 def static_status(c) -> tuple[int, int]:
     """返回 (不一致文件数, 远端文件数)。"""
     sftp = c.open_sftp()
     diff = 0
     total = 0
     try:
-        for f in sorted(LOCAL_PANEL_DIR.iterdir()):
-            if not f.is_file():
-                continue
+        for f in _panel_files():
+            rel = f.relative_to(LOCAL_PANEL_DIR).as_posix()
             total += 1
             try:
-                with sftp.open(f"{SITE_PANEL_DIR}/{f.name}", "rb") as rf:
+                with sftp.open(f"{SITE_PANEL_DIR}/{rel}", "rb") as rf:
                     if rf.read() != f.read_bytes():
                         diff += 1
             except IOError:
@@ -90,15 +95,28 @@ def sync_static(c) -> int:
     """把本地 web/panel/* 上传到 nginx 站点目录（先备份旧文件）。"""
     sftp = c.open_sftp()
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    files = sorted(f for f in LOCAL_PANEL_DIR.iterdir() if f.is_file())
+    files = _panel_files()
     changed = 0
     try:
-        try:
-            sftp.stat(SITE_PANEL_DIR)
-        except IOError:
-            sftp.mkdir(SITE_PANEL_DIR)
+        def ensure_dir(path: str):
+            parts = path.split("/")
+            cur = ""
+            for part in parts:
+                if not part:
+                    continue
+                cur += "/" + part
+                try:
+                    sftp.stat(cur)
+                except IOError:
+                    sftp.mkdir(cur)
+
+        ensure_dir(SITE_PANEL_DIR)
         for f in files:
-            remote = f"{SITE_PANEL_DIR}/{f.name}"
+            rel = f.relative_to(LOCAL_PANEL_DIR).as_posix()
+            remote = f"{SITE_PANEL_DIR}/{rel}"
+            parent = remote.rsplit("/", 1)[0]
+            if parent != SITE_PANEL_DIR:
+                ensure_dir(parent)
             local_bytes = f.read_bytes()
             same = False
             try:
@@ -116,7 +134,7 @@ def sync_static(c) -> int:
                 rf.write(local_bytes)
             changed += 1
         # 权限：nginx worker 为 www
-        c.exec_command(f"chown -R www:www {SITE_PANEL_DIR} && chmod 644 {SITE_PANEL_DIR}/*")[1].channel.recv_exit_status()
+        c.exec_command(f"chown -R www:www {SITE_PANEL_DIR} && find {SITE_PANEL_DIR} -type f -exec chmod 644 {{}} + && find {SITE_PANEL_DIR} -type d -exec chmod 755 {{}} +")[1].channel.recv_exit_status()
     finally:
         sftp.close()
     return changed

@@ -1,0 +1,439 @@
+/* QQBOT 控制台模块：views/groups（ES module，无构建） */
+import { ago, api, confirmBox, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js";
+import { groupJoins } from "./joins.js";
+
+export async function viewGroups() {
+  $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
+  const j = await api("/panel/api/groups");
+  state.groups = j.ok ? j.data : [];
+  if (!state.groups.length) {
+    $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>
+      <div class="panel">${empty("还没有群记录", "机器人加入群后，群里任意一条消息即可采集 group_openid")}</div>`;
+    return;
+  }
+  if (!state.group || !state.groups.some(g => g.group_openid === state.group)) state.group = state.groups[0].group_openid;
+  $("#main").innerHTML = `
+    <div class="topbar"><h1>群管理</h1><span class="sp"></span>
+      <select id="gsel" style="width:auto;min-width:280px" onchange="state.group=this.value;state.gtab='overview';loadGroup();if($('#gidHint'))$('#gidHint').textContent=this.value">
+        ${state.groups.map(g => `<option value="${g.group_openid}" title="${esc(g.group_openid)}" ${g.group_openid === state.group ? "selected" : ""}>${esc(groupLabel(g))}　成员 ${g.members} · 消息 ${g.messages}</option>`).join("")}
+      </select>
+      <button class="btn sm" onclick="loadGroup()">刷新</button>
+      <span class="meta mono" id="gidHint" style="color:var(--muted);font-size:11.5px"></span>
+    </div>
+    <div id="gtabs" class="panel" style="margin-bottom:16px">
+      <div class="tabs">
+        ${GROUP_TABS.map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("")}
+      </div>
+      <div id="gbody">${skeleton(4)}</div>
+    </div>`;
+  $("#gidHint").textContent = state.group ? state.group : "";
+  loadGroup();
+}
+
+export const GROUP_TABS = [["overview", "概览"], ["members", "成员"], ["messages", "消息"],
+  ["joins", "入群申请"], ["policy", "策略"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
+
+export const PERM_LABEL = { remove_member: "移出成员", recall_others_message: "撤回他人消息", at_all_members: "@全体成员" };
+
+export const ROLE_LABEL = { member: "普通成员", admin: "管理员", owner: "群主" };
+
+export const SCOPE_LABEL = { all: "全部消息", only_mention: "仅 @", mention_and_context: "@ 及上下文" };
+
+export async function loadGroup() {
+  const g = state.group;
+  const hint = document.getElementById("gidHint");
+  if (hint) hint.textContent = g || "";
+  $("#gtabs .tabs").innerHTML = GROUP_TABS
+    .map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("");
+  $("#gbody").innerHTML = skeleton(4);
+  if (state.gtab === "overview") return groupOverview(g);
+  if (state.gtab === "members") return groupMembers(g);
+  if (state.gtab === "messages") return groupMessages(g);
+  if (state.gtab === "joins") return groupJoins(g);
+  if (state.gtab === "policy") return groupPolicy(g);
+  if (state.gtab === "announces") return groupAnnounces(g);
+  if (state.gtab === "blacklist") return groupBlacklist(g);
+  if (state.gtab === "disposal") return groupDisposal(g);
+}
+
+export async function groupOverview(g) {
+  const [j, setting, me] = await Promise.all([
+    api(`/panel/api/groups/${g}/stats`),
+    api(`/panel/api/groups/${g}/setting`),
+    api("/panel/api/me"),
+  ]);
+  const locked = me.ok ? !!me.data.dry_run : true;
+  const d = j.ok ? j.data : {};
+  const autoOn = setting.ok ? !!setting.data.auto_rules : true;
+  const info = d.info || {};
+  const snap = d.snapshot || {};
+  const st = (d.state && Object.keys(d.state).length) ? { ...snap, ...d.state } : snap;
+  const perms = st.admin_permissions || [];
+  $("#gbody").innerHTML = `
+    <div class="panel-b">
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div>
+          <div style="font-size:16px;font-weight:600;margin-bottom:4px">${esc(info.group_name || groupName(g))}</div>
+          <div class="meta" style="color:var(--muted);font-size:12.5px">
+            群人数 ${info.group_member_num ?? "-"} · 分类 ${esc(info.group_class_text || "-")}
+            ${st.member_role ? ` · 机器人角色 <span class="badge ${st.member_role === "admin" ? "ok" : ""}">${ROLE_LABEL[st.member_role] || esc(st.member_role)}</span>` : ""}
+            ${st.recv_msg_setting ? ` · 消息范围 <span class="badge info">${SCOPE_LABEL[st.recv_msg_setting] || esc(st.recv_msg_setting)}</span>` : ""}
+            ${st.allow_proactive_msg != null ? ` · 主动发言 <span class="badge ${st.allow_proactive_msg ? "ok" : "warn"}">${st.allow_proactive_msg ? "允许" : "关闭"}</span>` : ""}
+          </div>
+          ${perms.length ? `<div class="row mt8" style="gap:6px;flex-wrap:wrap">
+            ${perms.map(p => `<span class="badge ${p.group_authorized ? "ok" : "warn"}" title="权限项 ${esc(p.permission)}">${PERM_LABEL[p.permission] || esc(p.permission)} ${p.group_authorized ? "已授权" : "未授权"}</span>`).join("")}
+          </div>` : ""}
+          ${st.updated_at ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">状态快照更新于 ${ts(st.updated_at)}${Object.keys(d.state || {}).length ? "（实时接口）" : "（事件回调）"}</div>` : ""}
+        </div>
+        <div class="mono" style="color:var(--muted);font-size:11.5px;max-width:320px;text-align:right">${esc(g)}</div>
+      </div>
+      ${d.error ? `<div class="mt12 badge warn">${esc(d.error)}</div>` : ""}
+      ${info.owner_openid ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">群主 openid：<span class="mono">${esc(info.owner_openid)}</span>${info.owner_union_openid ? ` · union：<span class="mono">${esc(info.owner_union_openid)}</span>` : ""}</div>` : ""}
+      <div class="mt12 row" style="border-top:1px solid var(--line);padding-top:12px">
+        <span style="font-size:12.5px;color:var(--sub)">自动处置规则</span>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px">
+          <input type="checkbox" id="autoRules" style="width:auto" onchange="toggleGroupRules(this.checked)">
+          对本群生效</label>
+        <span class="hint" style="color:var(--muted);font-size:12px" id="autoRulesHint"></span>
+      </div>
+    </div>
+    <div style="border-top:1px solid var(--line)">${lineChart(d.hourly || [], { height: 130 })}</div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <b style="font-size:13px">快捷操作</b><span class="hint" style="color:var(--muted);font-size:12px">受 dry_run 与群白名单约束</span>
+      </div>
+      <div class="row">
+        <input id="sendText" class="grow" placeholder="发送到该群的文本消息">
+        <button class="btn pri" onclick="act('send',{text:$('#sendText').value}).then(()=>{if(!$('#toast').classList.contains('bad'))$('#sendText').value=''})">发送</button>
+        <button class="btn" onclick="act('at-all',{text:$('#sendText').value})">发 @全体</button>
+        <button class="btn bad" onclick="act('recall',{})">撤回最近一条</button>
+        <button class="btn" onclick="act('mute-all',{enable:true})">全员禁言</button>
+        <button class="btn" onclick="act('mute-all',{enable:false})">解除全员</button>
+      </div>
+    </div>`;
+}
+
+export async function groupMembers(g) {
+  const j = await api(`/panel/api/groups/${g}/members`);
+  const rows = j.ok ? j.data : [];
+  $("#gbody").innerHTML = `
+    <div class="panel-b" style="padding-bottom:0">
+      <div class="row"><input id="msearch" class="grow" placeholder="按 openid 或昵称过滤" oninput="filterMembers()">
+        <button class="btn" onclick="loadPlatMembers()">从平台拉取成员</button></div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        本地数据来自消息事件，未发言成员不会出现。平台成员列表为白名单能力（11253），未获权限时会给出提示。</div>
+      <div id="platbox"></div>
+    </div>
+    <div class="flush" id="mtab">${membersTable(rows)}</div>`;
+  state.members = rows;
+  if (state.plat && state.plat.g === g) renderPlatMembers(state.plat.data);
+}
+
+export function platTable(d) {
+  const rows = (d && d.members) || [];
+  const fb = d && d.fallback
+    ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">${esc(d.reason || "平台成员接口未开通，已降级为本地活跃成员")}</div>`
+    : "";
+  if (!rows.length) return `<div class="hint mt8" style="color:var(--muted);font-size:12px">${d && d.fallback ? esc(d.reason || "无活跃成员") : "平台返回 0 个成员"}</div>`;
+  if (d && d.fallback) {
+    return `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
+        <th style="width:200px">活跃成员</th><th>member_openid</th><th style="width:70px">发言</th>
+        <th style="width:110px">最近活跃</th><th style="width:200px">操作</th></tr></thead><tbody>
+        ${rows.map(m => `<tr>
+          <td>${who(m.nickname, m.member_openid)}</td>
+          <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+          <td class="num">${m.recent_msgs ?? m.msg_count ?? 0}</td>
+          <td style="color:var(--muted);font-size:12px">${ago(m.last_seen)}</td>
+          <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+              <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
+              <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
+      </tbody></table></div>`;
+  }
+  const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
+  return `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
+      <th style="width:200px">平台成员</th><th>member_openid</th><th style="width:86px">角色</th>
+      <th style="width:150px">入群时间</th><th style="width:230px">操作</th></tr></thead><tbody>
+      ${rows.map(m => `<tr>
+        <td>${who(m.username, m.member_openid)}${m.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
+        <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+        <td><span class="badge ${roleCls(m.member_role)}">${ROLE_LABEL[m.member_role] || esc(m.member_role || "-")}</span></td>
+        <td style="color:var(--muted);font-size:12px">${esc(m.joined_at || "-")}</td>
+        <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+            <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
+            <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
+    </tbody></table></div>
+    ${d.next_cursor ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">还有下一页（next_cursor=${esc(d.next_cursor)}）</div>` : ""}`;
+}
+
+export function renderPlatMembers(d) {
+  const box = $("#platbox");
+  if (box) box.innerHTML = platTable(d);
+}
+
+export async function loadPlatMembers() {
+  const g = state.group;
+  const box = $("#platbox");
+  if (box) box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">拉取中…</div>`;
+  const j = await api(`/panel/api/groups/${g}/platform-members`);
+  if (!box) return;
+  if (!j.ok) { box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`; return; }
+  state.plat = { g, data: j.data || {} };
+  renderPlatMembers(state.plat.data);
+}
+
+export async function groupAnnounces(g) {
+  $("#gbody").innerHTML = skeleton(3);
+  const j = await api(`/panel/api/groups/${g}/announces?limit=50`);
+  if (!j.ok) { $("#gbody").innerHTML = empty("暂时无法读取群公告", j.error); return; }
+  const d = j.data || {}, rows = d.announces || [];
+  if (!rows.length) {
+    $("#gbody").innerHTML = empty("暂无公告", d.next_cursor ? "还有更多公告" : "该群没有已发布的公告或入群须知");
+    return;
+  }
+  $("#gbody").innerHTML = `<div class="flush"><table><thead><tr><th style="width:110px">类型</th><th>内容</th>
+    <th style="width:150px">发布人</th><th style="width:150px">发布时间</th><th style="width:70px">已读</th></tr></thead><tbody>
+    ${rows.map(a => `<tr>
+      <td>${a.type === "instruction" ? '<span class="badge info">入群须知</span>' : '<span class="badge ok">公告</span>'}${a.pinned ? ' <span class="badge warn">置顶</span>' : ""}</td>
+      <td style="white-space:pre-wrap">${esc(a.content || "")}${(a.images || []).map(u => ` <a href="${esc(u)}" target="_blank" rel="noopener">[图]</a>`).join("")}</td>
+      <td>${esc(a.publisher_name || a.publisher_openid || "-")}</td>
+      <td style="color:var(--muted);font-size:12px">${esc(a.publish_time || "-")}</td>
+      <td class="num">${a.read_count ?? 0}</td></tr>`).join("")}
+  </tbody></table></div>
+  ${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多公告（next_cursor=${esc(d.next_cursor)}）</span></div>` : ""}`;
+}
+
+export async function groupBlacklist(g) {
+  $("#gbody").innerHTML = skeleton(3);
+  const j = await api(`/panel/api/groups/${g}/blacklist?limit=100`);
+  const head = `<div class="panel-b">
+      <div class="row"><input id="blInput" class="grow" placeholder="待拉黑的 member_openid（多个用空格/逗号分隔）">
+        <button class="btn bad" onclick="act('blacklist-add',{member:($('#blInput')||{}).value||''})">拉黑</button></div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">目标须不在群中才能拉黑；群黑名单接口为白名单能力（11253）。</div>
+    </div>`;
+  if (!j.ok) { $("#gbody").innerHTML = head + `<div class="panel-b"><div class="badge warn">${esc(j.error)}</div></div>`; return; }
+  const d = j.data || {}, users = d.users || [];
+  $("#gbody").innerHTML = head + (users.length
+    ? `<div class="flush" style="border-top:1px solid var(--line)"><table><thead><tr>
+        <th style="width:200px">成员</th><th>member_openid</th><th style="width:170px">拉黑时间</th><th style="width:110px">操作</th></tr></thead><tbody>
+        ${users.map(u => `<tr><td>${who(u.username, u.member_openid)}${u.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
+          <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(u.member_openid)}</td>
+          <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
+          <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button></td></tr>`).join("")}
+      </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多（next_cursor=${esc(d.next_cursor)}）</span></div>` : ""}`
+    : `<div class="panel-b" style="border-top:1px solid var(--line)">${empty("黑名单为空")}</div>`);
+}
+
+export function membersTable(rows) {
+  if (!rows.length) return empty("暂无成员记录", "等群成员发一条消息");
+  return `<table><thead><tr><th style="width:200px">成员</th><th>member_openid</th>
+    <th style="width:64px">发言</th><th style="width:110px">首次出现</th>
+    <th style="width:90px">最近</th><th style="width:210px">操作</th></tr></thead><tbody>
+    ${rows.map(m => `<tr data-k="${esc((m.member_openid + " " + (m.nickname || "")).toLowerCase())}">
+      <td>${who(m.nickname, m.member_openid)}</td>
+      <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+      <td class="num">${m.msg_count}</td>
+      <td style="color:var(--muted);font-size:12px">${m.first_seen ? ts(m.first_seen, false) : "-"}</td>
+      <td style="color:var(--muted)">${ago(m.last_seen)}</td>
+      <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+          <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button>
+          <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button></td></tr>`).join("")}
+  </tbody></table>`;
+}
+
+export function filterMembers() {
+  const q = ($("#msearch")?.value || "").trim().toLowerCase();
+  $$("#mtab tbody tr").forEach(tr => { tr.style.display = !q || tr.dataset.k.includes(q) ? "" : "none"; });
+}
+
+export function askMute(member) {
+  const min = prompt("禁言时长（分钟，1~43200）：", "10");
+  if (min == null) return;
+  const n = parseInt(min, 10);
+  if (!n || n < 1 || n > 43200) return toast("时长无效", "bad");
+  act("mute", { member, minutes: n });
+}
+
+export function askKick(member) {
+  act("kick", { member });
+}
+
+/* ---------------- 入群申请（人工审批工作台） ---------------- */
+
+export async function groupMessages(g) {
+  const j = await api(`/panel/api/groups/${g}/messages?limit=60`);
+  const rows = j.ok ? j.data : [];
+  $("#gbody").innerHTML = `
+    <div class="panel-b" style="padding-bottom:0">
+      <div class="row"><input id="msearch2" class="grow" placeholder="按内容搜索" onkeydown="if(event.key==='Enter')searchMsgs()">
+      <button class="btn" onclick="searchMsgs()">搜索</button></div>
+    </div>
+    <div class="flush" id="msgbox">${messagesTable(rows)}</div>`;
+  state.messages = rows;
+}
+
+export function messagesTable(rows) {
+  if (!rows.length) return empty("暂无消息");
+  const now = Date.now() / 1000;
+  return `<table><thead><tr><th style="width:90px">时间</th><th style="width:160px">成员</th><th>内容</th>
+    <th style="width:110px">可撤回</th><th style="width:80px">操作</th></tr></thead><tbody>
+    ${rows.map(m => {
+      const left = Math.floor(120 - (now - m.created_at));
+      const able = !m.recalled && left > 0;
+      return `<tr><td style="color:var(--muted)">${ts(m.created_at, false)}</td>
+        <td>${who(m.nickname, m.member_openid)}</td>
+        <td>${esc(m.content || "")}${m.recalled ? ' <span class="badge">已撤回</span>' : ""}</td>
+        <td>${m.recalled ? '<span class="badge">—</span>' : able ? `<span class="badge ok">${left}s</span>` : '<span class="badge warn">已超时</span>'}</td>
+        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:'${esc(m.message_id)}'})">撤回</button>` : ""}</td></tr>`;
+    }).join("")}
+  </tbody></table>`;
+}
+
+export async function searchMsgs() {
+  const q = encodeURIComponent(($("#msearch2").value || "").trim());
+  const j = await api(`/panel/api/groups/${state.group}/messages?limit=60&q=${q}`);
+  $("#msgbox").innerHTML = messagesTable(j.ok ? j.data : []);
+}
+
+export async function groupDisposal(g) {
+  const j = await api("/panel/api/disposals?limit=100");
+  const rows = (j.ok ? j.data : []).filter(r => r.group_openid === g);
+  $("#gbody").innerHTML = rows.length ? disposalTable(rows) : empty("该群暂无自动处置记录", "命中规则后在这里留痕");
+}
+
+export function disposalTable(rows) {
+  return `<table><thead><tr><th style="width:96px">时间</th><th style="width:70px">规则</th>
+    <th>成员</th><th style="width:100px">动作</th><th style="width:70px">结果</th><th>详情</th>
+    <th style="width:120px">标记</th></tr></thead><tbody>
+    ${rows.map(d => `<tr><td style="color:var(--muted)">${ts(d.created_at)}</td>
+      <td class="num">#${d.rule_id ?? "-"}</td>
+      <td>${who(d.nickname, d.member_openid)}</td>
+      <td>${esc(d.action)}</td>
+      <td>${d.mistaken ? '<span class="badge info">误判</span>' : (d.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">未执行/失败</span>')}</td>
+      <td style="color:var(--muted);font-size:12px">${esc(d.result || "")}${d.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
+      <td>${d.mistaken ? "-" : `<button class="btn sm" onclick="revertDisposal(${d.id})">误判/回滚</button>`}</td></tr>`).join("")}
+  </tbody></table>`;
+}
+
+export async function revertDisposal(id) {
+  const ok = await confirmBox("标记误判并回滚", "将标记该处置为误判；若动作包含禁言会立即解禁。撤回类动作无法恢复消息。", false);
+  if (!ok) return;
+  const j = await api("/panel/api/disposals/revert", { method: "POST", body: JSON.stringify({ id }) });
+  if (j.ok) { toast("已标记误判并回滚", "ok"); loadGroup(); }
+  else toast("回滚失败：" + j.error, "bad");
+}
+
+/* ---------------- 群级策略中心 ---------------- */
+
+export async function groupPolicy(g) {
+  $("#gbody").innerHTML = skeleton(4);
+  const j = await api(`/panel/api/groups/${g}/policy`);
+  if (!j.ok) { $("#gbody").innerHTML = empty("读取策略失败", j.error); return; }
+  const p = j.data || {};
+  const opt = (v, list) => list.map(([val, label]) =>
+    `<option value="${val}" ${String(v) === String(val) ? "selected" : ""}>${label}</option>`).join("");
+  $("#gbody").innerHTML = `
+    <div class="panel-b">
+      <b style="font-size:13px">刷屏 / 复读检测</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+          <input type="checkbox" id="pfFloodEn" style="width:auto" ${p.flood_enabled ? "checked" : ""}> 启用</label>
+        <label class="field" style="margin:0;width:150px"><span>统计窗口（秒）</span>
+          <input id="pfFloodWin" type="number" min="3" max="600" value="${p.flood_window_sec ?? 10}"></label>
+        <label class="field" style="margin:0;width:150px"><span>窗口内消息阈值（0 关）</span>
+          <input id="pfFloodMax" type="number" min="0" max="100" value="${p.flood_max_msgs ?? 0}"></label>
+        <label class="field" style="margin:0;width:150px"><span>连续重复条数（0 关）</span>
+          <input id="pfFloodRep" type="number" min="0" max="50" value="${p.flood_repeat ?? 0}"></label>
+        <label class="field" style="margin:0;width:150px"><span>禁言时长（分钟）</span>
+          <input id="pfFloodMin" type="number" min="1" max="43200" value="${p.flood_mute_minutes ?? 10}"></label>
+        <label class="field" style="margin:0;width:150px"><span>处置动作</span>
+          <select id="pfFloodAct">${opt(p.flood_action || "mute", [["mute", "禁言"], ["recall_mute", "撤回+禁言"]])}</select></label>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">图片审核覆盖（-1 跟随全局）</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label class="field" style="margin:0;width:200px"><span>启用</span>
+          <select id="pfVisionEn">${opt(p.vision_enabled ?? -1, [["-1", "跟随全局"], ["0", "本群关闭"], ["1", "本群开启"]])}</select></label>
+        <label class="field" style="margin:0;width:200px"><span>动作（空=跟随全局）</span>
+          <select id="pfVisionAct">${opt(p.vision_action || "", [["", "跟随全局"], ["recall", "撤回"], ["mute", "禁言"], ["recall_mute", "撤回+禁言"], ["none", "只提示"]] )}</select></label>
+        <label class="field" style="margin:0;width:150px"><span>禁言时长（0=跟随全局）</span>
+          <input id="pfVisionMin" type="number" min="0" max="43200" value="${p.vision_minutes ?? 0}"></label>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">进群欢迎</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+          <input type="checkbox" id="pfWelEn" style="width:auto" ${p.welcome_enabled ? "checked" : ""}> 启用</label>
+        <label class="field grow" style="margin:0;min-width:300px"><span>欢迎文案（{name} 会替换成新成员昵称）</span>
+          <input id="pfWelText" maxlength="400" value="${esc(p.welcome_text || "")}" placeholder="欢迎 {name} 加入本群！"></label>
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">机器人不是群主/管理员时主动消息可能受限，发送失败会记审计。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">入群审批模式</b>
+      <div class="row mt8">
+        <label class="field" style="margin:0;width:220px"><span>面板侧审批策略标记</span>
+          <select id="pfJoinApp">${opt(p.join_approval || "manual", [["manual", "人工审核"], ["auto", "优先自动/白名单"]])}</select></label>
+      </div>
+      <div class="row mt12">
+        <button class="btn pri" onclick="saveGroupPolicy()">保存策略</button>
+        <span class="hint" id="pfHint" style="color:var(--muted);font-size:12px"></span>
+      </div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">待自动解禁（${(p.pending_mutes || []).length}）</b>
+      ${(p.pending_mutes || []).length ? `<div class="flush mt8"><table><thead><tr>
+          <th>成员</th><th>来源</th><th style="width:90px">时长</th><th style="width:150px">到期时间</th></tr></thead><tbody>
+          ${p.pending_mutes.map(m => `<tr><td>${who(m.nickname, m.member_openid)}</td>
+            <td>${esc(m.source)}</td><td class="num">${m.minutes} 分钟</td>
+            <td style="color:var(--muted);font-size:12px">${ts(m.expires_at)}</td></tr>`).join("")}
+        </tbody></table></div>` : '<div class="hint mt8" style="color:var(--muted);font-size:12px">当前没有待解禁的成员；禁言（手动 / 规则 / 审核 / 刷屏）都会登记到期时间，到点由调度器自动解禁。</div>'}
+    </div>`;
+}
+
+export async function saveGroupPolicy() {
+  const body = {
+    group: state.group,
+    flood_enabled: $("#pfFloodEn").checked,
+    flood_window_sec: Number($("#pfFloodWin").value || 10),
+    flood_max_msgs: Number($("#pfFloodMax").value || 0),
+    flood_repeat: Number($("#pfFloodRep").value || 0),
+    flood_mute_minutes: Number($("#pfFloodMin").value || 10),
+    flood_action: $("#pfFloodAct").value,
+    vision_enabled: Number($("#pfVisionEn").value),
+    vision_action: $("#pfVisionAct").value,
+    vision_minutes: Number($("#pfVisionMin").value || 0),
+    welcome_enabled: $("#pfWelEn").checked,
+    welcome_text: ($("#pfWelText") || {}).value || "",
+    join_approval: $("#pfJoinApp").value,
+  };
+  const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }
+  else toast("保存失败：" + j.error, "bad");
+}
+
+export async function toggleGroupRules(enabled) {
+  const j = await api("/panel/api/groups/auto-rules", { method: "POST",
+    body: JSON.stringify({ group: state.group, enabled }) });
+  if (j.ok) toast(`本群自动处置已${enabled ? "开启" : "关闭"}`, "ok");
+  else { toast(j.error || "操作失败", "bad"); $("#autoRules").checked = !enabled; }
+}
+
+/* ---------------- 对话 ---------------- */
+
+export async function act(action, params) {
+  if (!state.group) return toast("请先选择群", "bad");
+  const label = { send: "发送消息", "at-all": "发 @全体", recall: "撤回", mute: "禁言", unmute: "解禁",
+    "mute-all": "全员禁言", kick: "移出成员", approve: "审批",
+    "blacklist-add": "拉黑", "blacklist-del": "移出黑名单" }[action] || action;
+  if (action !== "send" && action !== "unmute") {
+    const ok = await confirmBox(`确认${label}`, `目标群：${state.group}\n此操作会真实发往 QQ 平台。`, ["recall", "mute", "mute-all", "kick", "blacklist-add", "blacklist-del"].includes(action));
+    if (!ok) return;
+  }
+  const j = await api("/panel/api/action", { method: "POST", body: JSON.stringify({ action, group: state.group, ...params }) });
+  if (j.ok) { toast(`${label} 成功`, "ok"); setTimeout(() => loadGroup(), 600); }
+  else toast(`${label} 失败：${j.error}`, "bad");
+}
+
+/* ---------------- 指令面板 / 自定义菜单（QQ 原生） ---------------- */

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/approvals（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js";
+import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20261226a";
 
 export async function viewApprovals() {
   $("#main").innerHTML = `<div class="topbar"><h1>审批策略</h1></div>${skeleton(4)}`;

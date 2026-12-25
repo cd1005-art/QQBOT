@@ -39,6 +39,19 @@ WEBHOOK_PORT = 18900
 # nginx 直接吐 /panel/ 静态文件，不走容器；每次部署必须同步，否则公网看到旧版前端
 SITE_PANEL_DIR = "/www/wwwroot/qqbot.oddpp.com/panel"
 LOCAL_PANEL_DIR = ROOT / "web" / "panel"
+# 宝塔站点默认给 js/css 加 expires 12h，会盖住面板的 no-cache；用独立扩展配置钉死
+SITE_DOMAIN = "qqbot.oddpp.com"
+NGINX_EXT_DIR = f"/www/server/panel/vhost/nginx/extension/{SITE_DOMAIN}"
+NGINX_PANEL_CONF = f"{NGINX_EXT_DIR}/qqbot-panel.conf"
+NGINX_PANEL_BODY = f"""# 由 tools/deploy_docker.py 写入：面板静态目录禁强缓存（放在宝塔扩展目录，站点配置更新不覆盖）
+location ^~ /panel/ {{
+    root /www/wwwroot/{SITE_DOMAIN};
+    try_files $uri $uri/ /panel/index.html;
+    add_header Cache-Control "no-cache, must-revalidate" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    access_log /www/wwwlogs/{SITE_DOMAIN}.panel.log;
+}}
+"""
 
 
 def connect() -> paramiko.SSHClient:
@@ -143,6 +156,34 @@ def sync_static(c) -> int:
     return changed
 
 
+def panel_cache_header(c) -> str:
+    """公网入口 /panel/js 的 Cache-Control（经本机 nginx + 指定 Host/SNI）。"""
+    cmd = (f"curl -skI --resolve {SITE_DOMAIN}:443:127.0.0.1 "
+           f"https://{SITE_DOMAIN}/panel/js/views/groups.js | tr -d '\\r' | grep -i '^cache-control:' | head -1")
+    _, out = run(c, cmd, timeout=20, quiet=True)
+    return out.split(":", 1)[1].strip() if ":" in out else "(无)"
+
+
+def ensure_panel_nginx(c) -> bool:
+    """确保面板静态目录走 no-cache（宝塔默认 js/css 12h 缓存会让用户停在旧前端）。"""
+    cmd = (f"f=/tmp/qqbot_panel_nginx.conf; cat > $f <<'EOF'\n{NGINX_PANEL_BODY}EOF\n"
+           f"mkdir -p {NGINX_EXT_DIR}; "
+           f"if [ -f {NGINX_PANEL_CONF} ] && cmp -s $f {NGINX_PANEL_CONF}; then echo same; "
+           f"else cp $f {NGINX_PANEL_CONF} && chmod 600 {NGINX_PANEL_CONF} && echo changed; fi; rm -f $f")
+    _, out = run(c, cmd, timeout=30, quiet=True)
+    if "changed" not in out:
+        return False
+    # 先校验配置再 reload，校验失败立即回滚（避免 nginx 全站 502）
+    code, text = run(c, "nginx -t 2>&1", timeout=30, quiet=True)
+    if code != 0:
+        run(c, f"rm -f {NGINX_PANEL_CONF}; nginx -t >/dev/null 2>&1", timeout=30, quiet=True)
+        print(f"  nginx 扩展配置校验失败，已回滚：{text[:200]}")
+        return False
+    run(c, "nginx -s reload 2>&1 || /www/server/nginx/sbin/nginx -s reload 2>&1", timeout=30, quiet=True)
+    time.sleep(1)
+    return True
+
+
 def _local_version() -> str:
     import re
     text = (ROOT / "qqbot" / "__init__.py").read_text(encoding="utf-8")
@@ -220,6 +261,9 @@ def main() -> int:
         print(f"  回调   HTTP {s['webhook']}")
         diff, total = static_status(c)
         print(f"  静态   {total - diff}/{total} 一致" + ("" if diff == 0 else f"（{diff} 个待同步，需执行部署）"))
+        cache = panel_cache_header(c)
+        ok_cache = "no-cache" in cache.lower()
+        print(f"  缓存   {cache}" + ("" if ok_cache else "（应为 no-cache，浏览器会缓存旧 JS；执行一次部署可修复）"))
         c.close()
         return 0
 
@@ -291,8 +335,13 @@ def main() -> int:
         return 1
 
     changed = sync_static(c)
+    nginx_changed = ensure_panel_nginx(c)
+    cache = panel_cache_header(c)
     c.close()
     print(f"\n静态文件同步：{changed} 个文件更新 → {SITE_PANEL_DIR}")
+    if nginx_changed:
+        print(f"nginx 扩展配置已更新并重载：{NGINX_PANEL_CONF}")
+    print(f"面板静态缓存：{cache}")
     print("\n更新完成")
     return 0
 

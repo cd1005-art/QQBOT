@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/schedules（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js";
+import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20261226a";
 
 export async function viewSchedules() {
   $("#main").innerHTML = `<div class="topbar"><h1>定时任务</h1><span class="sp"></span>

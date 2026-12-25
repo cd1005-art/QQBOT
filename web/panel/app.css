@@ -183,3 +183,9 @@ pre{margin:0;background:#0b0f16;border:1px solid var(--line);border-radius:8px;p
 }
 
 .hidden-row{display:none}
+
+/* 窄屏横向导航滚动条：默认亮色滚动条在深色面板里很突兀，压细并跟随配色 */
+.side,.nav{scrollbar-width:thin;scrollbar-color:#2b3446 transparent}
+.side::-webkit-scrollbar,.nav::-webkit-scrollbar{height:6px;width:6px}
+.side::-webkit-scrollbar-track,.nav::-webkit-scrollbar-track{background:transparent}
+.side::-webkit-scrollbar-thumb,.nav::-webkit-scrollbar-thumb{background:#2b3446;border-radius:3px}

@@ -1,9 +1,13 @@
 /* QQBOT 控制台模块：views/approvals（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js";
+import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js";
 
 export async function viewApprovals() {
   $("#main").innerHTML = `<div class="topbar"><h1>审批策略</h1></div>${skeleton(4)}`;
-  const j = await api("/panel/api/join-strategies?limit=100");
+  const [j, gj] = await Promise.all([
+    api("/panel/api/join-strategies?limit=100"),
+    api("/panel/api/groups"),
+  ]);
+  const groups = gj.ok ? (gj.data || []) : [];
   if (!j.ok) { $("#main").innerHTML = `${approvalsHead()}<div class="panel"><div class="panel-b"><div class="badge warn">${esc(j.error)}</div></div></div>`; return; }
   const d = j.data || {}, rows = d.strategies || [];
 
@@ -19,8 +23,13 @@ export async function viewApprovals() {
             <input type="checkbox" id="stEnable" checked style="width:auto"> 创建后启用</label>
           <button class="btn pri" style="margin-top:18px" onclick="createStrategy()">创建</button>
         </div>
-        ${state.group ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">
-          <button class="btn sm" onclick="if($('#stGroups'))$('#stGroups').value='${esc(state.group)}'">填入当前选中的群</button></div>` : ""}
+        ${groups.length ? `<div class="row mt8" style="gap:6px">
+          <select id="stPick" style="width:auto;max-width:320px">
+            ${groups.map(x => `<option value="${esc(x.group_openid)}"${x.group_openid === state.group ? " selected" : ""}>${esc(groupLabel(x))}</option>`).join("")}
+          </select>
+          <button class="btn sm" onclick="pickStrategyGroup()">+ 加入关联群</button>
+          <span class="hint" style="color:var(--muted);font-size:12px">可多次点选，openid 会追加到上面的输入框</span>
+        </div>` : `<div class="hint mt8" style="color:var(--muted);font-size:12px">还没有群数据，可先从「群管理」复制 openid 粘贴到上方</div>`}
         <div class="hint mt8" style="color:var(--muted);font-size:12px">策略为全局配置（一个机器人最多 20 个），写操作受 dry_run 硬锁约束。</div>
       </div>
     </div>
@@ -57,6 +66,15 @@ export async function strategyAction(name, payload, label) {
   if (j.ok) { toast(`${label}成功`, "ok"); viewApprovals(); }
   else toast(`${label}失败：${j.error}`, "bad");
   return j;
+}
+
+export function pickStrategyGroup() {
+  const box = $("#stGroups"), pick = $("#stPick");
+  if (!box || !pick || !pick.value) return;
+  const cur = splitList(box.value);
+  if (cur.includes(pick.value)) return toast("该群已在关联列表里", "");
+  cur.push(pick.value);
+  box.value = cur.join(", ");
 }
 
 export async function createStrategy() {

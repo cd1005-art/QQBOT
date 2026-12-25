@@ -136,7 +136,7 @@ export function platTable(d) {
     : "";
   if (!rows.length) return `<div class="hint mt8" style="color:var(--muted);font-size:12px">${d && d.fallback ? esc(d.reason || "无活跃成员") : "平台返回 0 个成员"}</div>`;
   if (d && d.fallback) {
-    return `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
+    return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
         <th style="width:200px">活跃成员</th><th>member_openid</th><th style="width:70px">发言</th>
         <th style="width:110px">最近活跃</th><th style="width:200px">操作</th></tr></thead><tbody>
         ${rows.map(m => `<tr>
@@ -150,7 +150,7 @@ export function platTable(d) {
       </tbody></table></div>`;
   }
   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
-  return `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
+  return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
       <th style="width:200px">平台成员</th><th>member_openid</th><th style="width:86px">角色</th>
       <th style="width:150px">入群时间</th><th style="width:230px">操作</th></tr></thead><tbody>
       ${rows.map(m => `<tr>
@@ -245,12 +245,43 @@ export function filterMembers() {
   $$("#mtab tbody tr").forEach(tr => { tr.style.display = !q || tr.dataset.k.includes(q) ? "" : "none"; });
 }
 
+export const MUTE_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [43200, "30 天"]];
+
 export function askMute(member) {
-  const min = prompt("禁言时长（分钟，1~43200）：", "10");
-  if (min == null) return;
-  const n = parseInt(min, 10);
-  if (!n || n < 1 || n > 43200) return toast("时长无效", "bad");
-  act("mute", { member, minutes: n });
+  // 用页内弹窗替代原生 prompt：原生弹窗样式不可控，部分内置浏览器还会直接拦截
+  const mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = `<div class="modal">
+    <h3>禁言成员</h3>
+    <p>对象 <span class="mono">${esc(member)}</span><br>时长 1 ~ 43200 分钟（最长 30 天）。</p>
+    <label class="field"><span>禁言时长（分钟）</span>
+      <input id="muteMin" type="number" min="1" max="43200" step="1" value="10"></label>
+    <div class="row" style="gap:6px;margin-bottom:14px">
+      ${MUTE_PRESETS.map(([m, n]) => `<button type="button" class="btn sm" data-min="${m}">${n}</button>`).join("")}
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn ghost" data-x="0">取消</button>
+      <button class="btn pri" data-x="1">下一步</button>
+    </div></div>`;
+  const input = mask.querySelector("#muteMin");
+  const close = () => { if (mask.parentNode) document.body.removeChild(mask); };
+  const submit = () => {
+    const n = parseInt(input.value, 10);
+    if (!n || n < 1 || n > 43200) { toast("时长无效（1 ~ 43200 分钟）", "bad"); input.focus(); return; }
+    close();
+    act("mute", { member, minutes: n });  // 仍走 act 的二次确认与审计
+  };
+  mask.addEventListener("click", e => {
+    const p = e.target.closest("[data-min]");
+    if (p) { input.value = p.dataset.min; input.focus(); return; }
+    const b = e.target.closest("[data-x]");
+    if (b) { if (b.dataset.x === "1") submit(); else close(); return; }
+    if (e.target === mask) close();
+  });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+  document.body.appendChild(mask);
+  input.focus();
+  input.select();
 }
 
 export function askKick(member) {

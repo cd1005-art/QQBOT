@@ -194,7 +194,18 @@ export async function loadVisionResults() {
     : empty("暂无识别记录", "群里有图片消息时会自动判断");
 }
 
-export function toggleRuleForm() { $("#ruleForm").classList.toggle("hide"); }
+export function toggleRuleForm() {
+  const box = $("#ruleForm");
+  if (!box) return;
+  const show = box.classList.contains("hide");
+  box.classList.toggle("hide", !show);
+  // 表单在图片审核面板下方，展开后滚到可见处并聚焦名称，否则点击右上角像没反应
+  if (show) {
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+    const name = $("#rName");
+    if (name) setTimeout(() => name.focus({ preventScroll: true }), 80);
+  }
+}
 
 export function syncMinutes() {
   const a = $("#rAction").value;

@@ -157,9 +157,12 @@ def sync_static(c) -> int:
 
 
 def panel_cache_header(c) -> str:
-    """公网入口 /panel/js 的 Cache-Control（经本机 nginx + 指定 Host/SNI）。"""
-    cmd = (f"curl -skI --resolve {SITE_DOMAIN}:443:127.0.0.1 "
-           f"https://{SITE_DOMAIN}/panel/js/views/groups.js | tr -d '\\r' | grep -i '^cache-control:' | head -1")
+    """公网入口 /panel/js 的 Cache-Control。
+
+    服务器本机直连 127.0.0.1:443 不通（防火墙），走域名回环出去反而能拿到真实响应头。
+    """
+    cmd = (f"curl -skI --max-time 8 https://{SITE_DOMAIN}/panel/js/views/groups.js "
+           f"| tr -d '\\r' | grep -i '^cache-control:' | head -1")
     _, out = run(c, cmd, timeout=20, quiet=True)
     return out.split(":", 1)[1].strip() if ":" in out else "(无)"
 

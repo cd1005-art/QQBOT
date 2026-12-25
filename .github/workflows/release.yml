@@ -54,6 +54,12 @@ jobs:
             echo
             echo "镜像：\`docker pull ghcr.io/cd1005-art/qqbot:${GITHUB_REF_NAME}\`"
           } > /tmp/notes.md
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "QQBOT ${GITHUB_REF_NAME}" \
-            --notes-file /tmp/notes.md
+          # 幂等：同名 Release 已存在（强制重打 tag / 补发附件）时改为覆盖上传，不让任务失败
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+            gh release edit "${GITHUB_REF_NAME}" --title "QQBOT ${GITHUB_REF_NAME}" --notes-file /tmp/notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              --title "QQBOT ${GITHUB_REF_NAME}" \
+              --notes-file /tmp/notes.md
+          fi

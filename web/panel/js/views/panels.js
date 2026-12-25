@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/panels（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20261226a";
+import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20261226b";
 
 export const PANEL_SCOPES = [["group", "群聊"], ["c2c", "单聊"], ["channel", "文字子频道"], ["dm", "频道私信"]];
 

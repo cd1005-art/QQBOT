@@ -279,6 +279,21 @@ def main() -> int:
             "source": "G1", "targets": []}, cookie=cookie)
         assert st == 400 and "目标群" in j["error"], (st, j)
 
+        # 今日配额：@全体按成功次数计（上限 1），主动发送汇总 send/schedule/at-all，失败不计
+        st, j, _ = call("GET", "/panel/api/groups/G1/quota", cookie=cookie)
+        q0 = j.get("data") or {}
+        assert st == 200 and q0["at_all_left"] == 1 and q0["active_today"] == 0, (st, j)
+        store.log_action("at-all", "G1", None, "{}", True, "HTTP 200")
+        store.log_action("send", "G1", None, "{}", True, "HTTP 200")
+        store.log_action("send", "G1", None, "{}", False, "HTTP 400")
+        store.log_action("schedule", "G1", None, "{}", True, "HTTP 200")
+        st, j, _ = call("GET", "/panel/api/groups/G1/quota", cookie=cookie)
+        q = j.get("data") or {}
+        assert st == 200 and q["at_all_used"] == 1 and q["at_all_left"] == 0, q
+        assert q["send_today"] == 1 and q["schedule_today"] == 1, q
+        assert q["active_today"] == 3 and q["active_left_est"] == 997, q
+        assert q["at_all_last"] and q["active_last"], q
+
         # 多群批量自动处置开关：去重生效、状态写入 group_settings
         st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
             "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)
@@ -415,7 +430,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/settings（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226g";
+import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226h";
 
 export async function viewSettings() {
   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;

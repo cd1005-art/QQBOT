@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226g";
-import { groupJoins } from "./joins.js?v=20261226g";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226h";
+import { groupJoins } from "./joins.js?v=20261226h";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -58,14 +58,16 @@ export async function loadGroup() {
 }
 
 export async function groupOverview(g) {
-  const [j, setting, me] = await Promise.all([
+  const [j, setting, me, qj] = await Promise.all([
     api(`/panel/api/groups/${g}/stats`),
     api(`/panel/api/groups/${g}/setting`),
     api("/panel/api/me"),
+    api(`/panel/api/groups/${g}/quota`),
   ]);
   const locked = me.ok ? !!me.data.dry_run : true;
   const d = j.ok ? j.data : {};
   const autoOn = setting.ok ? !!setting.data.auto_rules : true;
+  const q = qj.ok ? qj.data : null;
   const info = d.info || {};
   const snap = d.snapshot || {};
   const st = (d.state && Object.keys(d.state).length) ? { ...snap, ...d.state } : snap;
@@ -106,11 +108,16 @@ export async function groupOverview(g) {
       <div class="row">
         <input id="sendText" class="grow" placeholder="发送到该群的文本消息">
         <button class="btn pri" onclick="act('send',{text:$('#sendText').value}).then(()=>{if(!$('#toast').classList.contains('bad'))$('#sendText').value=''})">发送</button>
-        <button class="btn" onclick="act('at-all',{text:$('#sendText').value})">发 @全体</button>
+        <button class="btn" onclick="act('at-all',{text:$('#sendText').value})" ${q && !q.at_all_left ? 'disabled title="今日 @全体 次数已用完（每群每天 1 次）"' : ""}>发 @全体</button>
         <button class="btn bad" onclick="act('recall',{})">撤回最近一条</button>
         <button class="btn" onclick="act('mute-all',{enable:true})">全员禁言</button>
         <button class="btn" onclick="act('mute-all',{enable:false})">解除全员</button>
       </div>
+      ${q ? `<div class="row mt12" style="gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px">
+        <span class="badge ${q.at_all_left ? "ok" : "warn"}" title="${q.at_all_last ? "最近使用：" + ts(q.at_all_last) : "今日尚未使用"}">@全体 今日${q.at_all_left ? `可用（剩余 ${q.at_all_left}/${q.at_all_limit}）` : "已用完（1/1）"}</span>
+        <span class="badge info" title="面板发送 ${q.send_today} + 定时任务 ${q.schedule_today} + @全体 ${q.at_all_used}">主动消息 今日已发 ${q.active_today} 条</span>
+        <span class="hint" style="color:var(--muted);font-size:11.5px">@全体每群每天 1 次；主动消息参考上限 1000 条/天（仅统计本服务成功记录，平台实际配额以接口为准）</span>
+      </div>` : ""}
     </div>`;
 }
 

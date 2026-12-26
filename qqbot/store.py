@@ -727,6 +727,41 @@ class Store:
                 "GROUP BY mb.member_openid ORDER BY mb.last_seen DESC LIMIT ?",
                 (since, group_openid, since, limit)).fetchall()
 
+    def group_quota(self, group_openid: str, now: float | None = None) -> dict:
+        """今日配额消耗（自然日，按本机时区）：@全体成功次数与面板/定时主动发送条数。
+
+        数据取自 audit 成功记录，只反映经过本服务的发送；平台真实配额以接口返回为准。
+        """
+        import datetime as _dt
+        now = time.time() if now is None else float(now)
+        d = _dt.datetime.fromtimestamp(now)
+        day0 = _dt.datetime(d.year, d.month, d.day)
+        start = int(day0.timestamp())
+        end = int((day0 + _dt.timedelta(days=1)).timestamp())
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT action, COUNT(*) AS n, MAX(ts) AS last_ts FROM audit "
+                "WHERE group_openid=? AND ts>=? AND ts<? AND ok=1 "
+                "AND action IN ('at-all','send','schedule') GROUP BY action",
+                (group_openid, start, end)).fetchall()
+        by = {r["action"]: dict(r) for r in rows}
+        at_all_used = int((by.get("at-all") or {}).get("n") or 0)
+        send_today = int((by.get("send") or {}).get("n") or 0)
+        schedule_today = int((by.get("schedule") or {}).get("n") or 0)
+        active = at_all_used + send_today + schedule_today
+        last = max((int(r["last_ts"] or 0) for r in rows), default=0) or None
+        return {
+            "group_openid": group_openid,
+            "day_start": start, "day_end": end,
+            "at_all_used": at_all_used, "at_all_limit": 1,
+            "at_all_left": max(0, 1 - at_all_used),
+            "at_all_last": (by.get("at-all") or {}).get("last_ts"),
+            "send_today": send_today, "schedule_today": schedule_today,
+            "active_today": active, "active_ref_limit": 1000,
+            "active_left_est": max(0, 1000 - active),
+            "active_last": last,
+        }
+
     def member_detail(self, group_openid: str, member_openid: str,
                       limit: int = 20) -> dict:
         """成员画像：基础信息 + 当前有效禁言 + 最近消息 + 最近处置。

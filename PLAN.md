@@ -400,6 +400,12 @@ keep_local = false      # 是否同时落盘一份
 - `app.css` 追加 `html[data-theme="light"]` 变量与硬编码色覆盖（导航、按钮、输入框、表头/悬停、徽标、骨架屏、图表网格、Toast、pre、登录背景、滚动条、弹层阴影）。
 - `core.js` 提供 `applyTheme / initTheme / toggleTheme`；`index.html` 首屏前内联脚本读取 `localStorage["qqbot-theme"]` 避免深色闪屏；侧栏底部加 ☾/☀ 切换按钮，默认深色。
 
+### 配额面板（2026-12-26）
+
+- 后端：`Store.group_quota(g, now)` 按自然日聚合 `audit` 成功记录（`at-all` / `send` / `schedule`）；`GET /panel/api/groups/{g}/quota` 返回 `@全体已用/剩余/最近时间`、主动消息今日条数与参考余量（上限 1000，仅统计本服务成功记录）。失败请求不计入。
+- 前端：群概览「快捷操作」下方新增配额条：@全体徽标（可用显示剩余 x/1，用完变警告并禁用「发 @全体」按钮）、主动消息今日已发条数（hover 显示面板/定时/@全体分项）、口径说明。
+- 测试：`tests/panel_http.py` 覆盖初始配额、成功计数、失败不计、active 汇总；`tests/panel_frontend.py --live` 增加 quota 只读检查。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

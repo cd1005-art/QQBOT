@@ -501,6 +501,9 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
+    def group_quota(self, g: str) -> dict:
+        return self.store.group_quota(g)
+
     def member_detail(self, g: str, m: str) -> dict:
         m = (m or "").strip()
         if not m:

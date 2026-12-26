@@ -217,6 +217,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/stats"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_detail(g)})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/quota"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_quota(g)})
             elif path == "/panel/api/storage":
                 self._json({"ok": True, "data": p.storage_settings()})
             elif path == "/panel/api/imagegen":

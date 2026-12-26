@@ -18,6 +18,7 @@ from . import matching
 from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
+from .warnings import WarningService
 
 CACHE_TTL = 2.0
 
@@ -33,6 +34,7 @@ class Engine:
         self._seen: dict[str, float] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="rules", daemon=True)
+        self.warnings = WarningService(cfg, store, api)
 
     # ---------------- 生命周期 ----------------
 
@@ -145,7 +147,7 @@ class Engine:
 
         results = []
         ok_all = True
-        if action in ("recall", "recall_mute", "recall_reply") and message_id:
+        if action in ("recall", "recall_mute", "recall_reply", "recall_warn") and message_id:
             try:
                 st, _ = self.api.recall_message(group, message_id)
                 self.store.mark_recalled(message_id)
@@ -179,6 +181,21 @@ class Engine:
                 except ApiError as exc:
                     ok_all = False
                     results.append(f"reply 失败: {exc.code} {exc.message}")
+
+        if action in ("warn", "recall_warn") and member:
+            try:
+                wres = self.warnings.warn(group, member, rule.get("name") or f"规则#{rule.get('id')}",
+                                          source="rule", message_id=message_id or None,
+                                          rule_id=rule.get("id"))
+                note = f"warn #{wres['id']} count={wres['count']}"
+                if wres.get("escalations"):
+                    note += "; " + "; ".join(wres["escalations"])
+                results.append(note)
+                if not wres.get("notice_ok", True):
+                    ok_all = False
+            except Exception as exc:
+                ok_all = False
+                results.append(f"warn 失败: {type(exc).__name__}: {exc}")
 
         if replied:
             label = f"规则：{rule.get('name') or rule.get('id')}"

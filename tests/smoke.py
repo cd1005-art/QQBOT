@@ -1241,6 +1241,88 @@ def check_text_audit(store: Store):
     return "文本广告审核（预筛 / JSON 解析 / 撤回禁言 / 群级覆盖 / dry_run）通过"
 
 
+def check_warnings(store: Store):
+    import time
+    from qqbot.warnings import WarningService
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send", group, text, msg_id)); return 200, {}
+
+        def send_message_at(self, group, content, member, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send_at", group, content, member)); return 200, {}
+
+        def mute_member(self, group, member, minutes):
+            self.calls.append(("mute", group, member, minutes)); return 200, {}
+
+        def kick_members(self, group, members, blacklist=False):
+            self.calls.append(("kick", group, tuple(members), blacklist)); return 200, {}
+
+        def recall_message(self, group, mid):
+            self.calls.append(("recall", group, mid)); return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FAPI()
+    svc = WarningService(cfg, store, api)
+    store.touch_group("G-W")
+    store.touch_member("G-W", "MW1")
+    store.update_group_policy("G-W", {"warn_mute_at": 2, "warn_mute_minutes": 5,
+                                      "warn_kick_at": 3, "warn_window_days": 7, "warn_text": ""})
+    # 第 1 次：只警告并 @本人
+    r1 = svc.warn("G-W", "MW1", "发广告", source="rule")
+    assert r1["count"] == 1 and not r1["escalations"], r1
+    assert any(c[0] == "send_at" and "警告" in c[2] and "发广告" in c[2] and c[3] == "MW1"
+               for c in api.calls), api.calls
+    # 第 2 次：达到禁言阈值 → 自动禁言并登记 mutes（source=warn）
+    r2 = svc.warn("G-W", "MW1", "发广告", source="rule")
+    assert r2["count"] == 2 and ("mute", "G-W", "MW1", 5) in api.calls, api.calls
+    assert any(m["member_openid"] == "MW1" and m["source"] == "warn"
+               for m in store.pending_mutes("G-W")), store.pending_mutes("G-W")
+    assert any(d["action"] == "warn-mute" and d["member_openid"] == "MW1" for d in store.recent_disposals(10))
+    # 第 3 次：达到移出阈值 → 自动踢出
+    r3 = svc.warn("G-W", "MW1", "再次发广告", source="rule")
+    assert r3["count"] == 3 and ("kick", "G-W", ("MW1",), False) in api.calls, api.calls
+    assert any(d["action"] == "warn-kick" for d in store.recent_disposals(10))
+    # 成员画像包含警告记录与近 7 天次数
+    md = store.member_detail("G-W", "MW1")
+    assert md["warn_count_7d"] == 3 and len(md["warnings"]) == 3 and md["warnings"][0]["reason"] == "再次发广告", md["warnings"]
+
+    # 阈值关掉（0）时只记录不处罚
+    store.update_group_policy("G-W", {"warn_mute_at": 0, "warn_kick_at": 0})
+    api.calls.clear()
+    svc.warn("G-W", "MW2", "提醒"); svc.warn("G-W", "MW2", "提醒")
+    assert not any(c[0] in ("mute", "kick") for c in api.calls), api.calls
+
+    # 窗口外的历史警告不计入
+    store.add_warning("G-W", "MW3", "旧警告")
+    with store._conn() as conn:
+        conn.execute("UPDATE warnings SET created_at=? WHERE member_openid='MW3'", (int(time.time()) - 30 * 86400,))
+    assert store.count_warnings("G-W", "MW3", int(time.time()) - 7 * 86400) == 0
+
+    # 规则动作 warn / recall_warn 接入
+    store.update_group_policy("G-W", {"warn_mute_at": 2, "warn_mute_minutes": 5,
+                                      "warn_kick_at": 3, "warn_text": "警告{count}次：{reason}"})
+    eng = Engine(cfg, store, api=api)
+    store.add_rule("警告测试", "contains", "WARN-TEST", "recall_warn", '{"minutes": 1}', "[]")
+    eng.invalidate()
+    api.calls.clear()
+    eng._evaluate("G-W", "MW4", "MSG-W1", "这是 WARN-TEST 内容")
+    assert ("recall", "G-W", "MSG-W1") in api.calls, api.calls
+    assert any(c[0] == "send_at" and "警告1次：警告测试" in c[2] and c[3] == "MW4" for c in api.calls), api.calls
+    assert store.count_warnings("G-W", "MW4", int(time.time()) - 86400) == 1
+
+    # dry_run：记录警告但不发消息不处罚
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api2 = FAPI()
+    svc2 = WarningService(cfg_dry, store, api2)
+    r = svc2.warn("G-W", "MW5", "测试")
+    assert not api2.calls and r["count"] == 1
+    return "警告与阶梯处罚（累计/禁言阈值/移出阈值/窗口/关闭阈值/规则 warn·recall_warn/dry_run）通过"
+
+
 def check_linkpeek(store: Store):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1436,6 +1518,7 @@ def main() -> int:
         msg_textaudit = check_text_audit(store)
         msg_report = check_report(store)
         msg_linkpeek = check_linkpeek(store)
+        msg_warnings = check_warnings(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1455,6 +1538,7 @@ def main() -> int:
     print(msg_textaudit)
     print(msg_report)
     print(msg_linkpeek)
+    print(msg_warnings)
     print(msg8)
     print(msg9)
     print(msg10)

@@ -246,6 +246,11 @@ def main() -> int:
         # 缺 member 参数 → 400
         st, j, _ = call("GET", "/panel/api/groups/G1/member", cookie=cookie)
         assert st == 400 and "member" in j["error"], (st, j)
+        # 成员画像包含警告记录
+        store.add_warning("G1", "M1", "测试警告", "rule")
+        st, j, _ = call("GET", "/panel/api/groups/G1/member?member=M1", cookie=cookie)
+        assert st == 200 and j["data"]["warnings"][0]["reason"] == "测试警告" \
+            and j["data"]["warn_count_7d"] == 1, (st, j)
         st, j, _ = call("GET", "/panel/api/groups/G1/stats", cookie=cookie)
         assert st == 200 and j["data"]["state"]["admin_permissions"][0]["group_authorized"] is True, (st, j)
 
@@ -332,6 +337,23 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_remind_sec": 601},
                         cookie=cookie)
         assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "warn_mute_at": 2, "warn_mute_minutes": 15,
+            "warn_kick_at": 3, "warn_window_days": 14, "warn_text": "警告{count}"}, cookie=cookie)
+        assert st == 200 and j["data"]["warn_mute_at"] == 2 and j["data"]["warn_kick_at"] == 3 \
+            and j["data"]["warn_window_days"] == 14, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "warn_kick_at": 21},
+                        cookie=cookie)
+        assert st == 400, (st, j)
+        # 规则动作 warn / recall_warn 可创建
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "警告规则", "match_type": "contains", "pattern": "WARNX",
+            "action": "warn", "groups": []}, cookie=cookie)
+        assert st == 200 and j["data"]["id"], (st, j)
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "撤回警告规则", "match_type": "contains", "pattern": "WARNY",
+            "action": "recall_warn", "groups": []}, cookie=cookie)
+        assert st == 200 and j["data"]["id"], (st, j)
 
         # 文本广告审核全局配置与群级策略字段
         st, j, _ = call("GET", "/panel/api/textmod", cookie=cookie)

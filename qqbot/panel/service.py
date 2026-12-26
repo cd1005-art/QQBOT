@@ -380,8 +380,8 @@ class PanelService:
             raise ValueError("名称与匹配内容必填")
         if match_type not in ("contains", "regex"):
             raise ValueError("match_type 只能是 contains 或 regex")
-        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply"):
-            raise ValueError("action 只能是 recall / mute / recall_mute / reply / recall_reply")
+        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply", "warn", "recall_warn"):
+            raise ValueError("action 只能是 recall / mute / recall_mute / reply / recall_reply / warn / recall_warn")
         if action in ("reply", "recall_reply") and not reply:
             raise ValueError("回复类规则必须填写回复内容")
         if len(reply) > 400:
@@ -853,6 +853,23 @@ class PanelService:
             if not 0 <= rs <= 600:
                 raise ValueError("verify_remind_sec 取值 0~600（0=关闭）")
             patch["verify_remind_sec"] = rs
+        for key, lo, hi, default_label in (("warn_mute_at", 0, 20, "0~20"),
+                                           ("warn_kick_at", 0, 20, "0~20"),
+                                           ("warn_mute_minutes", 1, 43200, "1~43200"),
+                                           ("warn_window_days", 1, 30, "1~30")):
+            if key in body and body[key] not in (None, ""):
+                try:
+                    v = int(body[key])
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} 必须是整数") from None
+                if not lo <= v <= hi:
+                    raise ValueError(f"{key} 取值 {default_label}")
+                patch[key] = v
+        if "warn_text" in body:
+            wt = str(body["warn_text"] or "").strip()
+            if len(wt) > 300:
+                raise ValueError("警告文案不超过 300 字")
+            patch["warn_text"] = wt
         if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, "", -1, 0, 1):
             raise ValueError("text_mod_enabled 只能是 -1(跟随全局)/0/1")
         if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, ""):

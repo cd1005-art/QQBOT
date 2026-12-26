@@ -135,6 +135,18 @@ CREATE TABLE IF NOT EXISTS image_archive (
 );
 CREATE INDEX IF NOT EXISTS idx_image_created ON image_archive(created_at);
 
+CREATE TABLE IF NOT EXISTS warnings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_openid  TEXT NOT NULL,
+    member_openid TEXT NOT NULL,
+    reason        TEXT,
+    source        TEXT,                    -- rule / manual / ...
+    message_id    TEXT,
+    created_by    TEXT,
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_warnings_member ON warnings(group_openid, member_openid, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS verifications (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     group_openid  TEXT NOT NULL,
@@ -512,6 +524,11 @@ class Store:
         "verify_text": "",           # 自定义验证文案（可用 {code} {seconds} {name}；math 的 {code} 是算式）
         "verify_max_attempts": 3,    # 答错次数上限（0=不限）；达到后按 verify_kick 移出
         "verify_remind_sec": 60,     # 到期前多少秒发一次提醒（0=关闭；超过时限时按半程提醒）
+        "warn_mute_at": 2,           # 近 N 天警告达到几次自动禁言（0=关闭禁言阶梯）
+        "warn_mute_minutes": 10,     # 阶梯禁言时长
+        "warn_kick_at": 3,           # 近 N 天警告达到几次自动移出（0=关闭踢出阶梯）
+        "warn_window_days": 7,       # 警告统计窗口（天）
+        "warn_text": "",             # 警告文案（可用 {reason} {count} {mute_at} {kick_at}）
         "text_mod_enabled": -1,      # -1 跟随全局 / 0 关闭 / 1 开启
         "text_mod_action": "",       # 空=跟随全局 | none/recall/mute/recall_mute
         "text_mod_minutes": 0,       # 0=跟随全局
@@ -868,11 +885,14 @@ class Store:
                 "WHERE group_openid=? AND member_openid=? AND done=0 AND expires_at>? "
                 "ORDER BY expires_at DESC LIMIT 1",
                 (group_openid, member_openid, now)).fetchone()
+        warns = self.recent_warnings(group_openid, member_openid, 10)
         return {
             "member": dict(row) if row else None,
             "mute": dict(mute) if mute else None,
             "messages": [dict(r) for r in msgs],
             "disposals": [dict(r) for r in disps],
+            "warnings": [dict(r) for r in warns],
+            "warn_count_7d": self.count_warnings(group_openid, member_openid, int(now) - 7 * 86400),
             "kept_messages": int(agg["kept"] or 0),
             "recalled_messages": int(agg["recalled"] or 0),
         }
@@ -918,6 +938,32 @@ class Store:
         with self._conn() as conn:
             conn.execute("UPDATE disposals SET reviewed=1, reviewed_at=?, review_note=? WHERE id=?",
                          (int(time.time()), note, did))
+
+    # ---------------- 警告（warn）与阶梯处罚 ----------------
+
+    def add_warning(self, group_openid: str, member_openid: str, reason: str,
+                    source: str = "rule", message_id: str | None = None,
+                    created_by: str = "") -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO warnings(group_openid, member_openid, reason, source, message_id, created_by, created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (group_openid, member_openid, reason[:200], source, message_id, created_by, int(time.time())))
+            return int(cur.lastrowid)
+
+    def count_warnings(self, group_openid: str, member_openid: str, since_ts: int) -> int:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM warnings WHERE group_openid=? AND member_openid=? AND created_at>=?",
+                (group_openid, member_openid, int(since_ts))).fetchone()
+        return int(row[0] if row else 0)
+
+    def recent_warnings(self, group_openid: str, member_openid: str, limit: int = 10) -> list[sqlite3.Row]:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT id, reason, source, message_id, created_by, created_at FROM warnings "
+                "WHERE group_openid=? AND member_openid=? ORDER BY id DESC LIMIT ?",
+                (group_openid, member_openid, limit)).fetchall()
 
     # ---------------- 入群验证 ----------------
 

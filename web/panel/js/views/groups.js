@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226s";
-import { groupJoins } from "./joins.js?v=20261226s";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226t";
+import { groupJoins } from "./joins.js?v=20261226t";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -360,6 +360,7 @@ export async function memberDrawer(member) {
       ${card("最近活跃", ago(mb.last_seen), mb.last_seen ? ts(mb.last_seen) : "-")}
       ${card("首次出现", mb.first_seen ? ts(mb.first_seen, false) : "-", mb.first_seen ? ago(mb.first_seen) : "未知")}
       ${card("留存消息", d.kept_messages ?? 0, `已撤回 ${d.recalled_messages ?? 0}`)}
+      ${card("近 7 天警告", d.warn_count_7d ?? 0, "warn 累计")}
     </div>
     <div style="margin:14px 0 6px;font-size:12.5px;color:var(--sub)">最近消息</div>
     <div class="flush" style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
@@ -370,6 +371,15 @@ export async function memberDrawer(member) {
     <div class="flush" style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
       <table><thead><tr><th style="width:96px">时间</th><th style="width:110px">动作</th><th style="width:110px">结果</th><th>说明</th></tr></thead>
       <tbody>${dispRows}</tbody></table>
+    </div>
+    <div style="margin:14px 0 6px;font-size:12.5px;color:var(--sub)">最近警告（${(d.warnings || []).length}）</div>
+    <div class="flush" style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
+      <table><thead><tr><th style="width:96px">时间</th><th>理由</th><th style="width:80px">来源</th></tr></thead>
+      <tbody>${(d.warnings || []).length ? d.warnings.map(x => `<tr>
+        <td style="color:var(--muted)">${ts(x.created_at)}</td>
+        <td>${esc(x.reason || "-")}</td>
+        <td><span class="badge warn">${esc(x.source || "warn")}</span></td></tr>`).join("")
+        : `<tr><td colspan="3" style="color:var(--muted)">暂无警告记录</td></tr>`}</tbody></table>
     </div>`;
 }
 
@@ -494,6 +504,23 @@ export async function groupPolicy(g) {
       </div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">警告（warn）与阶梯处罚</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label class="field" style="margin:0;width:150px"><span>达到几次自动禁言（0=关）</span>
+          <input id="pfWarnMuteAt" type="number" min="0" max="20" value="${p.warn_mute_at ?? 2}"></label>
+        <label class="field" style="margin:0;width:140px"><span>阶梯禁言分钟</span>
+          <input id="pfWarnMuteMin" type="number" min="1" max="43200" value="${p.warn_mute_minutes ?? 10}"></label>
+        <label class="field" style="margin:0;width:150px"><span>达到几次自动移出（0=关）</span>
+          <input id="pfWarnKickAt" type="number" min="0" max="20" value="${p.warn_kick_at ?? 3}"></label>
+        <label class="field" style="margin:0;width:140px"><span>统计窗口（天）</span>
+          <input id="pfWarnWin" type="number" min="1" max="30" value="${p.warn_window_days ?? 7}"></label>
+      </div>
+      <label class="field grow" style="margin:8px 0 0"><span>警告文案（留空用内置；可用 {reason} {count} {mute_at} {kick_at} {window_days} {hint}）</span>
+        <input id="pfWarnText" maxlength="300" value="${esc(p.warn_text || "")}" placeholder="留空使用内置模板"></label>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        规则动作为「警告」或「撤回+警告」时累计：窗口内第 N 次警告达到禁言阈值自动禁言，达到移出阈值自动移出；同时写入处置记录、审计与成员画像。警告消息 @成员本人。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">文本广告 AI 审核（群级）</b>
       <div class="row mt8" style="gap:12px;flex-wrap:wrap">
         <label class="field" style="margin:0;width:200px"><span>启用</span>
@@ -586,6 +613,11 @@ export async function saveGroupPolicy() {
     text_mod_enabled: Number($("#pfTextEn").value),
     text_mod_action: $("#pfTextAct").value,
     text_mod_minutes: Number($("#pfTextMin").value || 0),
+    warn_mute_at: Number($("#pfWarnMuteAt").value || 0),
+    warn_mute_minutes: Number($("#pfWarnMuteMin").value || 10),
+    warn_kick_at: Number($("#pfWarnKickAt").value || 0),
+    warn_window_days: Number($("#pfWarnWin").value || 7),
+    warn_text: ($("#pfWarnText") || {}).value || "",
   };
   const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }

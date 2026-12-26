@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226s";
-import { disposalTable } from "./groups.js?v=20261226s";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226t";
+import { disposalTable } from "./groups.js?v=20261226t";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -110,6 +110,8 @@ export async function viewRules() {
             <option value="recall_mute">撤回 + 禁言</option>
             <option value="reply">关键词回复</option>
             <option value="recall_reply">撤回 + 回复</option>
+            <option value="warn">警告（累计阶梯，不撤回不禁言）</option>
+            <option value="recall_warn">撤回 + 警告（累计阶梯）</option>
           </select></label>
         <label class="field" style="margin:0;width:110px"><span>禁言分钟</span><input id="rMinutes" value="10" disabled></label>
         <label class="field" style="margin:0;width:210px"><span>适用成员</span>
@@ -344,7 +346,7 @@ export async function saveRule() {
 }
 
 export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
-                      reply: "回复", recall_reply: "撤回+回复" };
+                      reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
 
 export async function loadRules() {
   const j = await api("/panel/api/rules");

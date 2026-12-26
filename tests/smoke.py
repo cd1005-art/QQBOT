@@ -1010,10 +1010,10 @@ def check_verify(store: Store):
             self.calls.append(("send", group, text, msg_id, event_id))
             return 200, {}
 
-        def send_message_at(self, group, content, member, msg_id=None, msg_seq=1):
+        def send_message_at(self, group, content, member, msg_id=None, msg_seq=1, event_id=None):
             if self.fail_at:
                 raise ApiError(400, 304036, "无 Markdown 模板权限")
-            self.calls.append(("send_at", group, content, member, msg_id))
+            self.calls.append(("send_at", group, content, member, msg_id, event_id))
             return 200, {}
 
         def send_buttons(self, group, md, buttons, msg_id=None, event_id=None, msg_seq=1):
@@ -1052,7 +1052,9 @@ def check_verify(store: Store):
     eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV1"},
                      "content": f"我的验证码 {pend['code']}", "id": "MSG-V1"})
     assert store.pending_verification("G-V", "MV1") is None
-    assert any(c[0] == "send" and "验证通过" in c[2] and c[3] == "MSG-V1" for c in api.calls), api.calls
+    # 通过消息 @新成员本人（Markdown 提及），数字模式走被动回复
+    assert any(c[0] == "send_at" and "验证通过" in c[2] and c[3] == "MV1" and c[4] == "MSG-V1"
+               for c in api.calls), api.calls
 
     # 超时未验证 → 移出群
     eng._handle_add({"group_openid": "G-V", "member_openid": "MV2"})
@@ -1079,7 +1081,9 @@ def check_verify(store: Store):
                              "group_member_openid": "SOMEONE",
                              "data": {"type": 11, "resolved": {"button_data": token, "button_id": "verify"}}})
     assert ("respond", "INT-OTHER", 4) in api.calls, api.calls
-    assert any(c[0] == "send" and "仅限新成员本人" in c[2] and c[4] == "INT-OTHER" for c in api.calls), api.calls
+    # 提醒改为主动 @点击者（不依赖 interaction event_id），且写 verify-notice 审计
+    assert any(c[0] == "send_at" and "仅限新成员本人" in c[2] and c[3] == "SOMEONE"
+               for c in api.calls), api.calls
     assert store.pending_verification("G-V", "MV3") is not None
     # 新成员本人点才通过
     eng._handle_interaction({"id": "INT1", "type": 11, "group_openid": "G-V",
@@ -1087,6 +1091,8 @@ def check_verify(store: Store):
                              "data": {"type": 11, "resolved": {"button_data": token, "button_id": "verify"}}})
     assert ("respond", "INT1", 0) in api.calls, api.calls
     assert store.pending_verification("G-V", "MV3") is None
+    # 按钮验证通过也要发「验证通过」消息，并 @新成员本人
+    assert any(c[0] == "send_at" and "验证通过" in c[2] and c[3] == "MV3" for c in api.calls), api.calls
 
     # 旧/无效按钮 token → 回应 code 3
     eng._handle_interaction({"id": "INT2", "type": 11, "group_openid": "G-V",

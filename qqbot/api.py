@@ -178,12 +178,15 @@ class QQOpenAPI:
         return self.request("PUT", f"/interactions/{interaction_id}", {"code": int(code)})
 
     def send_message_at(self, group_openid: str, content: str, member_openid: str,
-                        msg_id: str | None = None, msg_seq: int = 1):
+                        msg_id: str | None = None, msg_seq: int = 1,
+                        event_id: str | None = None):
         """markdown 消息 + @某人。群聊里 @ 用户只支持 markdown。"""
         md = f'<qqbot-at-user id="{member_openid}" /> {content}'
         body: dict = {"msg_type": 2, "markdown": {"content": md}, "msg_seq": msg_seq}
         if msg_id:
             body["msg_id"] = msg_id
+        if event_id:
+            body["event_id"] = event_id
         return self.request("POST", f"/v2/groups/{group_openid}/messages", body)
 
     def send_image(self, group_openid: str, image_url: str,

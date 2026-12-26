@@ -227,11 +227,7 @@ class VerifyEngine:
                     self._warned = {k: v for k, v in self._warned.items() if now - v < 60}
                 if now - self._warned.get(token, 0) >= 30:
                     self._warned[token] = now
-                    try:
-                        self.api.send_message(group, "这个验证按钮仅限新成员本人点击，请由新成员本人操作。",
-                                              event_id=iid)
-                    except Exception:
-                        pass
+                    self._send_wrong_notice(group, member)
             self.store.log_action("verify-wrong-member", group, member,
                                   json.dumps({"token": token[:12]}), True,
                                   "非新成员本人点击按钮，未通过")
@@ -266,11 +262,51 @@ class VerifyEngine:
         self.store.log_action("verify-pass", group, member,
                               json.dumps({"id": vid, "mode": pending["mode"]}),
                               True, f"passed ({pending['mode']})")
-        # 通过后发一条简短确认（被动回复，失败不影响结果）
-        try:
-            self.api.send_message(group, "验证通过，欢迎加入本群！", msg_id=msg_id, event_id=event_id)
-        except ApiError:
-            pass
+        # 通过后发确认消息：统一 @新成员（Markdown 提及），优先被动回复；失败逐级退回，结果写审计
+        self._send_pass_notice(group, member, pending["mode"], msg_id=msg_id, event_id=event_id)
+
+    def _try_send(self, attempts, group: str, member: str, payload: dict) -> bool:
+        """依次尝试发送；成功/失败都写 verify-notice 审计，方便线上排查。"""
+        errors = []
+        for label, fn in attempts:
+            try:
+                st, _ = fn()
+                self.store.log_action("verify-notice", group, member,
+                                      json.dumps({**payload, "via": label}),
+                                      True, f"HTTP {st} ({label})")
+                return True
+            except ApiError as exc:
+                errors.append(f"{label}:{exc.code}")
+            except Exception as exc:  # 兼容 mock/异常类型
+                errors.append(f"{label}:{type(exc).__name__}")
+        self.store.log_action("verify-notice", group, member,
+                              json.dumps(payload), False, "; ".join(errors)[:200])
+        print(f"[verify] 提示消息发送失败 群={group[:8]}…: {'; '.join(errors)}", flush=True)
+        return False
+
+    def _send_pass_notice(self, group: str, member: str, mode: str,
+                          msg_id: str | None = None, event_id: str | None = None):
+        """验证通过提示：统一 @新成员本人。event_id 回包平台实测不稳，改用主动消息并逐级兜底。"""
+        text = "验证通过，欢迎加入本群！"
+        attempts = []
+        if msg_id:
+            # 数字模式：用成员发验证码那条消息的 msg_id 做被动回复
+            attempts.append(("at_passive", lambda: self.api.send_message_at(
+                group, text, member, msg_id=msg_id)))
+        attempts.append(("at_active", lambda: self.api.send_message_at(group, text, member)))
+        if msg_id:
+            attempts.append(("plain_passive", lambda: self.api.send_message(group, text, msg_id=msg_id)))
+        attempts.append(("plain_active", lambda: self.api.send_message(group, text)))
+        return self._try_send(attempts, group, member, {"mode": mode, "kind": "pass"})
+
+    def _send_wrong_notice(self, group: str, clicker: str):
+        """非新成员本人点击按钮时的提醒：@点击者说明必须本人操作，主动消息逐级兜底。"""
+        text = "这个验证按钮仅限新成员本人点击，请由新成员本人操作，无需代点。"
+        attempts = [
+            ("at_active", lambda: self.api.send_message_at(group, text, clicker)),
+            ("plain_active", lambda: self.api.send_message(group, text)),
+        ]
+        return self._try_send(attempts, group, clicker, {"kind": "wrong_member"})
 
     def _expire(self):
         try:

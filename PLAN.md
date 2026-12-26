@@ -464,6 +464,12 @@ keep_local = false      # 是否同时落盘一份
 - 按钮 `visited_label` 从「已验证」改为「已点击」：该文案由平台点击后无条件展示，原写法会误导其他点击者。
 - 验证消息 @ 新成员：数字验证码消息优先 `send_message_at`（Markdown `<qqbot-at-user>`），失败退回纯文本并加「【新成员验证】」前缀；按钮消息 Markdown 顶部加 `<qqbot-at-user id="新成员" />`。
 
+### 入群验证通过/提醒消息修复（2026-12-27，v1.20.3）
+
+- 数字验证与按钮验证通过后都发送「验证通过，欢迎加入本群！」并用 Markdown @新成员本人。
+- 按钮模式通过消息不再依赖 `INTERACTION_CREATE` 的 `event_id` 被动回复（平台实测失败被静默吞掉），改为主动消息 `send_message_at` @新成员，失败退回纯文本主动消息；每次发送结果写 `verify-notice` 审计（via/HTTP 码）。
+- 非新成员本人点击按钮的提醒同样改为主动 @点击者消息，不再依赖 event_id；相同 token 30 秒内最多提醒一次，另写 `verify-wrong-member` 审计。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

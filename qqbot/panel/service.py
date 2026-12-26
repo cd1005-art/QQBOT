@@ -560,6 +560,52 @@ class PanelService:
                               json.dumps(patch, ensure_ascii=False), True, "saved")
         return self.group_policy(g)
 
+    def copy_group_policy(self, body: dict) -> dict:
+        """把某个群已保存的策略复制到若干目标群（批量下发）。
+
+        只复制 Store.POLICY_DEFAULTS 里的字段；默认全部，也可用 fields 指定子集
+        （如只下发刷屏检测或入群审批）。源群自己与重复目标自动跳过。
+        """
+        src = str(body.get("source") or "").strip()
+        if not src:
+            raise ValueError("缺少 source")
+        raw_targets = body.get("targets") or []
+        if not isinstance(raw_targets, list):
+            raise ValueError("targets 必须是群 openid 数组")
+        targets = [str(x).strip() for x in raw_targets if str(x).strip()]
+        if not targets:
+            raise ValueError("请选择至少一个目标群")
+        if len(targets) > 500:
+            raise ValueError("目标群过多（上限 500）")
+        defaults = list(self.store.POLICY_DEFAULTS.keys())
+        fields = body.get("fields")
+        if fields:
+            if not isinstance(fields, list):
+                raise ValueError("fields 必须是字段名数组")
+            bad = [str(f) for f in fields if str(f) not in self.store.POLICY_DEFAULTS]
+            if bad:
+                raise ValueError("未知策略字段：" + ", ".join(bad))
+            keys = [str(f) for f in fields]
+        else:
+            keys = defaults
+        if not keys:
+            raise ValueError("没有可复制的策略字段")
+        cur = self.store.get_group_policy(src)
+        patch = {k: cur.get(k, self.store.POLICY_DEFAULTS[k]) for k in keys}
+        applied: list[str] = []
+        skipped: list[str] = []
+        for t in dict.fromkeys(targets):  # 去重并保持顺序
+            if t == src:
+                skipped.append(t)
+                continue
+            self.store.update_group_policy(t, patch)
+            self.store.log_action("group-policy-batch", t, None,
+                                  json.dumps({"source": src, "fields": keys, "policy": patch},
+                                             ensure_ascii=False),
+                                  True, "copied")
+            applied.append(t)
+        return {"source": src, "applied": applied, "skipped": skipped, "fields": keys}
+
     # ---------------- 处置误判标记与回滚 ----------------
 
     def disposal_revert(self, body: dict) -> dict:

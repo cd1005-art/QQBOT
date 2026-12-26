@@ -258,6 +258,27 @@ def main() -> int:
             "group": "G1", "flood_action": "bad"}, cookie=cookie)
         assert st == 400, (st, j)
 
+        # 批量下发策略：把 G1 的已保存策略按字段子集复制到 G2/G3（G1 自己与重复目标跳过）
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "join_approval": "auto"}, cookie=cookie)
+        assert st == 200 and j["data"]["join_approval"] == "auto", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy/batch", {
+            "source": "G1", "targets": ["G2", "G3", "G1", "G2"],
+            "fields": ["flood_enabled", "join_approval"]}, cookie=cookie)
+        assert st == 200 and j["data"]["applied"] == ["G2", "G3"] \
+            and j["data"]["skipped"] == ["G1"], (st, j)
+        p2, p3 = store.get_group_policy("G2"), store.get_group_policy("G3")
+        assert p2["flood_enabled"] == 1 and p2["join_approval"] == "auto", p2
+        assert p2["welcome_enabled"] == 0, "未选中的字段不应被复制"
+        assert p3["flood_enabled"] == 1, p3
+        # 非法字段 / 空目标 → 400
+        st, j, _ = call("POST", "/panel/api/groups/policy/batch", {
+            "source": "G1", "targets": ["G2"], "fields": ["bad_field"]}, cookie=cookie)
+        assert st == 400 and "bad_field" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy/batch", {
+            "source": "G1", "targets": []}, cookie=cookie)
+        assert st == 400 and "目标群" in j["error"], (st, j)
+
         # 误判回滚：造一条禁言类处置记录
         store.log_disposal(None, "G1", "M1", "MSG1", "flood-recall_mute", True, "刷屏")
         did = store.recent_disposals(1)[0]["id"]
@@ -373,7 +394,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

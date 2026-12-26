@@ -520,6 +520,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
+        if path == "/panel/api/groups/policy/batch":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.copy_group_policy(body)})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
         if path == "/panel/api/groups/policy":
             body = self._body()
             try:

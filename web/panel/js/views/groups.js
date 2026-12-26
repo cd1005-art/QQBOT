@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226d";
-import { groupJoins } from "./joins.js?v=20261226d";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226e";
+import { groupJoins } from "./joins.js?v=20261226e";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -481,6 +481,7 @@ export async function groupPolicy(g) {
         自动通过只针对平台无风险提示、非机器人账号的入群申请；带风险提示或机器人账号会记审计「转人工」并留在入群申请列表。</div>
       <div class="row mt12">
         <button class="btn pri" onclick="saveGroupPolicy()">保存策略</button>
+        <button class="btn" onclick="policyCopyDialog()">复制到其他群…</button>
         <span class="hint" id="pfHint" style="color:var(--muted);font-size:12px"></span>
       </div>
     </div>
@@ -514,6 +515,80 @@ export async function saveGroupPolicy() {
   const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }
   else toast("保存失败：" + j.error, "bad");
+}
+
+/* ---------------- 批量下发群策略 ---------------- */
+
+export const POLICY_GROUPS = [
+  ["flood", "刷屏/复读检测", ["flood_enabled", "flood_window_sec", "flood_max_msgs", "flood_repeat", "flood_mute_minutes", "flood_action"]],
+  ["vision", "图片审核覆盖", ["vision_enabled", "vision_action", "vision_minutes"]],
+  ["welcome", "进群欢迎", ["welcome_enabled", "welcome_text"]],
+  ["join", "入群审批模式", ["join_approval"]],
+];
+
+export function policyCopyDialog() {
+  if (!state.group) return toast("请先选择群", "bad");
+  const others = (state.groups || []).filter(g => g.group_openid !== state.group);
+  const mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = `<div class="modal" style="max-width:560px">
+    <h3>复制策略到其他群</h3>
+    <p>把当前群【${esc(groupLabel({ title: (state.groups || []).find(g => g.group_openid === state.group)?.title, group_openid: state.group }))}】
+      的<b>已保存</b>策略套用到所选群（覆盖它们在所选项目上的设置）。表单里未保存的修改不会带入。</p>
+    <div style="font-size:12.5px;color:var(--sub);margin-bottom:6px">复制项目</div>
+    <div class="row" style="gap:14px;flex-wrap:wrap;margin-bottom:12px">
+      ${POLICY_GROUPS.map(([k, label]) => `<label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+        <input type="checkbox" name="pcField" value="${k}" checked style="width:auto"> ${esc(label)}</label>`).join("")}
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <span style="font-size:12.5px;color:var(--sub)">目标群（${others.length}）</span><span class="sp" style="flex:1"></span>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+        <input type="checkbox" id="pcAll" onchange="toggleAllTargets(this.checked)" style="width:auto"> 全选</label>
+    </div>
+    ${others.length ? `<div style="max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+      ${others.map(g => `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" name="pcTarget" value="${esc(g.group_openid)}" style="width:auto">
+        ${esc(groupLabel(g))} <span style="color:var(--muted);font-size:11.5px">成员 ${g.members ?? 0}</span></label>`).join("")}
+    </div>` : `<div class="hint" style="color:var(--muted);font-size:12.5px">没有其他群可复制。</div>`}
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button class="btn ghost" data-x="0">取消</button>
+      <button class="btn pri" data-x="1" ${others.length ? "" : "disabled"}>应用</button>
+    </div></div>`;
+  const close = () => { if (mask.parentNode) document.body.removeChild(mask); };
+  mask.addEventListener("click", e => {
+    const b = e.target.closest("[data-x]");
+    if (b) { if (b.dataset.x === "1") { const req = collectPolicyCopy(mask); close(); if (req) policyCopyApply(req); } else close(); return; }
+    if (e.target === mask) close();
+  });
+  document.body.appendChild(mask);
+}
+
+export function toggleAllTargets(checked) {
+  $$('input[name="pcTarget"]').forEach(el => { el.checked = !!checked; });
+}
+
+export function collectPolicyCopy(root) {
+  const fields = [];
+  (root || document).querySelectorAll('input[name="pcField"]:checked').forEach(el => {
+    const g = POLICY_GROUPS.find(x => x[0] === el.value);
+    if (g) fields.push(...g[2]);
+  });
+  const targets = [];
+  (root || document).querySelectorAll('input[name="pcTarget"]:checked').forEach(el => targets.push(el.value));
+  if (!fields.length) { toast("至少选择一个复制项目", "bad"); return null; }
+  if (!targets.length) { toast("至少选择一个目标群", "bad"); return null; }
+  return { source: state.group, targets, fields };
+}
+
+export async function policyCopyApply(req) {
+  const ok = await confirmBox("确认批量下发策略",
+    `将把当前群已保存策略的所选项目写入 ${req.targets.length} 个群，会覆盖这些群的对应设置。`, false);
+  if (!ok) return;
+  const j = await api("/panel/api/groups/policy/batch", { method: "POST", body: JSON.stringify(req) });
+  if (j.ok) {
+    const d = j.data || {};
+    toast(`已应用到 ${(d.applied || []).length} 个群` + ((d.skipped || []).length ? `，跳过 ${d.skipped.length} 个` : ""), "ok");
+  } else toast("批量下发失败：" + j.error, "bad");
 }
 
 export async function toggleGroupRules(enabled) {

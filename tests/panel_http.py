@@ -287,8 +287,72 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/join-strategies/execute", {}, cookie=cookie)
         assert st == 400 and "strategy_id" in j["error"], (st, j)
 
+        # ---------- 安全加固 ----------
+        import http.client
+        from qqbot.panel.http import LOGIN_MAX_FAILS, MAX_BODY
+
+        # 1) 改密码后旧 Cookie 立即失效
+        old_cookie = cookie
+        cfg2 = Config(app_id="a", app_secret="s", dry_run=False, panel_password="pw2",
+                      panel_host="127.0.0.1", panel_port=0)
+        httpd2 = build_server(cfg2, store, None, fake)  # type: ignore[arg-type]
+        port2 = httpd2.server_address[1]
+        threading.Thread(target=httpd2.serve_forever, daemon=True).start()
+        req = urllib.request.Request(f"http://127.0.0.1:{port2}/panel/api/overview",
+                                     headers={"Cookie": old_cookie})
+        try:
+            opener.open(req, timeout=5)
+            raise AssertionError("改密码后旧 Cookie 仍然有效")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401, exc.code
+        httpd2.shutdown()
+
+        # 2) 登录防爆破：同一 IP 连续失败 5 次后返回 429，即使密码正确也拒
+        hdr_ip = {"X-Real-IP": "10.9.9.9"}
+        for i in range(LOGIN_MAX_FAILS):
+            body = json.dumps({"password": f"wrong{i}"}).encode()
+            req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
+                                         headers={"Content-Type": "application/json", **hdr_ip})
+            try:
+                opener.open(req, timeout=5)
+                raise AssertionError("错误密码居然登录成功")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403, exc.code
+        body = json.dumps({"password": "pw"}).encode()
+        req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", **hdr_ip})
+        try:
+            opener.open(req, timeout=5)
+            raise AssertionError("封禁期间仍允许登录")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 429 and int(exc.headers.get("Retry-After", "0")) > 0, exc.code
+        # 另一个 IP 不受影响（也验证了限流键按真实 IP 而非全局）
+        st, j, _ = call("POST", "/panel/api/login", {"password": "pw"})
+        assert st == 200, (st, j)
+
+        # 3) 超大请求体 → 413
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/panel/api/login")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(MAX_BODY + 1))
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 413, resp.status
+        resp.read()
+        conn.close()
+
+        # 4) 静态路径穿越被拦（/panel/../ 与编码形式）
+        for raw_path in ("/panel/../config.toml", "/panel/%2e%2e/config.toml",
+                         "/panel/../panel_evil/x.js"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", raw_path)
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status in (404, 400), (raw_path, resp.status)
+            conn.close()
+
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 11253 提示")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

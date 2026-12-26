@@ -48,21 +48,42 @@ def image_block(image: bytes, mime: str) -> dict:
 
 
 class VisionError(RuntimeError):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, retry_after: float | None = None):
         self.status = status
         self.message = message
+        self.retry_after = retry_after
         super().__init__(f"HTTP {status} {message}")
+
+
+VISION_MAX_RETRIES = 2
+VISION_RETRY_BASE = 1.0
+
+
+def _v_retryable(status: int) -> bool:
+    return status in (0, 429) or 500 <= status <= 599
+
+
+def _v_retry_after(exc: urllib.error.HTTPError) -> float | None:
+    raw = (exc.headers or {}).get("Retry-After") if exc.headers else None
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None
 
 
 class VisionClient:
     def __init__(self, base_url: str, api_key: str, model: str,
-                 max_tokens: int = 800, temperature: float = 0.2, timeout: int = 45):
+                 max_tokens: int = 800, temperature: float = 0.2, timeout: int = 45,
+                 max_retries: int = VISION_MAX_RETRIES):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key
         self.model = model
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.timeout = timeout
+        self.max_retries = max(0, int(max_retries))
 
     @property
     def endpoint(self) -> str:
@@ -76,6 +97,20 @@ class VisionClient:
         if not self.base_url:
             raise VisionError(0, "未配置 base_url")
 
+        attempt = 0
+        while True:
+            try:
+                return self._ask_once(image, mime, prompt)
+            except VisionError as exc:
+                if attempt >= self.max_retries or not _v_retryable(exc.status):
+                    raise
+                delay = VISION_RETRY_BASE * (2 ** attempt)
+                if exc.retry_after is not None:
+                    delay = min(max(exc.retry_after, 0.2), 8.0)
+                attempt += 1
+                time.sleep(delay)
+
+    def _ask_once(self, image: bytes, mime: str, prompt: str) -> tuple[str, int]:
         b64 = base64.b64encode(image).decode()
         payload = {
             "model": self.model,
@@ -103,7 +138,7 @@ class VisionClient:
                 msg = json.loads(detail).get("error", {}).get("message") or detail[:200]
             except Exception:
                 msg = detail[:200]
-            raise VisionError(exc.code, msg) from None
+            raise VisionError(exc.code, msg, _v_retry_after(exc)) from None
         except urllib.error.URLError as exc:
             raise VisionError(0, f"网络错误: {exc.reason}") from None
 

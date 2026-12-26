@@ -425,6 +425,14 @@ python -m qqbot strategy --action delete --id st_xxx
 | 审计 | 全量留痕，前端导出 CSV |
 | 设置 | 凭证掩码、dry_run 开关、白名单、改面板密码、运行信息 |
 
+### 面板安全（1.8.0 加固）
+
+- **登录防爆破**：同一 IP 5 分钟内失败 5 次返回 429 并带 `Retry-After`，成功登录清零；IP 取 nginx 的 `X-Real-IP`，其次 `X-Forwarded-For` 最后一段，直连取 socket 对端，客户端伪造头无法绕过。
+- **改密即失效**：会话签名密钥绑定 `app_secret + panel_password`，改面板密码后旧 Cookie 立即作废。
+- **请求体上限** 2 MB（nginx 与 Python 侧双重限制），超限返回 413。
+- **静态路径穿越** 用 `Path.is_relative_to` 判定，`/panel/../`、`%2e%2e` 等形式返回 404。
+- 大模型 / 视觉接口对 429、5xx、网络错误做最多 2 次指数退避（尊重 `Retry-After`，封顶 8s），4xx 不重试。
+
 ## 自动处置（规则）
 
 命中即处置，规则表 5 秒缓存，改规则不用重启。处置在独立线程执行，不阻塞 Webhook 的 3 秒响应。

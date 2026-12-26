@@ -887,6 +887,89 @@ def check_join_auto(store: Store):
     return "入群自动审批（低风险通过 / 风险转人工 / dry_run / 失败留痕 / 异步队列）通过"
 
 
+def check_http_retry() -> str:
+    """LLM / Vision：429 与 5xx 有限退避重试，4xx 立即失败不重试。"""
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from qqbot.llm import LLMClient, LLMError
+    from qqbot.vision import VisionClient, VisionError
+
+    state = {"llm": 0, "vision": 0, "bad": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            return
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)
+            if self.path.startswith("/llm"):
+                state["llm"] += 1
+                if state["llm"] <= 2:
+                    self.send_response(429)
+                    self.send_header("Retry-After", "0.1")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"rate limited"}}')
+                    return
+                body = json.dumps({"choices": [{"message": {"content": " ok "}}],
+                                   "usage": {"total_tokens": 7}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/vision"):
+                state["vision"] += 1
+                if state["vision"] == 1:
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b"busy")
+                    return
+                body = json.dumps({"choices": [{"message": {"content": "cat"}}],
+                                   "usage": {"total_tokens": 5}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                state["bad"] += 1
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"bad request"}}')
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    old_np = os.environ.get("no_proxy")
+    os.environ["no_proxy"] = "127.0.0.1,localhost"
+    try:
+        c = LLMClient(f"http://127.0.0.1:{port}/llm", "k", "m", max_retries=2, timeout=5)
+        text, tokens = c.chat([{"role": "user", "content": "hi"}])
+        assert text == "ok" and tokens == 7 and state["llm"] == 3, (text, tokens, state)
+        v = VisionClient(f"http://127.0.0.1:{port}/vision", "k", "m", max_retries=2, timeout=5)
+        vtext, vtokens = v.ask(b"\x89PNG", "image/png", "what")
+        assert vtext == "cat" and vtokens == 5 and state["vision"] == 2, (vtext, vtokens, state)
+        bad = LLMClient(f"http://127.0.0.1:{port}/bad", "k", "m", max_retries=2, timeout=5)
+        try:
+            bad.chat([{"role": "user", "content": "hi"}])
+            raise AssertionError("400 应该抛出 LLMError")
+        except LLMError as exc:
+            assert exc.status == 400 and state["bad"] == 1, (exc.status, state)
+        vb = VisionClient(f"http://127.0.0.1:{port}/bad", "k", "m", max_retries=2, timeout=5)
+        try:
+            vb.ask(b"\x89PNG", "image/png", "what")
+            raise AssertionError("400 应该抛出 VisionError")
+        except VisionError as exc:
+            assert exc.status == 400 and state["bad"] == 2, (exc.status, state)
+    finally:
+        srv.shutdown()
+        if old_np is None:
+            os.environ.pop("no_proxy", None)
+        else:
+            os.environ["no_proxy"] = old_np
+    return "LLM/Vision 429·5xx 退避重试通过（4xx 不重试）"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -925,6 +1008,7 @@ def main() -> int:
     print(check_image_intent())
     print(check_imagegen_intent())
     print(check_gen_size())
+    print(check_http_retry())
     print("smoke ok")
     return 0
 

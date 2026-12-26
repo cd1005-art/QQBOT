@@ -371,6 +371,12 @@ keep_local = false      # 是否同时落盘一份
 - 加 `--live` 后走面板密码登录做线上只读冒烟：静态 Cache-Control 必须 no-cache，18 个只读接口 + 7 个群接口逐个断言 `ok`。
 - 改前端流程：`bump_web_version.py` 换版本号 → `python tests/panel_frontend.py` → 提交/打 tag → 部署 → `--live` 复验。
 
+### 安全加固（2026-12-26）
+
+- 面板登录按真实 IP 限流（5 次/5 分钟 → 429 + Retry-After）；Cookie 密钥绑定面板密码（改密即失效）；请求体 2 MB 上限（413）；静态路径穿越改用 `is_relative_to`。
+- LLM / Vision 客户端对 429 / 5xx / 网络错误做有限指数退避重试（最多 2 次，尊重 Retry-After，封顶 8s），4xx 不重试。
+- 测试：`tests/panel_http.py` 覆盖改密失效 / 登录限流 / 413 / 路径穿越；`tests/smoke.py` 覆盖 LLM/Vision 重试。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

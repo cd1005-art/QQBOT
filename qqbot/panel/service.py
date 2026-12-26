@@ -34,9 +34,16 @@ class PanelService:
         self.tokens = tokens
         self.api = api
         self.plugins = plugins
-        self._key = hashlib.sha256((cfg.app_secret or "no-secret").encode()).digest()
         self._title_fail: dict[str, float] = {}
         self.star = StarService(cfg, store)
+
+    def _session_key(self) -> bytes:
+        """会话签名密钥 = app_secret + 面板密码。
+
+        绑定密码：改面板密码（设置页或初始化引导）后旧 Cookie 立即失效，不用等 12 小时过期。
+        """
+        raw = f"{self.cfg.app_secret or 'no-secret'}|{self.cfg.panel_password or ''}"
+        return hashlib.sha256(raw.encode()).digest()
 
     @property
     def cookie_name(self) -> str:
@@ -45,7 +52,7 @@ class PanelService:
 
     def issue(self) -> str:
         exp = str(int(time.time()) + SESSION_TTL).encode()
-        sig = hmac.new(self._key, exp, hashlib.sha256).hexdigest()[:32].encode()
+        sig = hmac.new(self._session_key(), exp, hashlib.sha256).hexdigest()[:32].encode()
         return base64.urlsafe_b64encode(exp + b"." + sig).decode()
 
     def valid(self, token: str) -> bool:
@@ -54,7 +61,8 @@ class PanelService:
             exp, sig = raw.split(b".", 1)
             if int(exp) < time.time():
                 return False
-            return hmac.compare_digest(sig, hmac.new(self._key, exp, hashlib.sha256).hexdigest()[:32].encode())
+            key = self._session_key()
+            return hmac.compare_digest(sig, hmac.new(key, exp, hashlib.sha256).hexdigest()[:32].encode())
         except Exception:
             return False
 

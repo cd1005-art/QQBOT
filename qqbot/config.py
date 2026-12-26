@@ -108,6 +108,11 @@ class Config:
     bot_key: str = ""
     # 数据保留：自动清理超过 N 天的消息/事件/审计/处置/对话记录（0=关闭自动清理）
     retention_days: int = 0
+    # 文本广告 AI 审核（复用对话模型配置）
+    text_mod_enabled: bool = False
+    text_mod_action: str = "recall_mute"   # none | recall | mute | recall_mute
+    text_mod_minutes: int = 10
+    text_mod_prompt: str = ""
 
     def has_credentials(self) -> bool:
         return bool(self.app_id and self.app_secret)
@@ -144,6 +149,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
     imagegen = raw.get("imagegen", {})
     storage = raw.get("storage", {})
     retention = raw.get("retention", {})
+    text_mod = raw.get("text_mod", {})
     about = raw.get("about", {})
     plugins = raw.get("plugins", {})
 
@@ -228,6 +234,10 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         ssh_user=os.getenv("QQBOT_SSH_USER") or str(srv.get("user", "root")),
         ssh_pass=os.getenv("QQBOT_SSH_PASS") or str(srv.get("password", "")),
         retention_days=int(retention.get("days", 0) or 0),
+        text_mod_enabled=bool(text_mod.get("enabled", False)),
+        text_mod_action=str(text_mod.get("action", "recall_mute")),
+        text_mod_minutes=int(text_mod.get("minutes", 10) or 10),
+        text_mod_prompt=str(text_mod.get("prompt", "")),
         plugins_enabled=bool(plugins.get("enabled", False)),
         plugins_dir=(Path(str(plugins.get("dir", "plugins")))
                      if Path(str(plugins.get("dir", "plugins"))).is_absolute()

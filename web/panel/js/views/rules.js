@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226l";
-import { disposalTable } from "./groups.js?v=20261226l";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226m";
+import { disposalTable } from "./groups.js?v=20261226m";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -67,6 +67,30 @@ export async function viewRules() {
       </div>
       <div class="flush" id="vResults"></div>
     </div>
+    <div class="panel" id="textModCard"><div class="panel-h">文本广告 AI 审核<span class="sp"></span>
+      <span class="hint">预筛 + 对话模型判断广告 / 引流（复用对话模型）</span></div>
+      <div class="panel-b">
+        <div class="row" style="align-items:flex-end;margin-bottom:10px">
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px">
+            <input type="checkbox" id="tmOn" style="width:auto"> 启用</label>
+          <label class="field" style="margin:0;width:180px"><span>命中动作</span>
+            <select id="tmAction">
+              <option value="recall_mute">撤回 + 禁言</option>
+              <option value="recall">仅撤回</option>
+              <option value="mute">仅禁言</option>
+              <option value="none">只记审计</option>
+            </select></label>
+          <label class="field" style="margin:0;width:120px"><span>禁言分钟</span>
+            <input id="tmMinutes" type="number" min="1" max="43200" value="10"></label>
+          <label class="field grow" style="margin:0"><span>使用模型</span>
+            <input id="tmModel" disabled></label>
+        </div>
+        <label class="field" style="margin-bottom:8px"><span>判定提示词（留空用内置；需输出 JSON）</span>
+          <textarea id="tmPrompt" placeholder="留空使用内置广告审核提示词"></textarea></label>
+        <div class="row"><button class="btn pri" onclick="saveTextMod()">保存文本审核配置</button>
+          <span class="hint" id="tmHint" style="color:var(--muted);font-size:12px"></span></div>
+      </div>
+    </div>
     <div class="panel hide" id="ruleForm"><div class="panel-h" id="ruleFormTitle">新建规则</div><div class="panel-b">
       <div class="row" style="align-items:flex-end">
         <label class="field" style="margin:0;width:220px"><span>名称</span><input id="rName" placeholder="例如：广告词拦截"></label>
@@ -111,6 +135,31 @@ export async function viewRules() {
     : '<span class="hint" style="color:var(--muted);font-size:12px">暂无群</span>';
   loadRules();
   loadVision();
+  loadTextMod();
+}
+
+export async function loadTextMod() {
+  const j = await api("/panel/api/textmod");
+  if (!j.ok || !$("#tmOn")) return;
+  const d = j.data || {};
+  $("#tmOn").checked = !!d.enabled;
+  $("#tmAction").value = d.action || "recall_mute";
+  $("#tmMinutes").value = d.minutes || 10;
+  $("#tmModel").value = d.has_llm_key ? (d.model || "-") : "未配置对话模型 API Key";
+  $("#tmPrompt").value = d.prompt || "";
+  $("#tmHint").textContent = d.enabled ? "已启用：命中的可疑消息会交模型判断" : "当前未启用";
+}
+
+export async function saveTextMod() {
+  const body = {
+    enabled: $("#tmOn").checked,
+    action: $("#tmAction").value,
+    minutes: parseInt($("#tmMinutes").value || "10", 10),
+    prompt: $("#tmPrompt").value.trim(),
+  };
+  const j = await api("/panel/api/textmod", { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) { toast("文本广告审核配置已保存", "ok"); loadTextMod(); }
+  else toast("保存失败：" + j.error, "bad");
 }
 
 export async function loadVision() {

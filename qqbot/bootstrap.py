@@ -19,7 +19,7 @@ from .chat import ChatEngine
 from .config import Config
 from .flood import FloodEngine
 from .joinflow import JoinEngine
-from .moderation import VisionEngine
+from .moderation import TextAuditEngine, VisionEngine
 from .panel import build_server as build_panel
 from .plugins import PluginManager
 from .rules import Engine
@@ -36,6 +36,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     engine = Engine(cfg, store, api)
     chat = ChatEngine(cfg, store, api)
     vision = VisionEngine(cfg, store, api)
+    textaudit = TextAuditEngine(cfg, store, api)
     flood = FloodEngine(cfg, store, api)
     welcome = WelcomeEngine(cfg, store, api)
     verify = VerifyEngine(cfg, store, api)
@@ -59,6 +60,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             author_role = (data.get("author") or {}).get("member_role") or ""
             engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)
             vision.submit(group, member, data.get("id") or "", data.get("attachments") or [])
+            textaudit.submit(group, member, data.get("id") or "", data.get("content") or "")
             flood.submit(group, member, data.get("id") or "", data.get("content") or "")
         chat.submit(event, data)
 
@@ -72,7 +74,8 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             verify.submit_interaction(data)
         plugins.dispatch(event, data)
 
-    return engine, chat, vision, flood, welcome, joinflow, verify, plugins, on_message, on_event
+    return (engine, chat, vision, textaudit, flood, welcome, joinflow, verify, plugins,
+            on_message, on_event)
 
 
 class BotRuntime:
@@ -84,8 +87,9 @@ class BotRuntime:
         self.signer = signer
         self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
         self.api = QQOpenAPI(cfg, self.tokens)
-        (self.engine, self.chat, self.vision, self.flood, self.welcome, self.joinflow,
-         self.verify, self.plugins, self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
+        (self.engine, self.chat, self.vision, self.textaudit, self.flood, self.welcome,
+         self.joinflow, self.verify, self.plugins, self.on_message,
+         self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
             on_message=self.on_message if cfg.has_credentials() else None,
@@ -111,6 +115,7 @@ class BotRuntime:
             self.scheduler.start()
             self.chat.start()
             self.vision.start()
+            self.textaudit.start()
             if cfg.vision_enabled:
                 print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
             if cfg.llm_enabled:
@@ -125,6 +130,7 @@ class BotRuntime:
     def stop(self):
         self.chat.stop()
         self.vision.stop()
+        self.textaudit.stop()
         self.flood.stop()
         self.welcome.stop()
         self.verify.stop()

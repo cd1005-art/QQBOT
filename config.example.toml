@@ -156,3 +156,14 @@ dir = "plugins"
 # app_secret = "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
 # panel_port = 18902
 # panel_password = "另一个密码"
+
+# 数据保留：自动清理超过 N 天的消息/事件/审计/处置/对话记录（0=关闭；面板设置页也可修改）
+[retention]
+days = 0
+
+# 文本广告 AI 审核（复用 [llm] 的模型配置；也需在「规则」页启用）
+[text_mod]
+enabled = false
+action = "recall_mute"   # none | recall | mute | recall_mute
+minutes = 10
+prompt = ""

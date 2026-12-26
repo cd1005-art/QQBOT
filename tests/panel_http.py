@@ -318,6 +318,21 @@ def main() -> int:
                         cookie=cookie)
         assert st == 400, (st, j)
 
+        # 文本广告审核全局配置与群级策略字段
+        st, j, _ = call("GET", "/panel/api/textmod", cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is False, (st, j)
+        st, j, _ = call("POST", "/panel/api/textmod", {
+            "enabled": True, "action": "recall", "minutes": 15, "prompt": ""}, cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is True and j["data"]["action"] == "recall" \
+            and j["data"]["minutes"] == 15, (st, j)
+        st, j, _ = call("POST", "/panel/api/textmod", {"action": "bad"}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "text_mod_enabled": 1, "text_mod_action": "mute",
+            "text_mod_minutes": 5}, cookie=cookie)
+        assert st == 200 and j["data"]["text_mod_enabled"] == 1 \
+            and j["data"]["text_mod_action"] == "mute" and j["data"]["text_mod_minutes"] == 5, (st, j)
+
         # 多群批量自动处置开关：去重生效、状态写入 group_settings
         st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
             "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)
@@ -545,7 +560,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

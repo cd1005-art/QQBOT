@@ -472,6 +472,9 @@ class Store:
         "verify_timeout_sec": 120,   # 验证时限（秒）
         "verify_kick": 1,            # 超时未验证是否移出群（1 是 / 0 否）
         "verify_text": "",           # 自定义验证文案（可用 {code} {seconds} {name}）
+        "text_mod_enabled": -1,      # -1 跟随全局 / 0 关闭 / 1 开启
+        "text_mod_action": "",       # 空=跟随全局 | none/recall/mute/recall_mute
+        "text_mod_minutes": 0,       # 0=跟随全局
     }
 
     def get_group_policy(self, group_openid: str) -> dict:

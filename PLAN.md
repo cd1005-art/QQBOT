@@ -430,6 +430,13 @@ keep_local = false      # 是否同时落盘一份
 - 引擎 `qqbot/verify.py`（异步队列 + 0.5s 超时扫描）：数字验证码发 4 位随机码，待验证成员消息被 bootstrap 拦截只做核验、不进规则/审核/对话；按钮验证发 Markdown + 内联键盘（`api.send_buttons`），收到 `INTERACTION_CREATE type=11` 校验 token 并 `PUT /interactions/{id}` 回应，发送失败（如 304036 无 Markdown 权限）自动降级数字验证；超时按 `verify_kick` 移出群并审计（verify-send / verify-pass / verify-timeout / verify-kick / verify-fallback）。
 - 面板：策略 tab 新增「入群验证」区块（方式、时限、超时移出、文案）。
 
+### AI 文本广告审核 + 图片广告识别增强（2026-12-26）
+
+- 配置：`[text_mod] enabled / action / minutes / prompt`（复用 `[llm]` 模型）；群策略 `text_mod_enabled (-1/0/1) / text_mod_action / text_mod_minutes` 覆盖全局。
+- `qqbot/moderation.py`：`suspicious_text` 预筛（链接/加群/群号/微信/二维码/兼职/长数字等）、`parse_ad_verdict` 容错解析、`TextAuditEngine` 异步队列（去重、dry_run、命中后 recall/mute/none，登记 mutes 与 disposals `textai-*`、审计 `textai`）。
+- 图片审核：无论是否自定义提示词，统一追加「广告引流识别」要求（二维码/群号/QQ号/微信号/加群链接等），内置提示词同步覆盖。
+- 面板：规则页新增「文本广告 AI 审核」全局配置面板；群策略新增群级覆盖区块。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

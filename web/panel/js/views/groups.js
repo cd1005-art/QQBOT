@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226l";
-import { groupJoins } from "./joins.js?v=20261226l";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226m";
+import { groupJoins } from "./joins.js?v=20261226m";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -470,6 +470,19 @@ export async function groupPolicy(g) {
       </div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">文本广告 AI 审核（群级）</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label class="field" style="margin:0;width:200px"><span>启用</span>
+          <select id="pfTextEn">${opt(p.text_mod_enabled ?? -1, [["-1", "跟随全局"], ["0", "本群关闭"], ["1", "本群开启"]])}</select></label>
+        <label class="field" style="margin:0;width:200px"><span>动作（空=跟随全局）</span>
+          <select id="pfTextAct">${opt(p.text_mod_action || "", [["", "跟随全局"], ["none", "只记审计"], ["recall", "撤回"], ["mute", "禁言"], ["recall_mute", "撤回+禁言"]])}</select></label>
+        <label class="field" style="margin:0;width:160px"><span>禁言分钟（0=跟随全局）</span>
+          <input id="pfTextMin" type="number" min="0" max="43200" value="${p.text_mod_minutes ?? 0}"></label>
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        先按广告特征词 / 链接 / 长数字预筛，再把可疑消息交对话模型判定；正常聊天不送模型。全局开关与动作在「规则」页配置。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">进群欢迎</b>
       <div class="row mt8" style="gap:12px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
@@ -540,6 +553,9 @@ export async function saveGroupPolicy() {
     verify_timeout_sec: Number($("#pfVerifyTimeout").value || 120),
     verify_kick: $("#pfVerifyKick").checked,
     verify_text: ($("#pfVerifyText") || {}).value || "",
+    text_mod_enabled: Number($("#pfTextEn").value),
+    text_mod_action: $("#pfTextAct").value,
+    text_mod_minutes: Number($("#pfTextMin").value || 0),
   };
   const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }

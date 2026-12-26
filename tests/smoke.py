@@ -1089,6 +1089,77 @@ def check_verify(store: Store):
     return "入群验证（数字验证码 / 按钮 / 降级 / 超时移出 / dry_run）通过"
 
 
+def check_text_audit(store: Store):
+    from qqbot.moderation import TextAuditEngine, parse_ad_verdict, suspicious_text
+
+    assert suspicious_text("加群领福利 群号 123456") and suspicious_text("看这个 https://x.cn/a")
+    assert suspicious_text("加我微信 vx123456") and suspicious_text("兼职刷单日赚300")
+    assert not suspicious_text("今天天气不错") and not suspicious_text("你好") and not suspicious_text("123")
+
+    v = parse_ad_verdict('```json\n{"advertisement":true,"category":"广告引流","reason":"含群号","confidence":0.9}\n```')
+    assert v["advertisement"] and v["category"] == "广告引流" and v["confidence"] == 0.9, v
+    noise = parse_ad_verdict('判定结果：{"advertisement": false, "category": "", "reason": "正常聊天"} 以上')
+    assert noise["advertisement"] is False, noise
+    bad = parse_ad_verdict("not json")
+    assert bad["advertisement"] is False, bad
+    assert parse_ad_verdict('{"violation": "true"}')["advertisement"] is True
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def recall_message(self, group, mid):
+            self.calls.append(("recall", group, mid))
+            return 200, {}
+
+        def mute_member(self, group, member, minutes):
+            self.calls.append(("mute", group, member, minutes))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=True,
+                 llm_api_key="k", text_mod_enabled=True, text_mod_action="recall_mute",
+                 text_mod_minutes=7)
+    api = FAPI()
+    eng = TextAuditEngine(cfg, store, api)
+
+    # 群级开关：text_mod_enabled=0 时即使全局开启也不处理
+    store.update_group_policy("G-T", {"text_mod_enabled": 0})
+    assert not eng._enabled_for("G-T")
+    store.update_group_policy("G-T", {"text_mod_enabled": 1})
+    assert eng._enabled_for("G-T")
+
+    # 命中广告：撤回 + 禁言（使用全局动作/时长），登记 mutes 与 disposal
+    eng._classify = lambda text: {"advertisement": True, "category": "广告引流",
+                                  "reason": "含群号", "confidence": 0.95}
+    eng._handle("G-T", "MT1", "MSG-TA1", "加群领福利 群号 123456")
+    assert ("recall", "G-T", "MSG-TA1") in api.calls and ("mute", "G-T", "MT1", 7) in api.calls, api.calls
+    ds = store.recent_disposals(20)
+    assert ds[0]["action"] == "textai-recall_mute" and ds[0]["ok"] == 1, ds[0]
+    assert ds[0]["message_id"] == "MSG-TA1", ds[0]
+
+    # 群级覆盖动作=recall、时长=3 → 只撤回不禁言
+    api.calls.clear()
+    store.update_group_policy("G-T", {"text_mod_action": "recall", "text_mod_minutes": 3})
+    eng._handle("G-T", "MT2", "MSG-TA2", "低价代练加微信 abc123")
+    assert api.calls == [("recall", "G-T", "MSG-TA2")], api.calls
+
+    # 模型判非广告：不做任何处置
+    api.calls.clear()
+    eng._classify = lambda text: {"advertisement": False, "category": "", "reason": "", "confidence": 0.1}
+    eng._handle("G-T", "MT3", "MSG-TA3", "求个攻略 群号多少来着")
+    assert not api.calls, api.calls
+
+    # dry_run：不调 API，只记审计
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=True,
+                     llm_api_key="k", text_mod_enabled=True)
+    api2 = FAPI()
+    eng2 = TextAuditEngine(cfg_dry, store, api2)
+    eng2._classify = lambda text: {"advertisement": True, "category": "广告", "reason": "x", "confidence": 0.9}
+    eng2._handle("G-T", "MT4", "MSG-TA4", "兼职刷单日赚300")
+    assert not api2.calls
+    return "文本广告审核（预筛 / JSON 解析 / 撤回禁言 / 群级覆盖 / dry_run）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -1102,6 +1173,7 @@ def main() -> int:
         msg7 = check_reply_rule(store)
         msg_role = check_role_rules(store)
         msg_verify = check_verify(store)
+        msg_textaudit = check_text_audit(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1118,6 +1190,7 @@ def main() -> int:
     print(msg7)
     print(msg_role)
     print(msg_verify)
+    print(msg_textaudit)
     print(msg8)
     print(msg9)
     print(msg10)

@@ -228,6 +228,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.storage_settings()})
             elif path == "/panel/api/imagegen":
                 self._json({"ok": True, "data": p.imagegen_settings()})
+            elif path == "/panel/api/textmod":
+                self._json({"ok": True, "data": p.textmod_settings()})
             elif path == "/panel/api/vision":
                 self._json({"ok": True, "data": p.vision_settings()})
             elif path == "/panel/api/vision/results":
@@ -537,6 +539,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
             except ApiError as exc:
                 self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            return
+
+        if path == "/panel/api/textmod":
+            try:
+                self._json({"ok": True, "data": p.save_textmod(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/settings/retention":

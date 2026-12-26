@@ -240,6 +240,7 @@ def check_live(base: str) -> list[str]:
         ("llm", "/api/llm"),
         ("chat", "/api/chat?limit=1"),
         ("imagegen", "/api/imagegen"),
+        ("textmod", "/api/textmod"),
     ]
     for name, path in checks:
         try:

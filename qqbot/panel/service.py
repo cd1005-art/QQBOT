@@ -478,6 +478,46 @@ class PanelService:
             "retention_days": self.cfg.retention_days,
         }
 
+    def textmod_settings(self) -> dict:
+        c = self.cfg
+        return {"enabled": c.text_mod_enabled, "action": c.text_mod_action,
+                "minutes": c.text_mod_minutes, "prompt": c.text_mod_prompt,
+                "model": c.llm_model, "has_llm_key": bool(c.llm_api_key)}
+
+    def save_textmod(self, body: dict) -> dict:
+        c = self.cfg
+        items: dict = {}
+        if "enabled" in body:
+            c.text_mod_enabled = bool(body["enabled"])
+            items["enabled"] = c.text_mod_enabled
+        if "action" in body:
+            act = str(body["action"] or "")
+            if act not in ("none", "recall", "mute", "recall_mute"):
+                raise ValueError("action 只能是 none / recall / mute / recall_mute")
+            c.text_mod_action = act
+            items["action"] = act
+        if "minutes" in body:
+            try:
+                mins = int(body["minutes"] or 10)
+            except (TypeError, ValueError):
+                raise ValueError("minutes 必须是整数") from None
+            if not 1 <= mins <= 43200:
+                raise ValueError("minutes 取值 1~43200")
+            c.text_mod_minutes = mins
+            items["minutes"] = mins
+        if "prompt" in body:
+            pr = str(body["prompt"] or "").strip()
+            if len(pr) > 2000:
+                raise ValueError("提示词不超过 2000 字")
+            c.text_mod_prompt = pr
+            items["prompt"] = pr
+        if items:
+            cfgedit.patch_many(c.source_path, "text_mod", items)
+        self.store.log_action("textmod-save", None, None,
+                              json.dumps({k: v for k, v in body.items() if k != "prompt"},
+                                         ensure_ascii=False), True, "saved")
+        return self.textmod_settings()
+
     def save_retention(self, body: dict) -> dict:
         try:
             days = int(body.get("days") if body.get("days") not in (None, "") else 0)
@@ -684,6 +724,20 @@ class PanelService:
             if len(vt) > 400:
                 raise ValueError("验证文案不超过 400 字")
             patch["verify_text"] = vt
+        if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, "", -1, 0, 1):
+            raise ValueError("text_mod_enabled 只能是 -1(跟随全局)/0/1")
+        if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, ""):
+            patch["text_mod_enabled"] = int(body["text_mod_enabled"])
+        if "text_mod_action" in body:
+            tact = str(body["text_mod_action"] or "")
+            if tact not in ("", "none", "recall", "mute", "recall_mute"):
+                raise ValueError("text_mod_action 只能是 空/none/recall/mute/recall_mute")
+            patch["text_mod_action"] = tact
+        if "text_mod_minutes" in body and body["text_mod_minutes"] not in (None, ""):
+            tm = int(body["text_mod_minutes"])
+            if not 0 <= tm <= 43200:
+                raise ValueError("text_mod_minutes 取值 0~43200")
+            patch["text_mod_minutes"] = tm
         if not patch:
             raise ValueError("没有可保存的策略字段")
         self.store.update_group_policy(g, patch)

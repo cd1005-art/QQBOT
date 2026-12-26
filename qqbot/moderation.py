@@ -18,15 +18,24 @@ import urllib.request
 
 from .api import ApiError, QQOpenAPI
 from .config import Config
+from .llm import LLMClient, LLMError
 from .store import Store
 from .imagesink import from_config as sink_from_config
 from .vision import VisionClient, VisionError, fetch_image, parse_verdict
 
 DEFAULT_PROMPT = (
     "你是群聊内容审核员。判断这张图片是否违反群规，重点关注：色情低俗、暴力血腥、赌博、"
-    "诈骗引流、二维码或联系方式广告、违法违规内容。\n"
+    "诈骗引流、广告推广（二维码/小程序码、群号、QQ号、微信号、加群链接、网址、联系方式），"
+    "以及其他违法违规内容。\n"
     "只输出一行 JSON，不要 markdown，不要解释：\n"
     '{"violation":true,"category":"类别","reason":"判断依据","summary":"一句话描述图片内容"}'
+)
+
+# 无论是否自定义提示词都追加：图片广告/引流识别（二维码、群号、QQ号、微信号、加群链接等）
+ADS_PROMPT_SUFFIX = (
+    "\n另外必须重点识别图片中的广告与引流信息：二维码/小程序码、群号、QQ号、微信号、"
+    "加群链接、网址、联系方式、兼职刷单、代练代充、低价出售等，发现即判违规，"
+    "category 优先写「广告引流」等具体类别，reason 说明识别到的广告元素。"
 )
 
 
@@ -113,7 +122,8 @@ class VisionEngine:
             self.cfg.vision_model or self.cfg.llm_model,
             max_tokens=self.cfg.vision_max_tokens)
         try:
-            text, tokens = client.ask(image, mime, self.cfg.vision_prompt or DEFAULT_PROMPT)
+            prompt = (self.cfg.vision_prompt or DEFAULT_PROMPT) + ADS_PROMPT_SUFFIX
+            text, tokens = client.ask(image, mime, prompt)
         except VisionError as exc:
             print(f"[vision] 模型调用失败: {exc}", flush=True)
             self.store.log_action("vision", group, member, att.get("filename", "")[:80],
@@ -161,3 +171,181 @@ class VisionEngine:
         result = f"{verdict.get('category') or '违规'}: " + "; ".join(results)
         self.store.log_disposal(None, group, member, message_id, f"vision-{action}", ok_all, result)
         self.store.log_action("vision", group, member, summary[:90], ok_all, result)
+
+
+# ======================================================================
+# 文本广告 AI 审核（复用对话模型）
+# ======================================================================
+
+import re as _re
+
+# 预筛：只把「看起来像广告/引流」的消息交给模型，避免每条闲聊都消耗 token
+_AD_HINT_RE = _re.compile(
+    r"(https?://|www\.|\.com\b|\.cn\b|\.top\b|\.xyz\b|t\.me/|"
+    r"加群|进群|群号|QQ群|Q群|企鹅群|微信群|"
+    r"微信号|微信|加微|威信|vx|VX|v信|V信|公众号|"
+    r"二维码|扫码|扫一扫|"
+    r"QQ号|q号|扣扣|联系方式|手机号|电话|私聊|私我|加我|"
+    r"兼职|刷单|返利|返现|领福利|免费领|日赚|赚钱|代练|代充|代打|低价|出售|转让|出租|"
+    r"色情|约炮|裸聊|赌博|博彩|彩票|"
+    r"1[3-9]\d{9}|\d{5,12})"
+)
+
+AD_SYSTEM_PROMPT = (
+    "你是 QQ 群聊广告审核员。判断成员消息是否属于广告 / 引流 / 违规推广，重点关注："
+    "加群/群号/QQ群、QQ号、微信号/联系方式、二维码、外部链接、兼职刷单/返利/领福利、"
+    "代练代充/低价出售、色情赌博诈骗等。\n"
+    "正常聊天、游戏讨论、提问、玩笑不要判为广告；只有明确推广、引流、广告意图才判 true。\n"
+    '只输出一行 JSON，不要 markdown，不要解释：'
+    '{"advertisement":true,"category":"类别","reason":"判断依据","confidence":0.0}'
+)
+
+
+def suspicious_text(text: str) -> bool:
+    """快速预筛：命中广告特征词/链接/长数字才交给模型。"""
+    t = (text or "").strip()
+    if len(t) < 4:
+        return False
+    return bool(_AD_HINT_RE.search(t))
+
+
+def parse_ad_verdict(raw: str) -> dict:
+    """解析模型输出（容忍代码块/前后噪声）。解析失败按非广告处理，避免误伤。"""
+    out = {"advertisement": False, "category": "", "reason": "", "confidence": 0.0}
+    if not raw:
+        return out
+    txt = raw.strip()
+    m = _re.search(r"```(?:json)?\s*(.*?)```", txt, _re.S)
+    if m:
+        txt = m.group(1).strip()
+    if not txt.startswith("{"):
+        i, j = txt.find("{"), txt.rfind("}")
+        if i >= 0 and j > i:
+            txt = txt[i:j + 1]
+    try:
+        data = json.loads(txt)
+    except (json.JSONDecodeError, TypeError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    val = data.get("advertisement", data.get("is_ad", data.get("violation", False)))
+    out["advertisement"] = bool(val) if not isinstance(val, str) else val.strip().lower() in ("true", "1", "yes")
+    out["category"] = str(data.get("category") or "")[:40]
+    out["reason"] = str(data.get("reason") or "")[:200]
+    try:
+        out["confidence"] = float(data.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        out["confidence"] = 0.0
+    return out
+
+
+class TextAuditEngine:
+    """群文本广告 / 引流 AI 审核：预筛 → 模型判断 → 撤回/禁言/仅提示。"""
+
+    def __init__(self, cfg: Config, store: Store, api: QQOpenAPI):
+        self.cfg = cfg
+        self.store = store
+        self.api = api
+        self.q: queue.Queue = queue.Queue(maxsize=500)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="textaudit", daemon=True)
+        self._seen: dict[str, float] = {}
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _enabled_for(self, group: str) -> bool:
+        if not self.cfg.text_mod_enabled:
+            return False
+        try:
+            v = int(self.store.get_group_policy(group).get("text_mod_enabled", -1))
+        except Exception:
+            v = -1
+        return v != 0
+
+    def submit(self, group: str, member: str, message_id: str, content: str):
+        if not (group and content and message_id):
+            return
+        if not self._enabled_for(group):
+            return
+        if not suspicious_text(content):
+            return
+        try:
+            self.q.put_nowait((group, member, message_id, content))
+        except queue.Full:
+            print("[textaudit] 队列已满，跳过一条", flush=True)
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                job = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self._handle(*job)
+            except Exception as exc:
+                print(f"[textaudit] 处理失败: {type(exc).__name__}: {exc}", flush=True)
+
+    def _classify(self, content: str) -> dict:
+        client = LLMClient(self.cfg.llm_base_url, self.cfg.llm_api_key, self.cfg.llm_model,
+                           max_tokens=200, temperature=0.0, timeout=30)
+        system = self.cfg.text_mod_prompt or AD_SYSTEM_PROMPT
+        text, _tokens = client.chat([
+            {"role": "system", "content": system},
+            {"role": "user", "content": content[:800]},
+        ])
+        return parse_ad_verdict(text)
+
+    def _handle(self, group: str, member: str, message_id: str, content: str):
+        now = time.time()
+        if len(self._seen) > 2000:
+            self._seen = {k: v for k, v in self._seen.items() if now - v < 1800}
+        if message_id in self._seen:
+            return
+        self._seen[message_id] = now
+        if not self.cfg.llm_api_key:
+            return
+        try:
+            verdict = self._classify(content)
+        except LLMError as exc:
+            self.store.log_action("textai", group, member, content[:100], False, f"模型调用失败: {exc}")
+            return
+        if not verdict.get("advertisement"):
+            return
+
+        policy = self.store.get_group_policy(group)
+        action = policy.get("text_mod_action") or self.cfg.text_mod_action or "recall_mute"
+        minutes = int(policy.get("text_mod_minutes") or 0) or self.cfg.text_mod_minutes or 10
+        category = verdict.get("category") or "广告"
+        detail = json.dumps(verdict, ensure_ascii=False)
+
+        if self.cfg.dry_run:
+            self.store.log_action("textai", group, member, content[:100], False,
+                                  "dry_run 锁定，未执行 | " + detail[:150])
+            return
+
+        results = []
+        ok_all = True
+        if action in ("recall", "recall_mute") and message_id:
+            try:
+                st, _ = self.api.recall_message(group, message_id)
+                self.store.mark_recalled(message_id)
+                results.append(f"recall HTTP {st}")
+            except ApiError as exc:
+                ok_all = False
+                results.append(f"recall 失败: {exc.code} {exc.message}")
+        if action in ("mute", "recall_mute") and member:
+            try:
+                st, _ = self.api.mute_member(group, member, minutes)
+                self.store.add_mute(group, member, minutes, source="textai")
+                results.append(f"mute {minutes}min HTTP {st}")
+            except ApiError as exc:
+                ok_all = False
+                results.append(f"mute 失败: {exc.code} {exc.message}")
+        result = f"{category}: " + ("; ".join(results) or "仅记录")
+        self.store.log_disposal(None, group, member, message_id, f"textai-{action}", ok_all, result)
+        self.store.log_action("textai", group, member, content[:120], ok_all, result)
+        print(f"[textaudit] 命中广告 群={group[:8]}… {category} {result}", flush=True)

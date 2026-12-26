@@ -37,6 +37,7 @@ class VerifyEngine:
         self.q: queue.Queue = queue.Queue(maxsize=2000)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="verify", daemon=True)
+        self._warned: dict[str, float] = {}
 
     def start(self):
         self._thread.start()
@@ -99,8 +100,14 @@ class VerifyEngine:
     def _send_code(self, group: str, member: str, code: str, timeout: int, text_tpl: str):
         text = (text_tpl or DEFAULT_CODE_TEXT).replace("{code}", code).replace(
             "{seconds}", str(timeout)).replace("{name}", "新成员")
-        st, _ = self.api.send_message(group, text)
-        return st
+        # 群聊里纯文本无法真正 @ 人（平台只支持 Markdown 提及）；优先 Markdown @ 新成员，失败退回纯文本
+        try:
+            st, _ = self.api.send_message_at(group, text, member)
+            return st
+        except ApiError as exc:
+            print(f"[verify] @ 验证消息发送失败({exc.code})，退回纯文本: {exc}", flush=True)
+            st, _ = self.api.send_message(group, "【新成员验证】" + text)
+            return st
 
     def _handle_add(self, data: dict):
         group = data.get("group_openid") or ""
@@ -128,9 +135,12 @@ class VerifyEngine:
             vid = self.store.add_verification(group, member, "button", token, timeout)
             md = (text_tpl or DEFAULT_BUTTON_MD).replace("{seconds}", str(timeout)).replace("{name}", "新成员")
             md = md.replace("{code}", "点击按钮验证")
+            # Markdown 支持真正 @ 新成员；按钮未点到本人前由 @ 指明对象
+            md = f'<qqbot-at-user id="{member}" />\n\n' + md
             buttons = [{
                 "id": "verify",
-                "render_data": {"label": "点击验证", "visited_label": "已验证", "style": 1},
+                # visited_label 会在任何人点击后显示，不能写「已验证」误导他人，用中性文案
+                "render_data": {"label": "点击验证", "visited_label": "已点击", "style": 1},
                 "action": {"type": 1, "permission": {"type": 2, "specify_user_ids": [],
                                                      "specify_role_ids": []},
                            "data": token, "unsupport_tips": "请升级 QQ 客户端后点击按钮验证"},
@@ -199,15 +209,39 @@ class VerifyEngine:
         member = data.get("group_member_openid") or ""
         iid = data.get("id") or ""
         pending = self.store.pending_verification(group, member) if group and member else None
-        if not pending or pending["mode"] != "button" or pending["code"] != token:
-            # 过期或已被替换的按钮：告知用户重复/失效，避免客户端一直 loading
+        if pending and pending["mode"] == "button" and pending["code"] == token:
+            # 仅新成员本人点击才通过（按点击者 openid 与待验证记录绑定）
+            self._pass(group, member, pending, event_id=iid)
+            return
+        # 别人点了新成员的按钮：不通过、不踢人，回应「没有权限」并温和提醒（同一 token 30 秒内只提醒一次）
+        token_pending = (self.store.pending_verification_by_token(group, token)
+                         if group else None)
+        if token_pending and token_pending["mode"] == "button":
             if iid:
                 try:
-                    self.api.respond_interaction(iid, 3)
+                    self.api.respond_interaction(iid, 4)
                 except Exception:
                     pass
+                now = time.time()
+                if len(self._warned) > 200:
+                    self._warned = {k: v for k, v in self._warned.items() if now - v < 60}
+                if now - self._warned.get(token, 0) >= 30:
+                    self._warned[token] = now
+                    try:
+                        self.api.send_message(group, "这个验证按钮仅限新成员本人点击，请由新成员本人操作。",
+                                              event_id=iid)
+                    except Exception:
+                        pass
+            self.store.log_action("verify-wrong-member", group, member,
+                                  json.dumps({"token": token[:12]}), True,
+                                  "非新成员本人点击按钮，未通过")
             return
-        self._pass(group, member, pending, event_id=iid)
+        # 过期或已被替换的按钮：回应「重复操作」，避免客户端一直 loading
+        if iid:
+            try:
+                self.api.respond_interaction(iid, 3)
+            except Exception:
+                pass
 
     def _pass(self, group: str, member: str, pending, msg_id: str | None = None,
               event_id: str | None = None):

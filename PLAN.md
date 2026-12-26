@@ -458,6 +458,12 @@ keep_local = false      # 是否同时落盘一份
 - 新增 `tests/panel_browser.py`：零第三方依赖，用本机 Chrome/Chromium 无头模式 + 手写最小 CDP WebSocket 客户端；自动输入面板密码登录，逐页断言标题与关键元素（总览快捷操作、群管理 tab、待复核双页签、图片归档、规则文本审核卡片、对话兜底回复、设置数据维护与多实例），收集 `Runtime.exceptionThrown` / `console.error` / `Log.entryAdded`，并验证深浅主题切换；未装 Chrome 时 SKIP。
 - 顺手修复快速切换页面时旧异步回调写空 DOM 的竞态：schedules / rules.loadVision / loadStorage / loadVisionResults / settings / groups.groupOverview 增加判空，浏览器回归 12 页 + 主题切换通过。
 
+### 入群验证绑定与 @（2026-12-26）
+
+- 验证对象绑定：数字验证按发消息者 openid 匹配待验证记录；按钮验证按点击者 `group_member_openid` 匹配待验证记录，他人点击不通过、不移出、回应 `code=4` 并在 30 秒内最多发一次「仅限新成员本人点击」提醒，写 `verify-wrong-member` 审计；失效/过期按钮回应 `code=3`。
+- 按钮 `visited_label` 从「已验证」改为「已点击」：该文案由平台点击后无条件展示，原写法会误导其他点击者。
+- 验证消息 @ 新成员：数字验证码消息优先 `send_message_at`（Markdown `<qqbot-at-user>`），失败退回纯文本并加「【新成员验证】」前缀；按钮消息 Markdown 顶部加 `<qqbot-at-user id="新成员" />`。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

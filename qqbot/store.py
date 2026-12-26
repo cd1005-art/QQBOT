@@ -915,6 +915,12 @@ class Store:
                 "AND status='pending' ORDER BY id DESC LIMIT 1",
                 (group_openid, member_openid)).fetchone()
 
+    def pending_verification_by_token(self, group_openid: str, token: str) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM verifications WHERE group_openid=? AND code=? AND status='pending' "
+                "ORDER BY id DESC LIMIT 1", (group_openid, token)).fetchone()
+
     def due_verifications(self, now: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
         now = int(time.time()) if now is None else int(now)
         with self._conn() as conn:

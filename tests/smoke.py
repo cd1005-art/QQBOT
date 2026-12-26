@@ -1001,12 +1001,19 @@ def check_verify(store: Store):
     from qqbot.verify import VerifyEngine
 
     class FAPI:
-        def __init__(self, fail_buttons=False):
+        def __init__(self, fail_buttons=False, fail_at=False):
             self.calls = []
             self.fail_buttons = fail_buttons
+            self.fail_at = fail_at
 
         def send_message(self, group, text, msg_id=None, msg_seq=1, event_id=None):
             self.calls.append(("send", group, text, msg_id, event_id))
+            return 200, {}
+
+        def send_message_at(self, group, content, member, msg_id=None, msg_seq=1):
+            if self.fail_at:
+                raise ApiError(400, 304036, "无 Markdown 模板权限")
+            self.calls.append(("send_at", group, content, member, msg_id))
             return 200, {}
 
         def send_buttons(self, group, md, buttons, msg_id=None, event_id=None, msg_seq=1):
@@ -1033,7 +1040,13 @@ def check_verify(store: Store):
     eng._handle_add({"group_openid": "G-V", "member_openid": "MV1"})
     pend = store.pending_verification("G-V", "MV1")
     assert pend and pend["mode"] == "code" and len(pend["code"]) == 4 and pend["code"].isdigit(), pend
-    assert any(c[0] == "send" and pend["code"] in c[2] for c in api.calls), api.calls
+    # 验证码消息优先 Markdown @ 新成员本人
+    assert any(c[0] == "send_at" and pend["code"] in c[2] and c[3] == "MV1" for c in api.calls), api.calls
+    # 另一个人发同样验证码不能通过（只认新成员本人）
+    api.calls.clear()
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "OTHER"}, "content": pend["code"]})
+    assert store.pending_verification("G-V", "MV1") is not None
+    assert not any(c[0] == "send" and "验证通过" in c[2] for c in api.calls), api.calls
     eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV1"}, "content": "你好"})
     assert store.pending_verification("G-V", "MV1") is not None
     eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV1"},
@@ -1058,8 +1071,17 @@ def check_verify(store: Store):
     btn = [c for c in api.calls if c[0] == "buttons"]
     assert btn, api.calls
     token = btn[0][3]
+    assert '<qqbot-at-user id="MV3"' in btn[0][2], btn[0][2]
     pend3 = store.pending_verification("G-V", "MV3")
     assert pend3 and pend3["mode"] == "button" and pend3["code"] == token
+    # 别人点新成员的按钮：回应 code 4、发提醒，但不通过也不踢人
+    eng._handle_interaction({"id": "INT-OTHER", "type": 11, "group_openid": "G-V",
+                             "group_member_openid": "SOMEONE",
+                             "data": {"type": 11, "resolved": {"button_data": token, "button_id": "verify"}}})
+    assert ("respond", "INT-OTHER", 4) in api.calls, api.calls
+    assert any(c[0] == "send" and "仅限新成员本人" in c[2] and c[4] == "INT-OTHER" for c in api.calls), api.calls
+    assert store.pending_verification("G-V", "MV3") is not None
+    # 新成员本人点才通过
     eng._handle_interaction({"id": "INT1", "type": 11, "group_openid": "G-V",
                              "group_member_openid": "MV3",
                              "data": {"type": 11, "resolved": {"button_data": token, "button_id": "verify"}}})
@@ -1078,7 +1100,16 @@ def check_verify(store: Store):
     eng2._handle_add({"group_openid": "G-V", "member_openid": "MV4"})
     pend4 = store.pending_verification("G-V", "MV4")
     assert pend4 and pend4["mode"] == "code" and len(pend4["code"]) == 4, pend4
-    assert any(c[0] == "send" and pend4["code"] in c[2] for c in api2.calls), api2.calls
+    assert any(c[0] in ("send", "send_at") and pend4["code"] in c[2] for c in api2.calls), api2.calls
+
+    # Markdown @ 也不可用时，验证码退回纯文本（带前缀）
+    store.update_group_policy("G-V", {"verify_mode": "code"})
+    api_at = FAPI(fail_at=True)
+    eng_at = VerifyEngine(cfg, store, api_at)
+    eng_at._handle_add({"group_openid": "G-V", "member_openid": "MV6"})
+    pend6 = store.pending_verification("G-V", "MV6")
+    assert pend6 and any(c[0] == "send" and "【新成员验证】" in c[2] and pend6["code"] in c[2]
+                         for c in api_at.calls), api_at.calls
 
     # dry_run：只留审计，不发消息不踢人
     cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
@@ -1086,7 +1117,7 @@ def check_verify(store: Store):
     eng3 = VerifyEngine(cfg_dry, store, api3)
     eng3._handle_add({"group_openid": "G-V", "member_openid": "MV5"})
     assert not api3.calls and store.pending_verification("G-V", "MV5") is None
-    return "入群验证（数字验证码 / 按钮 / 降级 / 超时移出 / dry_run）通过"
+    return "入群验证（数字验证码 / 按钮 / 绑定本人 / @成员 / 降级 / 超时移出 / dry_run）通过"
 
 
 def check_text_audit(store: Store):

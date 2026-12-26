@@ -453,6 +453,20 @@ class Store:
                 "ON CONFLICT(group_openid) DO UPDATE SET note=excluded.note, updated_at=excluded.updated_at",
                 (group_openid, note, int(time.time())))
 
+    def latest_message_by_member(self, group_openid: str, member_openid: str):
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM messages WHERE group_openid=? AND member_openid=? "
+                "ORDER BY created_at DESC LIMIT 1", (group_openid, member_openid)).fetchone()
+
+    def pending_report_exists(self, group_openid: str, member_openid: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM disposals WHERE action='report' AND reviewed=0 "
+                "AND group_openid=? AND member_openid=? LIMIT 1",
+                (group_openid, member_openid)).fetchone()
+        return row is not None
+
     def message_row(self, group_openid: str, message_id: str) -> sqlite3.Row | None:
         with self._conn() as conn:
             return conn.execute("SELECT * FROM messages WHERE group_openid=? AND message_id=?",
@@ -869,12 +883,12 @@ class Store:
                "WHERE 1=1")
         args: list = []
         if scope == "all":
-            actions = self.VISION_ALERT_ACTIONS + ("manual",)
+            actions = self.VISION_ALERT_ACTIONS + ("manual", "report")
             marks = ",".join("?" for _ in actions)
             sql += f" AND d.action IN ({marks})"
             args.extend(actions)
         else:
-            sql += " AND d.action IN ('vision-none','manual') AND d.reviewed=0"
+            sql += " AND d.action IN ('vision-none','manual','report') AND d.reviewed=0"
         if group_openid:
             sql += " AND d.group_openid=?"
             args.append(group_openid)

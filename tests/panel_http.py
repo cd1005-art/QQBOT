@@ -527,6 +527,12 @@ def main() -> int:
         assert st == 400 and "不存在" in j["error"], (st, j)
         st, j, _ = call("POST", "/panel/api/reviews/handle", {"id": fid, "op": "ignore"}, cookie=cookie)
         assert st == 200, (st, j)
+        # 成员举报项同样进入待复核并可处理
+        rp_id = store.log_disposal(None, "G1", "M2", "MSG-FLAG1", "report", True, "举报：发广告")
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        assert st == 200 and any(r["id"] == rp_id and r["action"] == "report" for r in j["data"]), j
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {"id": rp_id, "op": "ignore"}, cookie=cookie)
+        assert st == 200 and j["data"]["op"] == "ignore", (st, j)
         st, j, _ = call("GET", "/panel/api/instances", cookie=cookie)
         assert st == 200 and len(j["data"]) >= 1 and j["data"][0]["current"] is True, (st, j)
         with store._conn() as conn:
@@ -613,7 +619,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 举报 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

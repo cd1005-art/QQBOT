@@ -717,7 +717,7 @@ class PanelService:
         row = self.store.get_disposal(did)
         if not row:
             raise ValueError("处置记录不存在")
-        if row["action"] not in ("vision-none", "manual"):
+        if row["action"] not in ("vision-none", "manual", "report"):
             raise ValueError("该记录不是待复核项")
         if row["reviewed"]:
             raise ValueError("该记录已复核")

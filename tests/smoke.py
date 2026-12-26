@@ -1197,6 +1197,82 @@ def check_text_audit(store: Store):
     return "文本广告审核（预筛 / JSON 解析 / 撤回禁言 / 群级覆盖 / dry_run）通过"
 
 
+def check_report(store: Store):
+    from qqbot.report import ReportEngine, parse_report_command
+
+    assert parse_report_command("/举报 发广告") == "发广告"
+    assert parse_report_command("举报 @xx 刷屏") == "@xx 刷屏"
+    assert parse_report_command("举报") is None
+    assert parse_report_command("/举报") == ""
+    assert parse_report_command("我要举报他") is None
+    assert parse_report_command("举报一下") is None
+    assert parse_report_command("今天天气不错") is None
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send", group, text, msg_id))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FAPI()
+    eng = ReportEngine(cfg, store, api)
+    store.touch_group("G-REP")
+    store.touch_member("G-REP", "MT")
+    store.touch_member("G-REP", "MR")
+    store.add_message("MSG-REP1", "G-REP", "MT", "加群领福利 广告内容", 1700001000)
+
+    # 引用消息举报 → 进入待复核（action=report），回执给举报人
+    eng.handle({"group_openid": "G-REP", "author": {"member_openid": "MR"}, "id": "MSG-RP-MR",
+                "content": "/举报 发广告", "message_reference": {"message_id": "MSG-REP1"}})
+    ds = store.recent_disposals(20)
+    assert ds[0]["action"] == "report" and ds[0]["member_openid"] == "MT" \
+        and ds[0]["message_id"] == "MSG-REP1" and "发广告" in ds[0]["result"], dict(ds[0])
+    assert any(c[0] == "send" and "已收到举报" in c[2] and c[3] == "MSG-RP-MR" for c in api.calls), api.calls
+    pend = store.vision_alerts(limit=20, group_openid="G-REP", scope="pending")
+    assert any(r["action"] == "report" for r in pend), pend
+
+    # 同一目标待处理期间重复举报去重
+    n_before = len(store.recent_disposals(100))
+    eng.handle({"group_openid": "G-REP", "author": {"member_openid": "MR2"}, "id": "MSG-RP-MR2",
+                "content": "/举报 还是广告", "message_reference": {"message_id": "MSG-REP1"}})
+    assert len(store.recent_disposals(100)) == n_before
+    assert any(c[0] == "send" and "已有待处理的举报" in c[2] and c[3] == "MSG-RP-MR2" for c in api.calls), api.calls
+
+    # 不能举报自己
+    store.add_message("MSG-REP-SELF", "G-REP", "MR3", "我自己的消息", 1700001100)
+    eng.handle({"group_openid": "G-REP", "author": {"member_openid": "MR3"}, "id": "MSG-RP-MR3",
+                "content": "/举报 自己", "message_reference": {"message_id": "MSG-REP-SELF"}})
+    assert any(c[0] == "send" and "不能举报自己" in c[2] for c in api.calls), api.calls
+
+    # 提及成员举报（无引用）：取该成员最近一条消息为证据
+    mt2 = "MT2OPENID0000000000000000000001"
+    store.touch_member("G-REP", mt2)
+    store.add_message("MSG-REP2", "G-REP", mt2, "刷屏刷屏", 1700001200)
+    eng.handle({"group_openid": "G-REP", "author": {"member_openid": "MR4"}, "id": "MSG-RP-MR4",
+                "content": f"举报 <@!{mt2}> 刷屏"})
+    ds = store.recent_disposals(20)
+    assert ds[0]["action"] == "report" and ds[0]["member_openid"] == mt2 \
+        and ds[0]["message_id"] == "MSG-REP2", dict(ds[0])
+
+    # 举报指令不进入普通消息处理
+    assert ReportEngine.is_command("/举报 违规") and ReportEngine.is_command("举报 <@!ABC> 广告")
+    assert not ReportEngine.is_command("普通聊天")
+
+    # dry_run：仍受理进队列，但不发回执
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api2 = FAPI()
+    eng2 = ReportEngine(cfg_dry, store, api2)
+    store.touch_member("G-REPD", "MTD")
+    store.add_message("MSG-REPD1", "G-REPD", "MTD", "广告", 1700001300)
+    eng2.handle({"group_openid": "G-REPD", "author": {"member_openid": "MRD"}, "id": "MSG-RPD",
+                 "content": "/举报 广告", "message_reference": {"message_id": "MSG-REPD1"}})
+    assert not api2.calls and store.recent_disposals(1)[0]["action"] == "report"
+    return "群内举报（引用/@ 解析、进入待复核、去重、自举报拦截、回执、dry_run）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -1211,6 +1287,7 @@ def main() -> int:
         msg_role = check_role_rules(store)
         msg_verify = check_verify(store)
         msg_textaudit = check_text_audit(store)
+        msg_report = check_report(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1228,6 +1305,7 @@ def main() -> int:
     print(msg_role)
     print(msg_verify)
     print(msg_textaudit)
+    print(msg_report)
     print(msg8)
     print(msg9)
     print(msg10)

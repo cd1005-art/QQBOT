@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261226p";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261226q";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
 export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"]];
@@ -48,7 +48,7 @@ export async function loadReviews() {
   if (!rows.length) {
     box.innerHTML = scope === "all"
       ? empty("暂无图片审核告警", "图片审核命中违规后会在这里留档，包含自动处置与待复核告警")
-      : empty("没有待复核的告警", "图片审核「只提示」的告警或在群消息里「标记待审」的消息会进入这里等待人工处理");
+      : empty("没有待复核的告警", "图片审核「只提示」的告警、群消息「标记待审」与群内「/举报」都会进入这里等待人工处理");
     return;
   }
   box.innerHTML = `<table><thead><tr>
@@ -59,10 +59,13 @@ export async function loadReviews() {
       const recalled = !!r.message_recalled;
       const snippet = (r.message_content || "").slice(0, 60);
       const isManual = r.action === "manual";
-      const isPending = r.action === "vision-none" || isManual;
+      const isReport = r.action === "report";
+      const isPending = r.action === "vision-none" || isManual || isReport;
       const needReview = isPending && !r.reviewed;
+      const tag = isReport ? ' <span class="badge info">成员举报</span>'
+        : (isManual ? ' <span class="badge info">人工标记</span>' : "");
       const status = needReview
-        ? `<span class="badge warn">待复核</span>${isManual ? ' <span class="badge info">人工标记</span>' : ""}`
+        ? `<span class="badge warn">待复核</span>${tag}`
         : (isPending ? `<span class="badge info">${esc(reviewNoteLabel(r.review_note))}</span>`
                      : `<span class="badge ok">${esc(AUTO_DONE_LABEL[r.action] || r.action)}</span>`);
       const ops = needReview

@@ -176,3 +176,13 @@ link_check = true
 link_timeout = 8
 link_max = 2
 preview_chars = 600
+
+# 整窗批量 AI 审核：每 interval 秒把窗口内新消息打包一次送模型，落在 2 分钟撤回窗口内处置
+[batch_audit]
+enabled = false
+interval = 60
+window_seconds = 90
+action = "recall_mute"   # none | recall | mute | recall_mute
+minutes = 10
+max_messages = 20
+prompt = ""

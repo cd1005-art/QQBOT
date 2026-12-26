@@ -374,6 +374,19 @@ def main() -> int:
         assert st == 200 and j["data"]["text_mod_enabled"] == 1 \
             and j["data"]["text_mod_action"] == "mute" and j["data"]["text_mod_minutes"] == 5, (st, j)
 
+        # 整窗批量审核配置
+        st, j, _ = call("GET", "/panel/api/batchaudit", cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is False and j["data"]["interval"] == 60, (st, j)
+        st, j, _ = call("POST", "/panel/api/batchaudit", {
+            "enabled": True, "action": "recall", "minutes": 20,
+            "interval": 60, "window_seconds": 120}, cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is True and j["data"]["action"] == "recall" \
+            and j["data"]["minutes"] == 20 and j["data"]["window_seconds"] == 120, (st, j)
+        st, j, _ = call("POST", "/panel/api/batchaudit", {"action": "bad"}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/batchaudit", {"interval": 5}, cookie=cookie)
+        assert st == 400, (st, j)
+
         # 多群批量自动处置开关：去重生效、状态写入 group_settings
         st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
             "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)

@@ -233,6 +233,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/panel/api/images":
                 self._json({"ok": True, "data": p.images_list(
                     int(qs.get("limit", ["100"])[0]))})
+            elif path == "/panel/api/batchaudit":
+                self._json({"ok": True, "data": p.batchaudit_settings()})
             elif path == "/panel/api/textmod":
                 self._json({"ok": True, "data": p.textmod_settings()})
             elif path == "/panel/api/vision":
@@ -568,6 +570,13 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 self._json({"ok": True, "data": p.flag_for_review(self._body())})
             except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/batchaudit":
+            try:
+                self._json({"ok": True, "data": p.save_batchaudit(self._body())})
+            except (ValueError, TypeError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 

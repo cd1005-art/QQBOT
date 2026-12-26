@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226u";
-import { disposalTable } from "./groups.js?v=20261226u";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226v";
+import { disposalTable } from "./groups.js?v=20261226v";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -97,6 +97,34 @@ export async function viewRules() {
           <span class="hint" id="tmHint" style="color:var(--muted);font-size:12px"></span></div>
       </div>
     </div>
+    <div class="panel" id="batchAuditCard"><div class="panel-h">整窗批量 AI 审核<span class="sp"></span>
+      <span class="hint">每 60 秒汇总窗口内新消息一次送模型，落在 2 分钟撤回窗口内处置</span></div>
+      <div class="panel-b">
+        <div class="row" style="align-items:flex-end;margin-bottom:10px">
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px">
+            <input type="checkbox" id="baOn" style="width:auto"> 启用</label>
+          <label class="field" style="margin:0;width:180px"><span>命中动作</span>
+            <select id="baAction">
+              <option value="recall_mute">撤回 + 禁言</option>
+              <option value="recall">仅撤回</option>
+              <option value="mute">仅禁言</option>
+              <option value="none">仅记录</option>
+            </select></label>
+          <label class="field" style="margin:0;width:120px"><span>禁言分钟</span>
+            <input id="baMinutes" type="number" min="1" max="43200" value="10"></label>
+          <label class="field" style="margin:0;width:140px"><span>间隔（秒，10~600）</span>
+            <input id="baInterval" type="number" min="10" max="600" value="60"></label>
+          <label class="field" style="margin:0;width:160px"><span>回看窗口（秒，10~600）</span>
+            <input id="baWindow" type="number" min="10" max="600" value="90"></label>
+        </div>
+        <label class="field" style="margin-bottom:8px"><span>批量审核提示词（留空用内置；需输出 JSON 数组）</span>
+          <textarea id="baPrompt" placeholder="留空使用内置批量审核提示词"></textarea></label>
+        <div class="row"><button class="btn pri" onclick="saveBatchAudit()">保存批量审核配置</button>
+          <span class="hint" id="baHint" style="color:var(--muted);font-size:12px"></span></div>
+        <div class="hint mt8" style="color:var(--muted);font-size:12px">
+          与实时规则/图片/文本审核互补：已有处置记录的消息自动跳过；同批同一成员只禁言一次；超出 2 分钟的消息只禁言不撤回；默认关闭，复用对话模型。</div>
+      </div>
+    </div>
     <div class="panel hide" id="ruleForm"><div class="panel-h" id="ruleFormTitle">新建规则</div><div class="panel-b">
       <div class="row" style="align-items:flex-end">
         <label class="field" style="margin:0;width:220px"><span>名称</span><input id="rName" placeholder="例如：广告词拦截"></label>
@@ -144,6 +172,36 @@ export async function viewRules() {
   loadRules();
   loadVision();
   loadTextMod();
+  loadBatchAudit();
+}
+
+export async function loadBatchAudit() {
+  const j = await api("/panel/api/batchaudit");
+  if (!j.ok || !$("#baOn")) return;
+  const d = j.data || {};
+  $("#baOn").checked = !!d.enabled;
+  $("#baAction").value = d.action || "recall_mute";
+  $("#baMinutes").value = d.minutes || 10;
+  $("#baInterval").value = d.interval || 60;
+  $("#baWindow").value = d.window_seconds || 90;
+  $("#baPrompt").value = d.prompt || "";
+  $("#baHint").textContent = d.has_llm_key
+    ? (d.enabled ? "已启用：每轮把窗口内新消息打包交模型判断" : "当前未启用")
+    : "未配置对话模型 API Key";
+}
+
+export async function saveBatchAudit() {
+  const body = {
+    enabled: $("#baOn").checked,
+    action: $("#baAction").value,
+    minutes: parseInt($("#baMinutes").value || "10", 10),
+    interval: parseInt($("#baInterval").value || "60", 10),
+    window_seconds: parseInt($("#baWindow").value || "90", 10),
+    prompt: $("#baPrompt").value.trim(),
+  };
+  const j = await api("/panel/api/batchaudit", { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) { toast("整窗批量审核配置已保存", "ok"); loadBatchAudit(); }
+  else toast("保存失败：" + j.error, "bad");
 }
 
 export async function loadTextMod() {

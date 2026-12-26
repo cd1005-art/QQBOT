@@ -116,6 +116,14 @@ class Config:
     text_mod_action: str = "recall_mute"   # none | recall | mute | recall_mute
     text_mod_minutes: int = 10
     text_mod_prompt: str = ""
+    # 整窗批量 AI 审核（每 interval 秒汇总窗口内新消息一次送模型判断，落在 2 分钟撤回窗口内处置）
+    batch_audit_enabled: bool = False
+    batch_audit_interval: int = 60
+    batch_audit_window: int = 90
+    batch_audit_action: str = "recall_mute"   # none | recall | mute | recall_mute
+    batch_audit_minutes: int = 10
+    batch_audit_max_messages: int = 20
+    batch_audit_prompt: str = ""
     # 消息链接只读抓取（供文本广告审核判断钓鱼/诈骗/色情等）
     text_mod_link_check: bool = True
     text_mod_link_timeout: int = 8
@@ -158,6 +166,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
     storage = raw.get("storage", {})
     retention = raw.get("retention", {})
     text_mod = raw.get("text_mod", {})
+    batch_audit = raw.get("batch_audit", {})
     about = raw.get("about", {})
     plugins = raw.get("plugins", {})
 
@@ -248,6 +257,13 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         text_mod_action=str(text_mod.get("action", "recall_mute")),
         text_mod_minutes=int(text_mod.get("minutes", 10) or 10),
         text_mod_prompt=str(text_mod.get("prompt", "")),
+        batch_audit_enabled=bool(batch_audit.get("enabled", False)),
+        batch_audit_interval=max(10, int(batch_audit.get("interval", 60) or 60)),
+        batch_audit_window=max(10, int(batch_audit.get("window_seconds", 90) or 90)),
+        batch_audit_action=str(batch_audit.get("action", "recall_mute")),
+        batch_audit_minutes=max(1, int(batch_audit.get("minutes", 10) or 10)),
+        batch_audit_max_messages=max(1, min(50, int(batch_audit.get("max_messages", 20) or 20))),
+        batch_audit_prompt=str(batch_audit.get("prompt", "")),
         text_mod_link_check=bool(text_mod.get("link_check", True)),
         text_mod_link_timeout=int(text_mod.get("link_timeout", 8) or 8),
         text_mod_link_max=int(text_mod.get("link_max", 2) or 2),

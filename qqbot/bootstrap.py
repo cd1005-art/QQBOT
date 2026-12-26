@@ -15,6 +15,7 @@ import threading
 
 from .api import QQOpenAPI
 from .auth import TokenManager
+from .batchaudit import BatchAuditEngine
 from .chat import ChatEngine
 from .config import Config
 from .flood import FloodEngine
@@ -38,6 +39,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     chat = ChatEngine(cfg, store, api)
     vision = VisionEngine(cfg, store, api)
     textaudit = TextAuditEngine(cfg, store, api)
+    batchaudit = BatchAuditEngine(cfg, store, api)
     flood = FloodEngine(cfg, store, api)
     welcome = WelcomeEngine(cfg, store, api)
     verify = VerifyEngine(cfg, store, api)
@@ -80,8 +82,8 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             verify.submit_interaction(data)
         plugins.dispatch(event, data)
 
-    return (engine, chat, vision, textaudit, flood, welcome, joinflow, verify, plugins, report,
-            on_message, on_event)
+    return (engine, chat, vision, textaudit, batchaudit, flood, welcome, joinflow, verify, plugins,
+            report, on_message, on_event)
 
 
 class BotRuntime:
@@ -93,8 +95,8 @@ class BotRuntime:
         self.signer = signer
         self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
         self.api = QQOpenAPI(cfg, self.tokens)
-        (self.engine, self.chat, self.vision, self.textaudit, self.flood, self.welcome,
-         self.joinflow, self.verify, self.plugins, self.report, self.on_message,
+        (self.engine, self.chat, self.vision, self.textaudit, self.batchaudit, self.flood,
+         self.welcome, self.joinflow, self.verify, self.plugins, self.report, self.on_message,
          self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
@@ -123,6 +125,10 @@ class BotRuntime:
             self.chat.start()
             self.vision.start()
             self.textaudit.start()
+            self.batchaudit.start()
+            if cfg.batch_audit_enabled:
+                print(f"[batchaudit] 整窗批量 AI 审核已启用 interval={cfg.batch_audit_interval}s "
+                      f"window={cfg.batch_audit_window}s action={cfg.batch_audit_action}", flush=True)
             if cfg.vision_enabled:
                 print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
             if cfg.llm_enabled:
@@ -138,6 +144,7 @@ class BotRuntime:
         self.chat.stop()
         self.vision.stop()
         self.textaudit.stop()
+        self.batchaudit.stop()
         self.flood.stop()
         self.welcome.stop()
         self.verify.stop()

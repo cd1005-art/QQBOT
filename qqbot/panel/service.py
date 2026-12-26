@@ -543,6 +543,66 @@ class PanelService:
                                          ensure_ascii=False), True, "saved")
         return self.textmod_settings()
 
+    def batchaudit_settings(self) -> dict:
+        c = self.cfg
+        return {"enabled": c.batch_audit_enabled, "interval": c.batch_audit_interval,
+                "window_seconds": c.batch_audit_window, "action": c.batch_audit_action,
+                "minutes": c.batch_audit_minutes, "max_messages": c.batch_audit_max_messages,
+                "prompt": c.batch_audit_prompt, "model": c.llm_model,
+                "has_llm_key": bool(c.llm_api_key)}
+
+    def save_batchaudit(self, body: dict) -> dict:
+        c = self.cfg
+        items: dict = {}
+        if "enabled" in body:
+            c.batch_audit_enabled = bool(body["enabled"])
+            items["enabled"] = c.batch_audit_enabled
+        if "action" in body:
+            act = str(body["action"] or "")
+            if act not in ("none", "recall", "mute", "recall_mute"):
+                raise ValueError("action 只能是 none / recall / mute / recall_mute")
+            c.batch_audit_action = act
+            items["action"] = act
+        if "minutes" in body:
+            try:
+                m = int(body["minutes"] or 10)
+            except (TypeError, ValueError):
+                raise ValueError("minutes 必须是整数") from None
+            if not 1 <= m <= 43200:
+                raise ValueError("minutes 取值 1~43200")
+            c.batch_audit_minutes = m
+            items["minutes"] = m
+        if "interval" in body:
+            try:
+                iv = int(body["interval"] or 60)
+            except (TypeError, ValueError):
+                raise ValueError("interval 必须是整数") from None
+            if not 10 <= iv <= 600:
+                raise ValueError("interval 取值 10~600")
+            c.batch_audit_interval = iv
+            items["interval"] = iv
+        if "window_seconds" in body:
+            try:
+                w = int(body["window_seconds"] or 90)
+            except (TypeError, ValueError):
+                raise ValueError("window_seconds 必须是整数") from None
+            if not 10 <= w <= 600:
+                raise ValueError("window_seconds 取值 10~600")
+            c.batch_audit_window = w
+            items["window_seconds"] = w
+        if "prompt" in body:
+            pr = str(body["prompt"] or "").strip()
+            if len(pr) > 2000:
+                raise ValueError("提示词不超过 2000 字")
+            c.batch_audit_prompt = pr
+            items["prompt"] = pr
+        if items:
+            cfgedit.patch_many(c.source_path, "batch_audit", items)
+        self.store.log_action("batchaudit-save", None, None,
+                              json.dumps({k: v for k, v in body.items() if k != "prompt"},
+                                         ensure_ascii=False), True, "saved")
+        return self.batchaudit_settings()
+
     def save_retention(self, body: dict) -> dict:
         try:
             days = int(body.get("days") if body.get("days") not in (None, "") else 0)

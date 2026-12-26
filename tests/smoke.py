@@ -1426,6 +1426,89 @@ def check_linkpeek(store: Store):
     return "链接只读抓取（提取/SSRF 拦截/重定向/标题摘要/不可信提示/接入文本审核）通过"
 
 
+def check_batchaudit(store: Store):
+    import time
+    from qqbot.batchaudit import BatchAuditEngine, parse_batch_verdict
+
+    arr = parse_batch_verdict('```json\n[{"id":"A","violation":true,"category":"广告","reason":"群号"},'
+                              '{"id":"B","violation":false}]\n```')
+    assert arr == [{"id": "A", "violation": True, "category": "广告", "reason": "群号"}], arr
+    wrap = parse_batch_verdict('{"items":[{"id":"A","violation":true}]}', {"A", "B"})
+    assert wrap and wrap[0]["id"] == "A", wrap
+    assert parse_batch_verdict('[{"id":"UNKNOWN","violation":true}]', {"A"}) == []
+    assert parse_batch_verdict('{"id":"A","advertisement":true,"category":"x"}', {"A"})[0]["category"] == "x"
+    assert parse_batch_verdict("不是 JSON") == []
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def recall_message(self, g, mid):
+            self.calls.append(("recall", g, mid)); return 200, {}
+
+        def mute_member(self, g, m, minutes):
+            self.calls.append(("mute", g, m, minutes)); return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=True, llm_api_key="k",
+                 batch_audit_enabled=True, batch_audit_interval=60, batch_audit_window=300,
+                 batch_audit_action="recall_mute", batch_audit_minutes=7)
+    api = FAPI()
+    now = int(time.time())
+    store.touch_group("G-B")
+    store.touch_member("G-B", "BM1")
+    store.touch_member("G-B", "BM2")
+    store.add_message("MSG-B1", "G-B", "BM1", "加群领福利 群号 123", now - 30)
+    store.add_message("MSG-B2", "G-B", "BM2", "正常聊天内容", now - 20)
+    store.add_message("MSG-B3", "G-B", "BM1", "再加一条广告", now - 10)
+    store.add_message("MSG-B4", "G-B", "BM2", "很老的广告", now - 200)
+    eng = BatchAuditEngine(cfg, store, api)
+    seen_ids = {}
+
+    def fake_classify(items):
+        seen_ids["ids"] = [m["message_id"] for m in items]
+        return ('[{"id":"MSG-B1","violation":true,"category":"广告","reason":"群号"},'
+                '{"id":"MSG-B3","violation":true,"category":"广告"},'
+                '{"id":"MSG-B4","violation":true,"category":"广告"},'
+                '{"id":"MSG-B2","violation":false}]')
+
+    eng._classify = fake_classify
+    stats = eng.tick(now)
+    assert set(seen_ids["ids"]) == {"MSG-B1", "MSG-B2", "MSG-B3", "MSG-B4"}, seen_ids
+    assert stats["flagged"] == 3, stats
+    assert ("recall", "G-B", "MSG-B1") in api.calls and ("recall", "G-B", "MSG-B3") in api.calls, api.calls
+    # 同一成员同批只禁言一次
+    assert sum(1 for c in api.calls if c[0] == "mute" and c[2] == "BM1") == 1, api.calls
+    # 超过 2 分钟窗口的旧消息：跳过撤回，但仍禁言
+    assert ("recall", "G-B", "MSG-B4") not in api.calls
+    assert ("mute", "G-B", "BM2", 7) in api.calls, api.calls
+    ds = store.recent_disposals(30)
+    assert any(d["action"] == "batchaudit-recall_mute" and d["message_id"] == "MSG-B1" for d in ds)
+    assert store.message_handled("G-B", "MSG-B1") and not store.message_handled("G-B", "MSG-B2")
+
+    # 已处置消息下一轮跳过（新引擎、同窗口）
+    eng2 = BatchAuditEngine(cfg, store, api)
+    ids2 = {}
+
+    def fake_classify2(items):
+        ids2["ids"] = [m["message_id"] for m in items]
+        return "[]"
+
+    eng2._classify = fake_classify2
+    st2 = eng2.tick(now)
+    assert st2["messages"] == 1 and ids2.get("ids") == ["MSG-B2"], (st2, ids2)
+
+    # dry_run：不调接口只记审计
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=True, llm_api_key="k",
+                     batch_audit_enabled=True, batch_audit_window=300)
+    api2 = FAPI()
+    store.add_message("MSG-BD1", "G-BD", "BD1", "广告 加微信", now - 5)
+    eng3 = BatchAuditEngine(cfg_dry, store, api2)
+    eng3._classify = lambda items: '[{"id":"MSG-BD1","violation":true,"category":"广告"}]'
+    eng3.tick(now)
+    assert not api2.calls and not store.message_handled("G-B", "MSG-BD1")
+    return "整窗批量审核（JSON 解析/打包一次判定/批量撤回禁言/同批去重/旧消息跳过撤回/已处置跳过/dry_run）通过"
+
+
 def check_group_tools(store: Store):
     import time
     from qqbot.group_tools import execute_tool, parse_tool_call, resolve_target
@@ -1607,6 +1690,7 @@ def main() -> int:
         msg_linkpeek = check_linkpeek(store)
         msg_warnings = check_warnings(store)
         msg_gtools = check_group_tools(store)
+        msg_batch = check_batchaudit(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1628,6 +1712,7 @@ def main() -> int:
     print(msg_linkpeek)
     print(msg_warnings)
     print(msg_gtools)
+    print(msg_batch)
     print(msg8)
     print(msg9)
     print(msg10)

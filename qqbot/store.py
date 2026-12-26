@@ -790,6 +790,24 @@ class Store:
                 "WHERE group_openid=? ORDER BY msg_count DESC LIMIT ?",
                 (group_openid, limit)).fetchall()
 
+    def messages_between(self, group_openid: str, since_ts: int, until_ts: int,
+                         limit: int = 100) -> list[sqlite3.Row]:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT message_id, group_openid, member_openid, content, created_at, recalled "
+                "FROM messages WHERE group_openid=? AND created_at>=? AND created_at<=? "
+                "AND recalled=0 ORDER BY created_at ASC, rowid ASC LIMIT ?",
+                (group_openid, int(since_ts), int(until_ts), limit)).fetchall()
+
+    def message_handled(self, group_openid: str, message_id: str) -> bool:
+        """该消息是否已有非报告/非人工标记的处置记录（避免整窗审核与实时规则/审核重复处置）。"""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM disposals WHERE group_openid=? AND message_id=? "
+                "AND action NOT IN ('report','manual') LIMIT 1",
+                (group_openid, message_id)).fetchone()
+        return row is not None
+
     def search_messages(self, group_openid: str, q: str = "", limit: int = 50) -> list[sqlite3.Row]:
         sql = ("SELECT m.message_id, m.member_openid, m.content, m.created_at, m.recalled, "
                "mb.nickname FROM messages m "

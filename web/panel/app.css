@@ -140,7 +140,7 @@ td.mono,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-si
 @keyframes slide{from{transform:translateX(20px);opacity:.6}to{transform:none;opacity:1}}
 .drawer header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
 .drawer header b{font-size:14px}
-.drawer .body{padding:14px 16px;overflow:auto;flex:1}
+.drawer .body{padding:14px 16px;overflow:auto;flex:1;min-height:0}
 pre{margin:0;background:#0b0f16;border:1px solid var(--line);border-radius:8px;padding:12px;
   overflow:auto;font-size:12px;line-height:1.5;max-height:60vh}
 

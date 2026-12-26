@@ -107,7 +107,9 @@ cp config.example.toml config.toml
 python -m qqbot serve</pre>
   <p>访问 <code>http://127.0.0.1:18901/panel/</code>。若 <code>app_id</code> / <code>app_secret</code> / 面板密码任一为空，会自动进入初始化引导页。</p>
   <p>离线自检（不联网、不需凭证）：</p>
-  <pre>python tests/smoke.py</pre>
+  <pre>python tests/smoke.py
+python tests/panel_frontend.py
+python tests/panel_browser.py</pre>
 
   <h2 id="entity">主体类型与权限</h2>
   <p>个人主体与企业主体在<b>使用范围</b>上差异明显，功能代码无需改动。</p>
@@ -196,7 +198,7 @@ journalctl -u qqbot -f</pre>
 
   <h2 id="rules">规则与自动处置</h2>
   <p>匹配方式两种：<code>contains</code>（包含，忽略大小写）与 <code>regex</code>（正则，保存时校验语法）。动作五种：<code>recall</code>、<code>mute</code>、<code>recall_mute</code>、<code>reply</code>、<code>recall_reply</code>。</p>
-  <p><code>reply</code> 与 <code>recall_reply</code> 用于关键词固定回复，回复走被动消息（带原 <code>msg_id</code>），受 5 分钟 / 5 次窗口限制；同一条消息命中回复规则后不再交给大模型，避免双重回复。</p>
+  <p><code>reply</code> 与 <code>recall_reply</code> 用于关键词固定回复，回复走被动消息（带原 <code>msg_id</code>），受 60 分钟 / 5 次窗口限制（2026-11 起）；同一条消息命中回复规则后不再交给大模型，避免双重回复。</p>
   <ul>
     <li>同一条消息同一条规则只处置一次，平台重推不会重复禁言</li>
     <li>规则表 5 秒缓存，改完不用重启</li>
@@ -223,7 +225,7 @@ journalctl -u qqbot -f</pre>
     <tr><td><code>cooldown</code></td><td>每群冷却秒数</td></tr>
     <tr><td><code>daily_limit</code></td><td>每群每天最多回复次数</td></tr>
   </table>
-  <p>回复走被动消息（带原 <code>msg_id</code>），受平台 5 分钟 / 5 次窗口限制；超窗口会失败并记入审计，不会退化成主动消息刷屏。</p>
+  <p>回复走被动消息（带原 <code>msg_id</code>），受平台 60 分钟 / 5 次窗口限制（2026-11 起）；超窗口会失败并记入审计，不会退化成主动消息刷屏。</p>
 
   <h2 id="vision">图片识别与审核</h2>
   <p><b>这是两件事，两个开关：</b>识别用于对话（@机器人 发图才送模型），审核用于合规（群里每张图都判断）。两者共用模型与下载缓存。</p>
@@ -273,7 +275,7 @@ journalctl -u qqbot -f</pre>
   <h2 id="at">回复时 @ 提问者</h2>
   <p>群聊里 @ 某人只支持 markdown 消息。开启 <code>[reply] at_user</code> 后，回复会以 markdown 发送，
   内容前缀 <code>&lt;qqbot-at-user id="member_openid" /&gt;</code>；markdown 失败会自动退回纯文本。</p>
-  <p>对规则回复（<code>reply</code> / <code>recall_reply</code>）与模型对话同时生效，面板「设置 → 回复行为」可切换。</p>
+  <p>对规则回复（<code>reply</code> / <code>recall_reply</code>）与模型对话同时生效，面板「对话 → 回复行为」可切换。</p>
 
   <h2 id="security">安全模型</h2>
   <ul>
@@ -288,7 +290,7 @@ journalctl -u qqbot -f</pre>
   <table>
     <tr><th>限制</th><th>数值</th></tr>
     <tr><td>撤回窗口</td><td>发出后 2 分钟</td></tr>
-    <tr><td>被动回复</td><td>5 分钟内、每条消息最多 5 次</td></tr>
+    <tr><td>被动回复</td><td>60 分钟内（2026-11 起）、每条消息最多 5 次（群主/管理员 50 次）</td></tr>
     <tr><td>主动消息</td><td>Bot 60 qpm；单群 20 qpm、每天 1000 条</td></tr>
     <tr><td>@全体成员</td><td>每群每天 1 次（自然日），超限 <code>40034142</code></td></tr>
     <tr><td>禁言</td><td>上限 30 天，仅普通成员</td></tr>

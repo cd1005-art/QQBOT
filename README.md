@@ -467,7 +467,7 @@ params     = {"minutes": 10, "reply": "命中后回复的文本"}
 groups     = []                  # 空 = 全部群
 ```
 
-- `reply` / `recall_reply` 走被动回复（带原 `msg_id`），受 5 分钟 / 5 次窗口限制
+- `reply` / `recall_reply` 走被动回复（带原 `msg_id`），受 60 分钟 / 5 次窗口限制（2026-11 起）
 - 回复类规则优先于模型对话：同一条消息命中回复规则后，不再交给大模型，避免双重回复
 
 - 同一 `(rule_id, message_id)` 只处置一次，平台重推不会重复禁言
@@ -504,7 +504,7 @@ cooldown = 3            # 每群冷却秒数
 daily_limit = 200       # 每群每天最多回复次数
 ```
 
-- 回复走**被动消息**（带原 `msg_id`），落在平台 5 分钟 / 5 次窗口内
+- 回复走**被动消息**（带原 `msg_id`），落在平台 60 分钟 / 5 次窗口内（2026-11 起由 5 分钟放宽为 60 分钟）
 - 每群独立冷却与日限额，`chat_usage` 表按天累计调用数与 token
 - `chat_history` 保留最近对话，既做上下文也做留档，可在面板「对话」页查看
 - 每条记录带 `model` 与 `kind`：对话 / 生图 / 找图，面板直接显示是哪个模型答的
@@ -553,6 +553,7 @@ notice = ""         # 违规后补一句提示，留空则只处置
 - 兼容 `violation` / `is_violation`、`summary` / `description` 等字段名差异
 - 推理型模型会先消耗 reasoning token，`max_tokens` 默认给到 800
 - 同一消息只审一次；结果写 `disposals` 与审计，面板「规则 → 图片审核」可查
+- 提示词自动附加广告/引流识别要求（二维码/小程序码、群号、QQ号、微信号、加群链接、网址等）；动作为 `none`（只提示）的告警进入「待复核」队列等待人工撤回/禁言/忽略
 
 ## 图片归档
 
@@ -572,7 +573,7 @@ timeout = 30
   CDN 未同步中间证书），**优先修 DNS/证书**；确有需要时才用隐藏字段 `resolve_ip` 临时直连源站，
   该字段不在 `config.example.toml` 中，代码默认空
 - 本地按 sha256 去重，同一张图只传一次；服务端也有秒传复用
-- 归档记录写在 `image_archive` 表，面板「规则 → 图片识别 → 图片归档」可看总数与最近记录
+- 归档记录写在 `image_archive` 表，面板「图片归档」页可浏览缩略图（来源 / 尺寸 / 大小 / 时间 / 复制链接），「规则 → 图片识别」也显示归档总数与最近记录
 - **发送改用图床直链**：腾讯侧转存成功率明显高于原始图源（图源常有防盗链，会报 40093007）
 - 上传失败不影响发图，退回原链路
 
@@ -641,7 +642,7 @@ URL 转存失败（850026）会自动退回二进制上传。
 at_user = false
 ```
 
-面板「设置 → 回复行为」可直接切换，改完立即生效。
+面板「对话 → 回复行为」可直接切换，改完立即生效。
 
 ## 验签实现
 
@@ -675,11 +676,16 @@ docker/         entrypoint.sh
 docs/shots/     README 用截图
 deploy/         systemd 单元、nginx 片段
 Dockerfile / docker-compose.yml
-tests/smoke.py  离线测试：官方向量、落库、去重、cron、规则、调度
+tests/smoke.py  离线测试：官方向量、落库、去重、cron、规则、调度、验证、文本审核、重试
+tests/layers.py  分层依赖契约测试（禁止向上依赖/循环依赖）
+tests/panel_http.py      面板 HTTP 冒烟（鉴权 / 策略 / 批量 / 备份 / 安全加固）
 tests/panel_frontend.py  前端契约（模块版本/导入导出/内联 handler）+ --live 线上只读冒烟
 tests/panel_browser.py   浏览器级回归（无头 Chrome + CDP，零第三方依赖）
-tools/deploy.py 一键部署（可选，含 SSH 上传）
-PLAN.md         版本路线（P0 / P1 / P2）
+tools/deploy_docker.py   Docker 部署（静态同步 / nginx 缓存配置 / --check / --local-build）
+tools/deploy.py          旧版一键部署（systemd/SSH，可选）
+tools/bump_web_version.py 前端资源版本号统一更新
+tools/capture_shots.py   README 截图采集（复用 panel_browser 的 Chrome/CDP）
+PLAN.md         方案与完成度总览（§12）
 ```
 
 ## Star 提示

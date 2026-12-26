@@ -1,4 +1,4 @@
-# QQBOT 架构与分层说明（2026-12-24）
+# QQBOT 架构与分层说明（2026-12-27 更新）
 
 > 对应重构提交：分层解耦（actions / star / matching / bootstrap / panel 包）。
 > 契约测试：`python tests/layers.py`（任何向上依赖或循环依赖都会直接 FAIL）。
@@ -11,16 +11,22 @@ L6 入口           cli.py · __main__.py
 L5 进程装配       bootstrap.py  （构造 api / 引擎 / 调度 / 面板，绑定消息分发）
                       │
 L4 适配层         webhook.py          验签 + 入队 + 异步落库，不反向依赖引擎
-                  panel/http.py      HTTP 路由 / 登录 Cookie / JSON，不做业务
-                  panel/service.py   面板业务（查询 / 配置读写 / 调 actions·star）
+                  panel/http.py      HTTP 路由 / 登录限流 / Cookie / 请求体上限 / 备份下载，不做业务
+                  panel/service.py   面板业务（查询 / 策略 / 批量 / 备份清理 / 配置读写 / 调 actions·star）
                       │
-L3 业务           rules.py            关键词自动处置
-                  moderation.py       图片审核
-                  chat.py             大模型对话
-                  scheduler.py        定时任务
-                  actions.py          群管理写操作（dry_run / 白名单 / 审计唯一入口）
-                  star.py             Star 门槛
+L3 业务           rules.py            关键词自动处置（支持按成员角色生效）
+                  moderation.py       图片审核 + 文本广告 AI 审核
+                  chat.py             大模型对话（含限流兜底回复）
+                  scheduler.py        定时任务 + 自动解禁 + 每日数据清理
+                  actions.py          群管理写操作（dry_run / 白名单 / 权限校验 / 审计唯一入口）
+                  permissions.py      管理员权限前置校验（TTL 缓存，fail-open）
+                  flood.py            刷屏 / 复读检测
+                  welcome.py          进群欢迎
+                  joinflow.py         入群低风险自动审批
+                  verify.py           入群验证（数字验证码 / 按钮 / 超时移出）
+                  plugins.py          插件事件管线
                   ingest.py           事件归一 + 落库 + 权限快照
+                  star.py             Star 门槛
                       │
 L2 平台适配       api.py              QQ OpenAPI 客户端（错误码语义化）
                       │
@@ -47,19 +53,26 @@ L0 纯函数 / 叶子  matching · textutil · llm · vision · imagegen · imag
 L0: cfgedit imagegen imagepick imagesink llm matching sign textutil vision
 L1: auth config store
 L2: api        → auth config
-L3: actions    → api config store
+L3: actions    → api config ingest permissions store
     chat       → api config imagegen imagesink llm store vision
+    flood      → api config store
     ingest     → store textutil
-    moderation → api config imagesink store vision
+    joinflow   → api config store
+    moderation → api config imagesink llm store vision
+    permissions→ api
+    plugins    → api config ingest store
     rules      → api config store
     scheduler  → api config store
     star       → config store
-L4: panel.http    → api auth config imagegen llm panel.service scheduler store
-    panel.service → actions api auth config imagegen llm scheduler star store
+    verify     → api config store
+    welcome    → api config store
+L4: panel.http    → api auth config imagegen llm matching panel.service scheduler store
+    panel.service → actions api auth config imagegen imagepick ingest llm scheduler star store
     webhook       → config ingest sign store
-L5: bootstrap  → api auth chat config moderation panel rules scheduler sign store webhook
-L6: cli        → api auth bootstrap ingest sign store webhook | __main__ → cli
+L5: bootstrap  → api auth chat config flood joinflow moderation panel plugins rules scheduler sign store verify webhook welcome
+L6: cli        → api auth bootstrap config ingest sign store webhook | __main__ → cli
 ```
+（以上来自 `python tests/layers.py` 实际输出，修改模块依赖后请同步本表。）
 
 ## 4. 刻意保留的取舍
 

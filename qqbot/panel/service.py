@@ -606,6 +606,42 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
+    def broadcast(self, body: dict) -> dict:
+        """多群批量发送同一条文本消息（主动消息，逐群走 actions 守卫与审计）。"""
+        raw = body.get("groups") or []
+        if not isinstance(raw, list):
+            raise ValueError("groups 必须是群 openid 数组")
+        groups = [str(x).strip() for x in raw if str(x).strip()]
+        if not groups:
+            raise ValueError("请选择至少一个目标群")
+        if len(groups) > 50:
+            raise ValueError("单次最多 50 个群")
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise ValueError("消息内容为空")
+        if len(text) > 500:
+            raise ValueError("消息内容不超过 500 字")
+        if self.cfg.dry_run:
+            raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
+        ok: list[str] = []
+        failed: list[dict] = []
+        for g in dict.fromkeys(groups):
+            try:
+                run_group_action(self.cfg, self.store, self.api, "send", {"group": g, "text": text})
+                ok.append(g)
+            except PermissionError as exc:
+                failed.append({"group": g, "error": str(exc)})
+            except ApiError as exc:
+                failed.append({"group": g, "error": friendly_error(exc)})
+            except ValueError as exc:
+                failed.append({"group": g, "error": str(exc)})
+        self.store.log_action("broadcast", None, None,
+                              json.dumps({"groups": len(groups), "ok": len(ok),
+                                          "failed": len(failed), "text": text[:120]},
+                                         ensure_ascii=False), bool(ok),
+                              f"ok={len(ok)} failed={len(failed)}")
+        return {"ok_count": len(ok), "sent": ok, "failed": failed}
+
     def save_group_note(self, body: dict) -> dict:
         g = str(body.get("group") or "").strip()
         if not g:

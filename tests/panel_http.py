@@ -120,6 +120,10 @@ class FakeApi:
         return 200, {"member_role": "admin", "recv_msg_setting": "all",
                      "admin_permissions": [{"permission": "remove_member", "group_authorized": True}]}
 
+    def send_message(self, g, text, msg_id=None, msg_seq=1):
+        self._hit("send_message", g, text, msg_id)
+        return 200, {"id": "FAKE-MSG"}
+
     def recall_message(self, g, mid):
         self._hit("recall_message", g, mid)
         return 200, {}
@@ -486,6 +490,28 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/settings/retention", {"days": 99999}, cookie=cookie)
         assert st == 400, (st, j)
 
+        # 多群批量发送：参数校验、dry_run 403、白名单跳过、成功发送计数
+        st, j, _ = call("POST", "/panel/api/broadcast", {"groups": [], "text": "hi"}, cookie=cookie)
+        assert st == 400 and "目标群" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/broadcast", {"groups": ["G1"], "text": ""}, cookie=cookie)
+        assert st == 400 and "内容" in j["error"], (st, j)
+        httpd.panel.cfg.dry_run = True
+        st, j, _ = call("POST", "/panel/api/broadcast", {"groups": ["G1"], "text": "hi"}, cookie=cookie)
+        httpd.panel.cfg.dry_run = False
+        assert st == 403 and "dry_run" in j["error"], (st, j)
+        fake.calls.clear()
+        st, j, _ = call("POST", "/panel/api/broadcast", {"groups": ["G1", "G2", "G1"], "text": "今晚维护"}, cookie=cookie)
+        bd = j.get("data") or {}
+        assert st == 200 and bd["ok_count"] == 2 and bd["failed"] == [], (st, j)
+        sends = [c for c in fake.calls if c[0] == "send_message"]
+        assert {c[1] for c in sends} == {"G1", "G2"}, sends
+        httpd.panel.cfg.allowed_groups = ["G1"]
+        st, j, _ = call("POST", "/panel/api/broadcast", {"groups": ["G1", "G2"], "text": "仅白名单"}, cookie=cookie)
+        httpd.panel.cfg.allowed_groups = []
+        bd2 = j.get("data") or {}
+        assert st == 200 and bd2["ok_count"] == 1 and len(bd2["failed"]) == 1 \
+            and "白名单" in bd2["failed"][0]["error"], (st, j)
+
         # 群备注 / 人工标记待审 / 实例列表 / 图片归档列表 / 对话兜底回复字段
         st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "主力群"}, cookie=cookie)
         assert st == 200 and j["data"]["note"] == "主力群", (st, j)
@@ -587,7 +613,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

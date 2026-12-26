@@ -448,6 +448,11 @@ keep_local = false      # 是否同时落盘一份
 - 首次初始化页 `setup.html` 支持深浅主题（沿用 `qqbot-theme`）。
 - 落地页/文档页：`web/landing.html`、`web/docs.html` 更新功能卡片并通过部署脚本同步到站点根 `/landing.html`、`/docs.html`、`/docs/`（`--check` 计入一致性）。
 
+### 多群批量发送（2026-12-26）
+
+- 后端：`PanelService.broadcast` + `POST /panel/api/broadcast`（groups ≤50、text ≤500 字）；逐群复用 `actions.run_group_action("send")`（dry_run / allowed_groups / 审计齐全），单群失败不影响其他群，另写 `broadcast` 汇总审计。
+- 前端：群管理顶栏「批量发送」弹窗：消息内容、目标群复选（支持全选、显示成员数）、主动消息配额提示、危险样式二次确认、结果 toast（成功/失败数）。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

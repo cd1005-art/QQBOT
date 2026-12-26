@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226n";
-import { groupJoins } from "./joins.js?v=20261226n";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226o";
+import { groupJoins } from "./joins.js?v=20261226o";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -18,6 +18,7 @@ export async function viewGroups() {
         ${state.groups.map(g => `<option value="${g.group_openid}" title="${esc(g.group_openid)}" ${g.group_openid === state.group ? "selected" : ""}>${esc(groupLabel(g))}　成员 ${g.members} · 消息 ${g.messages}</option>`).join("")}
       </select>
       <button class="btn sm" onclick="batchRulesDialog()">批量自动处置</button>
+      <button class="btn sm" onclick="broadcastDialog()">批量发送</button>
       <button class="btn sm" onclick="loadGroup()">刷新</button>
       <span class="meta mono" id="gidHint" style="color:var(--muted);font-size:11.5px"></span>
     </div>
@@ -655,6 +656,68 @@ export async function policyCopyApply(req) {
     const d = j.data || {};
     toast(`已应用到 ${(d.applied || []).length} 个群` + ((d.skipped || []).length ? `，跳过 ${d.skipped.length} 个` : ""), "ok");
   } else toast("批量下发失败：" + j.error, "bad");
+}
+
+/* ---------------- 多群批量发送 ---------------- */
+
+export function broadcastDialog() {
+  const gs = state.groups || [];
+  if (!gs.length) return toast("还没有群记录", "bad");
+  const mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = `<div class="modal" style="max-width:560px">
+    <h3>多群批量发送</h3>
+    <p>向所选群发送同一条<b>主动消息</b>，会消耗各群主动消息配额（每群参考 1000 条/天）；每群单独写审计「send」并留一条「broadcast」汇总。受 dry_run 与群白名单约束。</p>
+    <label class="field"><span>消息内容（≤500 字）</span>
+      <textarea id="bcText" maxlength="500" placeholder="例如：今晚 8 点全服维护，预计 30 分钟，请提前下线。"></textarea></label>
+    <div class="row" style="margin-bottom:6px">
+      <span style="font-size:12.5px;color:var(--sub)">目标群（${gs.length}）</span><span class="sp" style="flex:1"></span>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+        <input type="checkbox" id="bcAll" onchange="toggleAllBc(this.checked)" style="width:auto"> 全选</label>
+    </div>
+    <div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+      ${gs.map(g => `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" name="bcGroup" value="${esc(g.group_openid)}" style="width:auto">
+        <span style="flex:1">${esc(groupLabel(g))}</span>
+        <span style="color:var(--muted);font-size:11.5px">成员 ${g.members ?? 0}</span></label>`).join("")}
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button class="btn ghost" data-x="0">取消</button>
+      <button class="btn pri" data-x="1">发送</button>
+    </div></div>`;
+  const close = () => { if (mask.parentNode) document.body.removeChild(mask); };
+  mask.addEventListener("click", e => {
+    const b = e.target.closest("[data-x]");
+    if (b) {
+      if (b.dataset.x !== "1") { close(); return; }
+      const text = (mask.querySelector("#bcText") || {}).value.trim();
+      const groups = Array.from(mask.querySelectorAll('input[name="bcGroup"]:checked')).map(el => el.value);
+      if (!text) { toast("消息内容不能为空", "bad"); return; }
+      if (!groups.length) { toast("至少选择一个群", "bad"); return; }
+      close();
+      broadcastApply(groups, text);
+      return;
+    }
+    if (e.target === mask) close();
+  });
+  document.body.appendChild(mask);
+}
+
+export function toggleAllBc(checked) {
+  $$('input[name="bcGroup"]').forEach(el => { el.checked = !!checked; });
+}
+
+export async function broadcastApply(groups, text) {
+  const ok = await confirmBox("确认批量发送",
+    `将向 ${groups.length} 个群发送同一条消息，每条都会真实发往 QQ 平台并占用主动消息配额。`, true);
+  if (!ok) return;
+  const j = await api("/panel/api/broadcast", { method: "POST", body: JSON.stringify({ groups, text }) });
+  if (j.ok) {
+    const d = j.data || {};
+    const fail = (d.failed || []).length;
+    toast(`已发送 ${d.ok_count || 0} 个群` + (fail ? `，失败 ${fail} 个` : ""), fail ? "bad" : "ok");
+    api("/panel/api/groups").then(r => { if (r.ok) state.groups = r.data; });
+  } else toast("批量发送失败：" + j.error, "bad");
 }
 
 /* ---------------- 多群批量自动处置开关 ---------------- */

@@ -546,6 +546,15 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
+        if path == "/panel/api/broadcast":
+            try:
+                self._json({"ok": True, "data": p.broadcast(self._body())})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
         if path == "/panel/api/groups/note":
             try:
                 self._json({"ok": True, "data": p.save_group_note(self._body())})

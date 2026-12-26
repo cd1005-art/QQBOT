@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/gallery（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261226n";
+import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261226o";
 
 export async function viewGallery() {
   $("#main").innerHTML = `<div class="topbar"><h1>图片归档</h1><span class="sp"></span>

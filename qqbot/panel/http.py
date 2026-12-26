@@ -228,6 +228,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.storage_settings()})
             elif path == "/panel/api/imagegen":
                 self._json({"ok": True, "data": p.imagegen_settings()})
+            elif path == "/panel/api/instances":
+                self._json({"ok": True, "data": p.instances_info()})
+            elif path == "/panel/api/images":
+                self._json({"ok": True, "data": p.images_list(
+                    int(qs.get("limit", ["100"])[0]))})
             elif path == "/panel/api/textmod":
                 self._json({"ok": True, "data": p.textmod_settings()})
             elif path == "/panel/api/vision":
@@ -539,6 +544,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
             except ApiError as exc:
                 self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            return
+
+        if path == "/panel/api/groups/note":
+            try:
+                self._json({"ok": True, "data": p.save_group_note(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/messages/flag":
+            try:
+                self._json({"ok": True, "data": p.flag_for_review(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/textmod":

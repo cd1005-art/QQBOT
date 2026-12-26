@@ -389,12 +389,13 @@ class Store:
                          (int(time.time()), rule_id))
 
     def log_disposal(self, rule_id: int | None, group_openid: str, member_openid: str | None,
-                     message_id: str | None, action: str, ok: bool, result: str):
+                     message_id: str | None, action: str, ok: bool, result: str) -> int:
         with self._conn() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO disposals(rule_id, group_openid, member_openid, message_id, action, ok, result, created_at) "
                 "VALUES(?,?,?,?,?,?,?,?)",
                 (rule_id, group_openid, member_openid, message_id, action, int(ok), result, int(time.time())))
+            return int(cur.lastrowid)
 
     def recent_disposals(self, limit: int = 50) -> list[sqlite3.Row]:
         with self._conn() as conn:
@@ -444,6 +445,18 @@ class Store:
             row = conn.execute("SELECT * FROM group_settings WHERE group_openid=?",
                                (group_openid,)).fetchone()
         return dict(row) if row else {"group_openid": group_openid, "auto_rules": 1, "note": None}
+
+    def set_group_note(self, group_openid: str, note: str):
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO group_settings(group_openid, note, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(group_openid) DO UPDATE SET note=excluded.note, updated_at=excluded.updated_at",
+                (group_openid, note, int(time.time())))
+
+    def message_row(self, group_openid: str, message_id: str) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute("SELECT * FROM messages WHERE group_openid=? AND message_id=?",
+                                (group_openid, message_id)).fetchone()
 
     def set_group_auto_rules(self, group_openid: str, enabled: bool):
         with self._conn() as conn:
@@ -638,6 +651,12 @@ class Store:
                 "last_at": row["last_at"] or 0,
                 "last_url": last["url"] if last else "",
                 "last_source": last["source"] if last else ""}
+
+    def list_images(self, limit: int = 100, offset: int = 0) -> list:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT id, url, sha256, size, width, height, source, group_openid, member_openid, created_at "
+                "FROM image_archive ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)).fetchall()
 
     def recent_images(self, limit: int = 20) -> list:
         with self._conn() as conn:
@@ -850,11 +869,12 @@ class Store:
                "WHERE 1=1")
         args: list = []
         if scope == "all":
-            marks = ",".join("?" for _ in self.VISION_ALERT_ACTIONS)
+            actions = self.VISION_ALERT_ACTIONS + ("manual",)
+            marks = ",".join("?" for _ in actions)
             sql += f" AND d.action IN ({marks})"
-            args.extend(self.VISION_ALERT_ACTIONS)
+            args.extend(actions)
         else:
-            sql += " AND d.action='vision-none' AND d.reviewed=0"
+            sql += " AND d.action IN ('vision-none','manual') AND d.reviewed=0"
         if group_openid:
             sql += " AND d.group_openid=?"
             args.append(group_openid)

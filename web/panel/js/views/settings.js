@@ -1,12 +1,13 @@
 /* QQBOT 控制台模块：views/settings（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226m";
+import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226n";
 
 export async function viewSettings() {
   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;
-  const [j, gj] = await Promise.all([api("/panel/api/settings"), api("/panel/api/groups")]);
+  const [j, gj, ij] = await Promise.all([api("/panel/api/settings"), api("/panel/api/groups"), api("/panel/api/instances")]);
   if (!j.ok) { $("#main").innerHTML = empty("读取失败", j.error); return; }
   const d = j.data;
   const groups = gj.ok ? gj.data : [];
+  const instances = ij.ok ? (ij.data || []) : [];
   $("#main").innerHTML = `
     <div class="topbar"><h1>设置</h1><span class="sp"></span>
       <span class="badge ${d.dry_run ? "warn" : "ok"}">dry_run ${d.dry_run ? "开启" : "关闭"}</span></div>
@@ -63,6 +64,22 @@ export async function viewSettings() {
 
     <div class="panel"><div class="panel-h">插件<span class="sp"></span>
       <span class="hint" id="plugHint"></span></div><div class="panel-b" id="plugBox">加载中…</div></div>
+
+    <div class="panel"><div class="panel-h">多机器人实例<span class="sp"></span>
+      <span class="hint">来自 config.toml（只读）</span></div><div class="panel-b">
+      ${instances.length ? `<div class="flush"><table><thead><tr><th>实例</th><th>AppID</th><th>Webhook 路径</th><th>面板监听</th><th>数据库</th><th>状态</th></tr></thead><tbody>
+        ${instances.map(it => `<tr>
+          <td><b>${esc(it.name)}</b><div class="mono" style="font-size:11px;color:var(--muted)">${esc(it.key)}</div></td>
+          <td class="mono">${esc(it.app_id || "-")}</td>
+          <td class="mono">${esc(it.webhook_path)}</td>
+          <td class="mono">${esc(it.panel)}</td>
+          <td class="mono" style="font-size:11px">${esc(it.db)}</td>
+          <td>${it.current ? '<span class="badge ok">当前实例</span>' : '<span class="badge">其他实例</span>'}
+            ${it.dry_run ? ' <span class="badge warn">dry_run</span>' : ""}</td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">多实例在 config.toml 用 <span class="mono">[[bots]]</span> 配置，每个实例有独立 webhook 路径、数据库与面板端口；本页只读展示，增删改需编辑 config.toml 后重启。</div>`
+      : '<div class="hint" style="color:var(--muted);font-size:12px">未读取到实例配置（当前为单实例运行）</div>'}
+    </div></div>
 
     <div class="panel"><div class="panel-h">数据维护<span class="sp"></span>
       <span class="hint">数据库 ${fmtBytes((d.db_size || {}).total_bytes || 0)} · 消息 ${((d.db_size || {}).counts || {}).messages ?? 0} · 事件 ${((d.db_size || {}).counts || {}).events ?? 0}</span></div>

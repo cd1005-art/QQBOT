@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/dashboard（ES module，无构建） */
-import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261226m";
+import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261226n";
 
 export async function viewDashboard() {
   $("#main").innerHTML = `<div class="topbar"><h1>总览</h1></div>${skeleton(6)}`;
@@ -28,6 +28,21 @@ export async function viewDashboard() {
     </div>
 
     <div class="panel">
+      <div class="panel-h">快捷操作<span class="sp"></span><span class="hint">跳转到对应工作台</span></div>
+      <div class="panel-b">
+        <div class="row">
+          <button class="btn" onclick="openGroupTab('joins')">拉取入群申请</button>
+          <button class="btn" onclick="openGroupTab('announces')">查看群公告</button>
+          <button class="btn" onclick="openGroupTab('members')">成员管理</button>
+          <button class="btn" onclick="openGroupTab('messages')">消息与撤回</button>
+          <button class="btn" onclick="location.hash='#/reviews'">待复核队列</button>
+          <button class="btn" onclick="location.hash='#/gallery'">图片归档</button>
+        </div>
+        <div class="hint mt8" style="color:var(--muted);font-size:11.5px">发公告暂无官方写接口（只能查看群公告）；群级操作在「群管理」内完成。</div>
+      </div>
+    </div>
+
+    <div class="panel">
       <div class="panel-h">24 小时消息量<span class="sp"></span><span class="hint">按小时聚合</span></div>
       ${lineChart(d.hourly || [])}
     </div>
@@ -45,6 +60,13 @@ export async function viewDashboard() {
         <div class="flush">${typeTable(d.types || [])}</div>
       </div>
     </div>`;
+}
+
+export function openGroupTab(tab) {
+  if (!state.group && state.groups && state.groups.length) state.group = state.groups[0].group_openid;
+  state.gtab = tab || "overview";
+  if (location.hash === "#/groups") route();
+  else location.hash = "#/groups";
 }
 
 export function eventTable(rows) {

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/joins（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20261226m";
+import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20261226n";
 
 export const SRC_LABEL = { self_apply: "主动申请", invited: "被邀请" };
 

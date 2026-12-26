@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/chat（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226m";
+import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226n";
 
 export async function viewChat() {
   $("#main").innerHTML = `<div class="topbar"><h1>对话</h1></div>${skeleton(4)}`;
@@ -38,6 +38,8 @@ export async function viewChat() {
             <input id="llmCool" value="${d.cooldown}"></label>
           <label class="field" style="margin:0;width:120px"><span>每日上限</span>
             <input id="llmDaily" value="${d.daily_limit}"></label>
+          <label class="field grow" style="margin:0;min-width:200px"><span>兜底回复（模型限流/故障时，留空不回复）</span>
+            <input id="llmFallback" value="${esc(d.fallback_reply || "")}" placeholder="（AI 有点忙，稍后再问我一次吧）"></label>
         </div>
         <label class="field"><span>系统提示词</span>
           <textarea id="llmSystem">${esc(d.system)}</textarea></label>
@@ -173,6 +175,7 @@ export async function saveLLM() {
     context_turns: parseInt($("#llmCtx").value || "6", 10),
     cooldown: parseInt($("#llmCool").value || "3", 10),
     daily_limit: parseInt($("#llmDaily").value || "200", 10),
+    fallback_reply: ($("#llmFallback") || {}).value || "",
   };
   const j = await api("/panel/api/llm", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("对话配置已保存", "ok"); viewChat(); }

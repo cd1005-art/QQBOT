@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226m";
-import { groupJoins } from "./joins.js?v=20261226m";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226n";
+import { groupJoins } from "./joins.js?v=20261226n";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -99,6 +99,11 @@ export async function groupOverview(g) {
           对本群生效</label>
         <span class="hint" style="color:var(--muted);font-size:12px" id="autoRulesHint"></span>
       </div>
+      <div class="mt12 row">
+        <span style="font-size:12.5px;color:var(--sub)">群备注 / 标签</span>
+        <input id="gNote" class="grow" style="max-width:320px" maxlength="100" value="${esc((setting.ok && setting.data.note) || "")}" placeholder="例如：主力群、测试群">
+        <button class="btn sm" onclick="saveGroupNote()">保存备注</button>
+      </div>
     </div>
     <div style="border-top:1px solid var(--line)">${lineChart(d.hourly || [], { height: 130 })}</div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
@@ -119,6 +124,14 @@ export async function groupOverview(g) {
         <span class="hint" style="color:var(--muted);font-size:11.5px">@全体每群每天 1 次；主动消息参考上限 1000 条/天（仅统计本服务成功记录，平台实际配额以接口为准）</span>
       </div>` : ""}
     </div>`;
+}
+
+export async function saveGroupNote() {
+  const note = ($("#gNote") || {}).value || "";
+  const j = await api("/panel/api/groups/note", { method: "POST",
+    body: JSON.stringify({ group: state.group, note }) });
+  if (j.ok) toast("群备注已保存", "ok");
+  else toast("保存失败：" + j.error, "bad");
 }
 
 export async function groupMembers(g) {
@@ -384,7 +397,7 @@ export function messagesTable(rows) {
   if (!rows.length) return empty("暂无消息");
   const now = Date.now() / 1000;
   return `<table><thead><tr><th style="width:90px">时间</th><th style="width:160px">成员</th><th>内容</th>
-    <th style="width:110px">可撤回</th><th style="width:80px">操作</th></tr></thead><tbody>
+    <th style="width:110px">可撤回</th><th style="width:150px">操作</th></tr></thead><tbody>
     ${rows.map(m => {
       const left = Math.floor(120 - (now - m.created_at));
       const able = !m.recalled && left > 0;
@@ -392,9 +405,17 @@ export function messagesTable(rows) {
         <td>${who(m.nickname, m.member_openid)}</td>
         <td>${esc(m.content || "")}${m.recalled ? ' <span class="badge">已撤回</span>' : ""}</td>
         <td>${m.recalled ? '<span class="badge">—</span>' : able ? `<span class="badge ok">${left}s</span>` : '<span class="badge warn">已超时</span>'}</td>
-        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:'${esc(m.message_id)}'})">撤回</button>` : ""}</td></tr>`;
+        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:'${esc(m.message_id)}'})">撤回</button>` : ""}
+            <button class="btn sm" onclick="flagReview('${esc(m.message_id)}')">标记待审</button></td></tr>`;
     }).join("")}
   </tbody></table>`;
+}
+
+export async function flagReview(messageId) {
+  const j = await api("/panel/api/messages/flag", { method: "POST",
+    body: JSON.stringify({ group: state.group, message_id: messageId }) });
+  if (j.ok) toast("已加入待复核队列", "ok");
+  else toast("标记失败：" + j.error, "bad");
 }
 
 export async function searchMsgs() {

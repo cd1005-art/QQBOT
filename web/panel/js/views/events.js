@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/events（ES module，无构建） */
-import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20261226m";
+import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20261226n";
 
 export async function viewEvents() {
   $("#main").innerHTML = `

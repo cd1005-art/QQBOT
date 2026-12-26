@@ -60,6 +60,8 @@ class Config:
     llm_keywords: list[str] = field(default_factory=list)
     # 回复时是否 @ 提问者（仅 markdown 消息支持）
     reply_at_user: bool = False
+    # 模型持续限流/故障时的兜底回复（留空=不回复）
+    llm_fallback_reply: str = "（AI 有点忙，稍后再问我一次吧）"
     # 图片审核（视觉模型）
     vision_enabled: bool = False
     vision_chat_enabled: bool = False
@@ -198,6 +200,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         llm_trigger=str(llm.get("trigger", "at")),
         llm_keywords=[str(x) for x in llm.get("keywords", [])],
         reply_at_user=bool(reply.get("at_user", False)),
+        llm_fallback_reply=str(llm.get("fallback_reply", "（AI 有点忙，稍后再问我一次吧）")),
         vision_enabled=bool(vision.get("enabled", False)),
         vision_chat_enabled=bool(vision.get("chat_enabled", False)),
         vision_model=str(vision.get("model", "")),

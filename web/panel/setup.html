@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>初始化 · QQBOT</title>
+<script>
+(function(){try{if(localStorage.getItem("qqbot-theme")==="light")document.documentElement.dataset.theme="light";}catch(e){}})();
+</script>
 <style>
 :root{--bg:#0e1116;--panel:#161b23;--line:#252c38;--text:#e7eaf2;--sub:#98a1b3;--muted:#6f7a8d;--accent:#4f8cff;--ok:#3fbf7f;--bad:#ff5d5d}
 *{box-sizing:border-box}
@@ -27,9 +30,23 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .err{color:#ffc9cc;font-size:12.5px;margin-top:10px;min-height:18px}
 code{font-family:ui-monospace,Consolas,monospace;background:#0d1219;border:1px solid var(--line);
   border-radius:5px;padding:1px 5px;font-size:12px}
+.theme-btn{position:fixed;top:14px;right:14px;width:auto;margin:0;padding:6px 10px;font-size:13px;
+  background:var(--panel);border:1px solid var(--line);color:var(--sub)}
+.theme-btn:hover{background:var(--panel)}
+/* 浅色主题（与主控制台共用 localStorage["qqbot-theme"]） */
+html[data-theme="light"]{--bg:#f3f5f9;--panel:#ffffff;--line:#d9dfea;--text:#1a2233;--sub:#4b5669;--muted:#7d8799;--accent:#2563eb;--ok:#158f58;--bad:#d23c3c}
+html[data-theme="light"] body{background:radial-gradient(1100px 600px at 50% -10%,#dbe7fb,#f3f5f9 55%)}
+html[data-theme="light"] .box{box-shadow:0 24px 70px rgba(25,35,60,.2)}
+html[data-theme="light"] input{background:#ffffff}
+html[data-theme="light"] input:focus{border-color:#7ba2ec}
+html[data-theme="light"] button{background:#dbe7ff;border-color:#a9c3f8;color:#1c4fd0}
+html[data-theme="light"] button:hover{background:#c9dcff}
+html[data-theme="light"] code{background:#f4f6fa}
+html[data-theme="light"] .err{color:#b22a2a}
 </style>
 </head>
 <body>
+<button class="theme-btn" id="themeBtn" type="button" onclick="toggleSetupTheme()" title="切换深色/浅色主题">☾</button>
 <div class="box">
   <h1>初始化 QQBOT</h1>
   <p class="sub">首次启动需要三项信息，保存后立即生效，无需重启</p>
@@ -67,6 +84,18 @@ async function submitSetup() {
   }
   $("#btn").disabled = false;
 }
+function syncThemeBtn() {
+  const btn = document.getElementById("themeBtn");
+  if (btn) btn.textContent = document.documentElement.dataset.theme === "light" ? "☀" : "☾";
+}
+function toggleSetupTheme() {
+  const light = document.documentElement.dataset.theme !== "light";
+  if (light) document.documentElement.dataset.theme = "light";
+  else document.documentElement.removeAttribute("data-theme");
+  try { localStorage.setItem("qqbot-theme", light ? "light" : "dark"); } catch (e) {}
+  syncThemeBtn();
+}
+syncThemeBtn();
 (async function () {
   const r = await fetch("/panel/api/setup/status");
   const j = await r.json();

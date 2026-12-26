@@ -136,7 +136,7 @@ class PanelService:
             "context_turns": c.llm_context_turns, "cooldown": c.llm_cooldown,
             "daily_limit": c.llm_daily_limit, "trigger": c.llm_trigger,
             "keywords": c.llm_keywords, "usage": self.store.chat_usage_today(),
-            "reply_at_user": c.reply_at_user,
+            "reply_at_user": c.reply_at_user, "fallback_reply": c.llm_fallback_reply,
         }
 
     def save_llm(self, body: dict) -> dict:
@@ -175,6 +175,12 @@ class PanelService:
             kws = [k.strip() for k in str(body["keywords"]).replace("，", ",").split(",") if k.strip()]
             c.llm_keywords = kws
             items["keywords"] = kws
+        if "fallback_reply" in body:
+            fb = str(body["fallback_reply"] or "").strip()
+            if len(fb) > 200:
+                raise ValueError("兜底回复不超过 200 字")
+            c.llm_fallback_reply = fb
+            items["fallback_reply"] = fb
         if "enabled" in body:
             c.llm_enabled = bool(body["enabled"])
             items["enabled"] = c.llm_enabled
@@ -600,6 +606,64 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
+    def save_group_note(self, body: dict) -> dict:
+        g = str(body.get("group") or "").strip()
+        if not g:
+            raise ValueError("缺少 group")
+        note = str(body.get("note") or "").strip()
+        if len(note) > 100:
+            raise ValueError("群备注不超过 100 字")
+        self.store.set_group_note(g, note)
+        self.store.log_action("group-note", g, None, json.dumps({"note": note}, ensure_ascii=False),
+                              True, "saved")
+        return self.store.get_group_setting(g)
+
+    def flag_for_review(self, body: dict) -> dict:
+        """人工把一条消息标记为待复核（进入待复核队列）。"""
+        g = str(body.get("group") or "").strip()
+        mid = str(body.get("message_id") or "").strip()
+        if not g or not mid:
+            raise ValueError("缺少 group 或 message_id")
+        row = self.store.message_row(g, mid)
+        if not row:
+            raise ValueError("消息不存在（可能已被清理）")
+        note = str(body.get("note") or "").strip()[:100]
+        did = self.store.log_disposal(None, g, row["member_openid"], mid, "manual", True,
+                                      ("人工标记待审" + ("：" + note if note else "")))
+        self.store.log_action("review-flag", g, row["member_openid"],
+                              json.dumps({"message_id": mid, "note": note}, ensure_ascii=False),
+                              True, "flagged")
+        return {"id": did, "message_id": mid}
+
+    def instances_info(self) -> list[dict]:
+        """列出 config.toml 中配置的全部机器人实例（只读，当前实例标记 current）。"""
+        from ..config import load_all
+        try:
+            cfgs = load_all(self.cfg.source_path)
+        except Exception:
+            cfgs = [self.cfg]
+        out = []
+        for i, c in enumerate(cfgs):
+            key = c.bot_key or "default"
+            out.append({
+                "key": key,
+                "name": c.bot_name or key,
+                "app_id": (c.app_id[:4] + "****" + c.app_id[-4:]) if len(c.app_id) > 8 else "*" * len(c.app_id),
+                "has_secret": bool(c.app_secret),
+                "webhook_path": c.webhook_path,
+                "panel": f"{c.panel_host}:{c.panel_port}",
+                "panel_port": c.panel_port,
+                "db": str(c.db_path),
+                "dry_run": c.dry_run,
+                "current": (i == 0 and not self.cfg.bot_key) or c.bot_key == self.cfg.bot_key,
+            })
+        return out
+
+    def images_list(self, limit: int = 100) -> dict:
+        rows = [dict(r) for r in self.store.list_images(max(1, min(limit, 300)))]
+        st = self.store.image_stats()
+        return {"count": st.get("count", 0), "bytes": st.get("bytes", 0), "items": rows}
+
     def pending_reviews(self, limit: int = 50, group: str = "", scope: str = "pending") -> list[dict]:
         if scope not in ("pending", "all"):
             raise ValueError("scope 只能是 pending 或 all")
@@ -617,7 +681,7 @@ class PanelService:
         row = self.store.get_disposal(did)
         if not row:
             raise ValueError("处置记录不存在")
-        if row["action"] != "vision-none":
+        if row["action"] not in ("vision-none", "manual"):
             raise ValueError("该记录不是待复核项")
         if row["reviewed"]:
             raise ValueError("该记录已复核")

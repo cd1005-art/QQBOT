@@ -37,8 +37,15 @@ CONTAINER = "qqbot"
 PANEL_PORT = 18901
 WEBHOOK_PORT = 18900
 # nginx 直接吐 /panel/ 静态文件，不走容器；每次部署必须同步，否则公网看到旧版前端
-SITE_PANEL_DIR = "/www/wwwroot/qqbot.oddpp.com/panel"
+SITE_ROOT_DIR = "/www/wwwroot/qqbot.oddpp.com"
+SITE_PANEL_DIR = f"{SITE_ROOT_DIR}/panel"
 LOCAL_PANEL_DIR = ROOT / "web" / "panel"
+# 站点根目录下的页面：(本地文件, 远端相对路径)
+SITE_ROOT_FILES = [
+    (ROOT / "web" / "landing.html", "landing.html"),
+    (ROOT / "web" / "docs.html", "docs.html"),
+    (ROOT / "web" / "docs.html", "docs/index.html"),
+]
 # 宝塔站点默认给 js/css 加 expires 12h，会盖住面板的 no-cache；用独立扩展配置钉死
 SITE_DOMAIN = "qqbot.oddpp.com"
 NGINX_EXT_DIR = f"/www/server/panel/vhost/nginx/extension/{SITE_DOMAIN}"
@@ -102,6 +109,14 @@ def static_status(c) -> tuple[int, int]:
                         diff += 1
             except IOError:
                 diff += 1
+        for local, rel in SITE_ROOT_FILES:
+            total += 1
+            try:
+                with sftp.open(f"{SITE_ROOT_DIR}/{rel}", "rb") as rf:
+                    if rf.read() != local.read_bytes():
+                        diff += 1
+            except IOError:
+                diff += 1
     finally:
         sftp.close()
     return diff, total
@@ -134,6 +149,27 @@ def sync_static(c) -> int:
             if parent != SITE_PANEL_DIR:
                 ensure_dir(parent)
             local_bytes = f.read_bytes()
+            same = False
+            try:
+                with sftp.open(remote, "rb") as rf:
+                    same = rf.read() == local_bytes
+            except IOError:
+                same = False
+            if same:
+                continue
+            try:
+                sftp.rename(remote, f"{remote}.bak-{stamp}")
+            except IOError:
+                pass
+            with sftp.open(remote, "wb") as rf:
+                rf.write(local_bytes)
+            changed += 1
+        # 站点根目录页面（landing / docs）
+        for local, rel in SITE_ROOT_FILES:
+            remote = f"{SITE_ROOT_DIR}/{rel}"
+            parent = remote.rsplit("/", 1)[0]
+            ensure_dir(parent)
+            local_bytes = local.read_bytes()
             same = False
             try:
                 with sftp.open(remote, "rb") as rf:

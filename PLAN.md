@@ -437,6 +437,17 @@ keep_local = false      # 是否同时落盘一份
 - 图片审核：无论是否自定义提示词，统一追加「广告引流识别」要求（二维码/群号/QQ号/微信号/加群链接等），内置提示词同步覆盖。
 - 面板：规则页新增「文本广告 AI 审核」全局配置面板；群策略新增群级覆盖区块。
 
+### 二批补齐（2026-12-26）
+
+- 人工标记待审：群消息表新增「标记待审」→ `POST /panel/api/messages/flag` 写入 `disposals.action='manual'`，待复核队列（`vision-none` + `manual`）可撤回/禁言/忽略，全部告警页签同步展示。
+- 群备注/标签：概览可编辑 `group_settings.note`（≤100 字），`POST /panel/api/groups/note`。
+- 多机器人实例只读总览：设置页列出 `config.toml` 中全部实例（名称/AppID 掩码/webhook 路径/面板端口/DB/是否当前），`GET /panel/api/instances`。
+- 图片归档浏览：新增一级页「图片归档」`GET /panel/api/images`（缩略图、来源、尺寸、大小、时间、复制链接）。
+- 总览快捷入口：拉取入群申请 / 查看群公告 / 成员管理 / 消息与撤回 / 待复核 / 图片归档（发公告无官方写接口）。
+- 对话限流兜底：`[llm] fallback_reply` 默认「（AI 有点忙，稍后再问我一次吧）」，对 429/5xx/网络错误在重试耗尽后被动回复兜底，审计记录 fallback=sent/none；对话页可配置。
+- 首次初始化页 `setup.html` 支持深浅主题（沿用 `qqbot-theme`）。
+- 落地页/文档页：`web/landing.html`、`web/docs.html` 更新功能卡片并通过部署脚本同步到站点根 `/landing.html`、`/docs.html`、`/docs/`（`--check` 计入一致性）。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

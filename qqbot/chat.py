@@ -383,7 +383,20 @@ class ChatEngine:
             answer, tokens = client.chat(messages)
         except LLMError as exc:
             print(f"[chat] 模型调用失败: {exc}", flush=True)
-            self.store.log_action("chat", group, member, question[:120], False, str(exc))
+            fb = (self.cfg.llm_fallback_reply or "").strip()
+            transient = exc.status in (0, 429) or 500 <= exc.status <= 599
+            sent_fb = False
+            if fb and transient and not self.cfg.dry_run:
+                try:
+                    if scene == "c2c":
+                        self.api.send_c2c(group, fb, msg_id=message_id)
+                    else:
+                        self.api.send_message(group, fb, msg_id=message_id)
+                    sent_fb = True
+                except ApiError as fexc:
+                    print(f"[chat] 兜底回复发送失败: {fexc}", flush=True)
+            self.store.log_action("chat", group, member, question[:120], False,
+                                  f"{exc} | fallback={'sent' if sent_fb else 'none'}")
             return
         if not answer:
             return

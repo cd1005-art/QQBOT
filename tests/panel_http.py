@@ -486,6 +486,33 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/settings/retention", {"days": 99999}, cookie=cookie)
         assert st == 400, (st, j)
 
+        # 群备注 / 人工标记待审 / 实例列表 / 图片归档列表 / 对话兜底回复字段
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "主力群"}, cookie=cookie)
+        assert st == 200 and j["data"]["note"] == "主力群", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x" * 101}, cookie=cookie)
+        assert st == 400, (st, j)
+        store.add_message("MSG-FLAG1", "G1", "M1", "待审核内容", 1700000500)
+        st, j, _ = call("POST", "/panel/api/messages/flag", {"group": "G1", "message_id": "MSG-FLAG1"}, cookie=cookie)
+        assert st == 200 and j["data"]["id"], (st, j)
+        fid = j["data"]["id"]
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        assert st == 200 and any(r["id"] == fid and r["action"] == "manual" for r in j["data"]), j
+        st, j, _ = call("POST", "/panel/api/messages/flag", {"group": "G1", "message_id": "NO-SUCH"}, cookie=cookie)
+        assert st == 400 and "不存在" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {"id": fid, "op": "ignore"}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("GET", "/panel/api/instances", cookie=cookie)
+        assert st == 200 and len(j["data"]) >= 1 and j["data"][0]["current"] is True, (st, j)
+        with store._conn() as conn:
+            conn.execute("INSERT INTO image_archive(sha256, url, size, source, created_at) "
+                         "VALUES('abc123', 'https://img.example/a.png', 2048, 'moderation', 1700000000)")
+        st, j, _ = call("GET", "/panel/api/images?limit=10", cookie=cookie)
+        assert st == 200 and any(it["url"] == "https://img.example/a.png" for it in j["data"]["items"]), (st, j)
+        st, j, _ = call("GET", "/panel/api/llm", cookie=cookie)
+        assert st == 200 and "fallback_reply" in j["data"], (st, j)
+        st, j, _ = call("POST", "/panel/api/llm", {"fallback_reply": "稍后再问我一次"}, cookie=cookie)
+        assert st == 200 and j["data"]["fallback_reply"] == "稍后再问我一次", (st, j)
+
         # 11253 → 友好提示
         fake.fail_11253 = True
         st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)
@@ -560,7 +587,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

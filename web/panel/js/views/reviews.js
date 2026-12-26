@@ -1,33 +1,74 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, toast, ts, who, $ } from "../core.js?v=20261226i";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261226j";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
+export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"]];
+
+const AUTO_DONE_LABEL = {
+  "vision-recall": "已自动撤回",
+  "vision-mute": "已自动禁言",
+  "vision-recall_mute": "已自动撤回+禁言",
+};
+
+export function reviewNoteLabel(note) {
+  const n = String(note || "");
+  if (!n) return "已复核";
+  if (n === "ignore") return "已忽略";
+  if (n === "recall") return "已撤回";
+  if (n.startsWith("mute:")) return `已禁言 ${n.slice(5)} 分钟`;
+  return n;
+}
 
 export async function viewReviews() {
+  if (state.rvScope !== "all") state.rvScope = "pending";
   $("#main").innerHTML = `<div class="topbar"><h1>待复核</h1><span class="sp"></span>
-      <span class="meta">图片审核「只提示」的告警，由人工决定撤回 / 禁言 / 忽略</span>
+      <span class="meta">图片审核告警 · 由人工决定撤回 / 禁言 / 忽略</span>
       <button class="btn sm" onclick="loadReviews()">刷新</button></div>
+    <div class="panel" id="rvTabs">
+      <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope('${k}')">${n}</button>`).join("")}</div>
+    </div>
     <div class="panel"><div class="flush" id="rvBox"></div></div>`;
+  loadReviews();
+}
+
+export function setReviewScope(scope) {
+  state.rvScope = scope === "all" ? "all" : "pending";
+  document.querySelectorAll("#rvTabs [data-rv]").forEach(b => b.classList.toggle("on", b.dataset.rv === state.rvScope));
   loadReviews();
 }
 
 export async function loadReviews() {
   const box = $("#rvBox");
   if (!box) return;
+  const scope = state.rvScope === "all" ? "all" : "pending";
   box.innerHTML = `<div class="panel-b" style="color:var(--muted);font-size:12.5px">加载中…</div>`;
-  const j = await api("/panel/api/reviews?limit=100");
+  const j = await api(`/panel/api/reviews?limit=100&scope=${scope}`);
   if (!j.ok) { box.innerHTML = empty("读取失败", j.error || "接口错误"); return; }
   const rows = j.data || [];
   if (!rows.length) {
-    box.innerHTML = empty("没有待复核的告警", "当群策略把图片审核动作设为「只提示」时，违规图片会进入这里等待人工处理");
+    box.innerHTML = scope === "all"
+      ? empty("暂无图片审核告警", "图片审核命中违规后会在这里留档，包含自动处置与待复核告警")
+      : empty("没有待复核的告警", "当群策略把图片审核动作设为「只提示」时，违规图片会进入这里等待人工处理");
     return;
   }
   box.innerHTML = `<table><thead><tr>
       <th style="width:100px">时间</th><th style="width:170px">群</th><th style="width:160px">成员</th>
-      <th>告警说明</th><th style="width:200px">消息状态</th><th style="width:200px">复核操作</th></tr></thead><tbody>
+      <th>告警说明</th><th style="width:200px">消息状态</th><th style="width:150px">处理状态</th>
+      <th style="width:210px">复核操作</th></tr></thead><tbody>
     ${rows.map(r => {
       const recalled = !!r.message_recalled;
       const snippet = (r.message_content || "").slice(0, 60);
+      const isPending = r.action === "vision-none";
+      const needReview = isPending && !r.reviewed;
+      const status = needReview
+        ? '<span class="badge warn">待复核</span>'
+        : (isPending ? `<span class="badge info">${esc(reviewNoteLabel(r.review_note))}</span>`
+                     : `<span class="badge ok">${esc(AUTO_DONE_LABEL[r.action] || r.action)}</span>`);
+      const ops = needReview
+        ? `${r.message_id && !recalled ? `<button class="btn sm bad" onclick="reviewRecall(${r.id})">撤回</button>` : ""}
+           ${r.member_openid ? `<button class="btn sm" onclick="askReviewMute(${r.id})">禁言</button>` : ""}
+           <button class="btn sm" onclick="reviewIgnore(${r.id})">忽略</button>`
+        : '<span style="color:var(--muted);font-size:12px">—</span>';
       return `<tr>
         <td style="color:var(--muted)">${ts(r.created_at)}</td>
         <td title="${esc(r.group_openid || "")}">${esc(groupLabel({ title: r.group_title, group_openid: r.group_openid || "" }))}</td>
@@ -36,11 +77,8 @@ export async function loadReviews() {
         <td style="font-size:12px">${recalled ? '<span class="badge warn">已撤回</span>' : '<span class="badge ok">消息仍在</span>'}
           <div class="mono" style="color:var(--muted);font-size:11px;margin-top:3px">${esc(r.message_id || "-")}</div>
           ${snippet ? `<div style="color:var(--muted);font-size:11.5px;margin-top:2px">${esc(snippet)}</div>` : ""}</td>
-        <td>
-          ${r.message_id && !recalled ? `<button class="btn sm bad" onclick="reviewRecall(${r.id})">撤回</button>` : ""}
-          ${r.member_openid ? `<button class="btn sm" onclick="askReviewMute(${r.id})">禁言</button>` : ""}
-          <button class="btn sm" onclick="reviewIgnore(${r.id})">忽略</button>
-        </td></tr>`;
+        <td>${status}</td>
+        <td>${ops}</td></tr>`;
     }).join("")}
   </tbody></table>`;
 }

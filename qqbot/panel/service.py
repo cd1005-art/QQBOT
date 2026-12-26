@@ -501,8 +501,10 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
-    def pending_reviews(self, limit: int = 50, group: str = "") -> list[dict]:
-        return [dict(r) for r in self.store.pending_reviews(limit, group or None)]
+    def pending_reviews(self, limit: int = 50, group: str = "", scope: str = "pending") -> list[dict]:
+        if scope not in ("pending", "all"):
+            raise ValueError("scope 只能是 pending 或 all")
+        return [dict(r) for r in self.store.vision_alerts(limit, group or None, scope=scope)]
 
     def handle_review(self, body: dict) -> dict:
         """处理待复核项：recall 撤回消息 / mute 禁言成员 / ignore 忽略。"""

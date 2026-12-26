@@ -228,6 +228,7 @@ def check_live(base: str) -> list[str]:
         ("disposals", "/api/disposals?limit=1"),
         ("events", "/api/events?limit=1"),
         ("reviews", "/api/reviews?limit=1"),
+        ("reviews-all", "/api/reviews?scope=all&limit=1"),
         ("audit", "/api/audit?limit=1"),
         ("plugins", "/api/plugins"),
         ("join-strategies", "/api/join-strategies?limit=5"),

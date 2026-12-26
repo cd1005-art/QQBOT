@@ -409,6 +409,20 @@ def main() -> int:
         assert st == 403 and "dry_run" in j["error"], (st, j)
         assert store.get_disposal(rid)["reviewed"] == 0
 
+        # 「全部告警」筛选：scope=all 返回自动处置与已复核项，默认仍只返回待复核
+        store.log_disposal(None, "G1", "M1", "MSG-V1", "vision-recall", True, "违规: recall HTTP 200")
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        assert st == 200 and len(j["data"]) == 1 and j["data"][0]["action"] == "vision-none", (st, j)
+        st, j, _ = call("GET", "/panel/api/reviews?scope=all", cookie=cookie)
+        all_rows = j.get("data") or []
+        assert st == 200 and len(all_rows) == 5, (st, len(all_rows))
+        assert any(r["action"] == "vision-recall" for r in all_rows), all_rows
+        assert any(r["action"] == "vision-none" and r["reviewed"] == 1
+                   and r["review_note"] == "recall" for r in all_rows), all_rows
+        assert any(r["action"] == "vision-none" and r["reviewed"] == 0 for r in all_rows), all_rows
+        st, j, _ = call("GET", "/panel/api/reviews?scope=bad", cookie=cookie)
+        assert st == 400 and "scope" in j["error"], (st, j)
+
         # 11253 → 友好提示
         fake.fail_11253 = True
         st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)

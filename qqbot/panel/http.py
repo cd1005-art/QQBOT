@@ -210,7 +210,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": [dict(r) for r in rows]})
             elif path == "/panel/api/reviews":
                 self._json({"ok": True, "data": p.pending_reviews(
-                    min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0])})
+                    min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0],
+                    qs.get("scope", ["pending"])[0])})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
                 n = int(qs.get("limit", ["50"])[0])

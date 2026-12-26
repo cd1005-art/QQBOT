@@ -811,8 +811,15 @@ class Store:
             "recalled_messages": int(agg["recalled"] or 0),
         }
 
-    def pending_reviews(self, limit: int = 50, group_openid: str | None = None) -> list[sqlite3.Row]:
-        """待复核队列：图片审核动作为「只提示」(vision-none) 且未人工复核的告警。"""
+    VISION_ALERT_ACTIONS = ("vision-none", "vision-recall", "vision-mute", "vision-recall_mute")
+
+    def vision_alerts(self, limit: int = 50, group_openid: str | None = None,
+                      scope: str = "pending") -> list[sqlite3.Row]:
+        """图片审核告警查询。
+
+        scope="pending"：只返回待复核项（动作为「只提示」且未人工复核）；
+        scope="all"：返回全部图片审核告警（含自动处置与已复核项）。
+        """
         sql = ("SELECT d.*, mb.nickname, x.content AS message_content, "
                "COALESCE(x.recalled, 0) AS message_recalled, g.title AS group_title "
                "FROM disposals d "
@@ -820,8 +827,14 @@ class Store:
                "AND mb.member_openid=d.member_openid "
                "LEFT JOIN messages x ON x.message_id=d.message_id "
                "LEFT JOIN groups g ON g.group_openid=d.group_openid "
-               "WHERE d.action='vision-none' AND d.reviewed=0")
+               "WHERE 1=1")
         args: list = []
+        if scope == "all":
+            marks = ",".join("?" for _ in self.VISION_ALERT_ACTIONS)
+            sql += f" AND d.action IN ({marks})"
+            args.extend(self.VISION_ALERT_ACTIONS)
+        else:
+            sql += " AND d.action='vision-none' AND d.reviewed=0"
         if group_openid:
             sql += " AND d.group_openid=?"
             args.append(group_openid)
@@ -829,6 +842,10 @@ class Store:
         args.append(limit)
         with self._conn() as conn:
             return conn.execute(sql, tuple(args)).fetchall()
+
+    def pending_reviews(self, limit: int = 50, group_openid: str | None = None) -> list[sqlite3.Row]:
+        """待复核队列：图片审核动作为「只提示」(vision-none) 且未人工复核的告警。"""
+        return self.vision_alerts(limit, group_openid, scope="pending")
 
     def mark_reviewed(self, did: int, note: str = ""):
         with self._conn() as conn:

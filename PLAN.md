@@ -413,6 +413,12 @@ keep_local = false      # 是否同时落盘一份
 - 前端：新增一级页面「待复核」（`js/views/reviews.js`）：列出时间 / 群 / 成员 / 告警说明 / 消息状态（含已撤回标记与内容片段）/ 操作（撤回二次确认、禁言时长弹窗含预设、忽略二次确认）。
 - 测试：`tests/panel_http.py` 覆盖入队、忽略、撤回、禁言、出队、重复/非法/非复核项 400、dry_run 403 且记录仍待复核；`tests/panel_frontend.py --live` 增加 `/api/reviews` 检查。
 
+### 待复核「全部告警」页签（2026-12-26）
+
+- 后端：`Store.vision_alerts(scope="pending"|"all")` 统一查询（`pending_reviews` 委托给它）；`GET /panel/api/reviews` 新增 `scope` 参数（默认 `pending`，非法值 400）。`scope=all` 返回全部 `vision-*` 告警（`vision-none / vision-recall / vision-mute / vision-recall_mute`），含已复核与自动处置项。
+- 前端：待复核页顶部新增页签「待复核 / 全部告警」；全部告警视图新增「处理状态」列（待复核 / 已忽略 / 已撤回 / 已禁言 N 分钟 / 已自动撤回·禁言），仅待复核项显示操作按钮。
+- 测试：`tests/panel_http.py` 覆盖 `scope=all` 数量与状态、默认 scope 仍只返回待复核、非法 scope 400；`tests/panel_frontend.py --live` 增加 `scope=all` 检查。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

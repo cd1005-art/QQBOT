@@ -83,6 +83,31 @@ export function drawer(title, html) {
   return mask;
 }
 
+/* ---------------- 主题（深色 / 浅色，localStorage 记忆） ---------------- */
+
+export function applyTheme(theme) {
+  const light = theme === "light";
+  if (light) document.documentElement.dataset.theme = "light";
+  else document.documentElement.removeAttribute("data-theme");
+  const btn = $("#themeBtn");
+  if (btn) btn.textContent = light ? "☀" : "☾";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = light ? "#f3f5f9" : "#0e1116";
+}
+
+export function initTheme() {
+  let t = "dark";
+  try { t = localStorage.getItem("qqbot-theme") || "dark"; } catch (e) { /* 隐私模式忽略 */ }
+  applyTheme(t);
+}
+
+export function toggleTheme() {
+  const light = document.documentElement.dataset.theme !== "light";
+  try { localStorage.setItem("qqbot-theme", light ? "light" : "dark"); } catch (e) { /* 忽略 */ }
+  applyTheme(light ? "light" : "dark");
+  toast(`已切换到${light ? "浅色" : "深色"}主题`, "ok");
+}
+
 export function skeleton(rows = 5) {
   return `<div class="panel-b">${Array.from({ length: rows }, () => `<div class="skel"></div>`).join("")}</div>`;
 }

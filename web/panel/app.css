@@ -189,3 +189,37 @@ pre{margin:0;background:#0b0f16;border:1px solid var(--line);border-radius:8px;p
 .side::-webkit-scrollbar,.nav::-webkit-scrollbar{height:6px;width:6px}
 .side::-webkit-scrollbar-track,.nav::-webkit-scrollbar-track{background:transparent}
 .side::-webkit-scrollbar-thumb,.nav::-webkit-scrollbar-thumb{background:#2b3446;border-radius:3px}
+
+/* ---------- 浅色主题（data-theme="light"） ---------- */
+html[data-theme="light"]{
+  --bg:#f3f5f9; --bg2:#eaeef5; --panel:#ffffff; --panel2:#eef2f8; --line:#d9dfea;
+  --text:#1a2233; --sub:#4b5669; --muted:#7d8799;
+  --accent:#2563eb; --accent2:#dbe7ff; --ok:#158f58; --warn:#a86b00; --bad:#d23c3c;
+}
+html[data-theme="light"] ::selection{background:#c7dafc}
+html[data-theme="light"] .nav a.on{background:#e3edff;color:#1e4fd6}
+html[data-theme="light"] .btn:hover{border-color:#b9c4d8;background:#e7ecf5}
+html[data-theme="light"] .btn.pri{border-color:#a9c3f8;color:#1c4fd0}
+html[data-theme="light"] .btn.pri:hover{background:#c9dcff}
+html[data-theme="light"] .btn.bad{background:#fdeaea;border-color:#f0b6b6;color:#b22a2a}
+html[data-theme="light"] .btn.bad:hover{background:#fbdede}
+html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:#ffffff}
+html[data-theme="light"] input:focus,html[data-theme="light"] select:focus,html[data-theme="light"] textarea:focus{border-color:#7ba2ec}
+html[data-theme="light"] th{background:#f3f6fb}
+html[data-theme="light"] tbody tr:hover{background:#f6f8fc}
+html[data-theme="light"] .badge{background:#f4f6fa}
+html[data-theme="light"] .badge.ok{color:#147a4b;border-color:#a8dcc0;background:#eaf8f0}
+html[data-theme="light"] .badge.warn{color:#8a5a00;border-color:#ecd08f;background:#fdf5e3}
+html[data-theme="light"] .badge.bad{color:#b22a2a;border-color:#f0b6b6;background:#fdeeee}
+html[data-theme="light"] .badge.info{color:#1e4fd6;border-color:#b3caf8;background:#ecf3ff}
+html[data-theme="light"] .skel{background:linear-gradient(90deg,#e9edf4 25%,#f2f5fa 37%,#e9edf4 63%)}
+html[data-theme="light"] .tabs{background:#f3f6fb}
+html[data-theme="light"] .tabs button.on{color:#1e4fd6}
+html[data-theme="light"] .chart .grid{stroke:#dfe5ef}
+html[data-theme="light"] .toast{background:#ffffff;box-shadow:0 12px 34px rgba(25,35,60,.18)}
+html[data-theme="light"] pre{background:#f4f6fa}
+html[data-theme="light"] #login{background:radial-gradient(1200px 600px at 50% -10%,#dbe7fb,#f3f5f9 60%)}
+html[data-theme="light"] .side,html[data-theme="light"] .nav{scrollbar-color:#b9c4d8 transparent}
+html[data-theme="light"] .side::-webkit-scrollbar-thumb,html[data-theme="light"] .nav::-webkit-scrollbar-thumb{background:#b9c4d8}
+html[data-theme="light"] .modal{box-shadow:0 20px 60px rgba(25,35,60,.25)}
+html[data-theme="light"] .login-box{box-shadow:0 24px 70px rgba(25,35,60,.2)}

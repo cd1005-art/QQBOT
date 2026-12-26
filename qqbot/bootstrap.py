@@ -50,7 +50,8 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
                   or (data.get("author") or {}).get("id") or "")
         # 规则、图片审核、刷屏检测只针对群聊；对话引擎群聊私聊都处理
         if group:
-            engine.submit(group, member, data.get("id") or "", data.get("content") or "")
+            author_role = (data.get("author") or {}).get("member_role") or ""
+            engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)
             vision.submit(group, member, data.get("id") or "", data.get("attachments") or [])
             flood.submit(group, member, data.get("id") or "", data.get("content") or "")
         chat.submit(event, data)

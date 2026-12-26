@@ -1,28 +1,28 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261226j";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261226j";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261226j";
-import { viewGroups } from "./js/views/groups.js?v=20261226j";
-import { viewChat } from "./js/views/chat.js?v=20261226j";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261226j";
-import { viewSettings } from "./js/views/settings.js?v=20261226j";
-import { viewRules } from "./js/views/rules.js?v=20261226j";
-import { viewSchedules } from "./js/views/schedules.js?v=20261226j";
-import { viewPanels } from "./js/views/panels.js?v=20261226j";
-import { viewApprovals } from "./js/views/approvals.js?v=20261226j";
-import { viewReviews } from "./js/views/reviews.js?v=20261226j";
-import * as dashboard from "./js/views/dashboard.js?v=20261226j";
-import * as groups from "./js/views/groups.js?v=20261226j";
-import * as joins from "./js/views/joins.js?v=20261226j";
-import * as chat from "./js/views/chat.js?v=20261226j";
-import * as events from "./js/views/events.js?v=20261226j";
-import * as settings from "./js/views/settings.js?v=20261226j";
-import * as rules from "./js/views/rules.js?v=20261226j";
-import * as schedules from "./js/views/schedules.js?v=20261226j";
-import * as panels from "./js/views/panels.js?v=20261226j";
-import * as approvals from "./js/views/approvals.js?v=20261226j";
-import * as reviews from "./js/views/reviews.js?v=20261226j";
+import * as core from "./js/core.js?v=20261226k";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261226k";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261226k";
+import { viewGroups } from "./js/views/groups.js?v=20261226k";
+import { viewChat } from "./js/views/chat.js?v=20261226k";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261226k";
+import { viewSettings } from "./js/views/settings.js?v=20261226k";
+import { viewRules } from "./js/views/rules.js?v=20261226k";
+import { viewSchedules } from "./js/views/schedules.js?v=20261226k";
+import { viewPanels } from "./js/views/panels.js?v=20261226k";
+import { viewApprovals } from "./js/views/approvals.js?v=20261226k";
+import { viewReviews } from "./js/views/reviews.js?v=20261226k";
+import * as dashboard from "./js/views/dashboard.js?v=20261226k";
+import * as groups from "./js/views/groups.js?v=20261226k";
+import * as joins from "./js/views/joins.js?v=20261226k";
+import * as chat from "./js/views/chat.js?v=20261226k";
+import * as events from "./js/views/events.js?v=20261226k";
+import * as settings from "./js/views/settings.js?v=20261226k";
+import * as rules from "./js/views/rules.js?v=20261226k";
+import * as schedules from "./js/views/schedules.js?v=20261226k";
+import * as panels from "./js/views/panels.js?v=20261226k";
+import * as approvals from "./js/views/approvals.js?v=20261226k";
+import * as reviews from "./js/views/reviews.js?v=20261226k";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
 Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews);

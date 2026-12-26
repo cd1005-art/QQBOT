@@ -106,6 +106,8 @@ class Config:
     plugins_dir: Path = ROOT / "plugins"
     # 多机器人实例标识（[bots] 模式下为实例 key；单 bot 为空）
     bot_key: str = ""
+    # 数据保留：自动清理超过 N 天的消息/事件/审计/处置/对话记录（0=关闭自动清理）
+    retention_days: int = 0
 
     def has_credentials(self) -> bool:
         return bool(self.app_id and self.app_secret)
@@ -141,6 +143,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
     image = raw.get("image", {})
     imagegen = raw.get("imagegen", {})
     storage = raw.get("storage", {})
+    retention = raw.get("retention", {})
     about = raw.get("about", {})
     plugins = raw.get("plugins", {})
 
@@ -224,6 +227,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         ssh_port=int(srv.get("port", 22)),
         ssh_user=os.getenv("QQBOT_SSH_USER") or str(srv.get("user", "root")),
         ssh_pass=os.getenv("QQBOT_SSH_PASS") or str(srv.get("password", "")),
+        retention_days=int(retention.get("days", 0) or 0),
         plugins_enabled=bool(plugins.get("enabled", False)),
         plugins_dir=(Path(str(plugins.get("dir", "plugins")))
                      if Path(str(plugins.get("dir", "plugins"))).is_absolute()

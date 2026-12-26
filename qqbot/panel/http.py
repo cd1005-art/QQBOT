@@ -266,6 +266,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.joins(
                     qs.get("group", [""])[0], qs.get("cursor", [""])[0],
                     min(int(qs.get("limit", ["20"])[0]), 100))})
+            elif path == "/panel/api/backup":
+                fname, data = p.backup_bytes()
+                self._send(200, data, "application/octet-stream",
+                           extra={"Content-Disposition": f'attachment; filename="{fname}"'})
             elif path == "/panel/api/me":
                 self._json({"ok": True, "data": {"dry_run": p.cfg.dry_run,
                                                  "allowed_groups": p.cfg.allowed_groups}})
@@ -533,6 +537,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
             except ApiError as exc:
                 self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            return
+
+        if path == "/panel/api/settings/retention":
+            try:
+                self._json({"ok": True, "data": p.save_retention(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/maintenance/cleanup":
+            try:
+                self._json({"ok": True, "data": p.cleanup_data(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/groups/policy/batch":

@@ -419,6 +419,11 @@ keep_local = false      # 是否同时落盘一份
 - 前端：待复核页顶部新增页签「待复核 / 全部告警」；全部告警视图新增「处理状态」列（待复核 / 已忽略 / 已撤回 / 已禁言 N 分钟 / 已自动撤回·禁言），仅待复核项显示操作按钮。
 - 测试：`tests/panel_http.py` 覆盖 `scope=all` 数量与状态、默认 scope 仍只返回待复核、非法 scope 400；`tests/panel_frontend.py --live` 增加 `scope=all` 检查。
 
+### 数据保留与备份 + 规则按角色生效（2026-12-26）
+
+- 数据维护：`Store.db_info / backup_to / cleanup_preview / cleanup`；`GET /panel/api/backup` 下载 SQLite 在线备份；`POST /panel/api/maintenance/cleanup` 预览/执行；`POST /panel/api/settings/retention` 写回 `[retention] days`；设置页新增「数据维护」面板；调度器 `_auto_cleanup` 每日最多执行一次并写 `auto-cleanup` 审计。清理范围：messages / raw_events / audit / disposals / chat_history。
+- 规则按角色：消息事件 `author.member_role` 透传到规则引擎；规则 `params.role_scope = all | member | admin`（member=仅普通成员，跳过 admin/owner）；规则表单新增「适用成员」，列表显示徽章。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

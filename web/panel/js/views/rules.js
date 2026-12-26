@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226j";
-import { disposalTable } from "./groups.js?v=20261226j";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226k";
+import { disposalTable } from "./groups.js?v=20261226k";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -82,6 +82,12 @@ export async function viewRules() {
             <option value="recall_reply">撤回 + 回复</option>
           </select></label>
         <label class="field" style="margin:0;width:110px"><span>禁言分钟</span><input id="rMinutes" value="10" disabled></label>
+        <label class="field" style="margin:0;width:210px"><span>适用成员</span>
+          <select id="rRole">
+            <option value="all">全部成员</option>
+            <option value="member">仅普通成员（跳过管理员/群主）</option>
+            <option value="admin">仅管理员/群主</option>
+          </select></label>
       </div>
       <label class="field mt12 hide" id="rReplyWrap"><span>回复内容（被动回复，随原消息发出）</span>
         <textarea id="rReply" placeholder="例如：本群禁止发广告，请自重。"></textarea></label>
@@ -253,6 +259,7 @@ export async function editRule(id) {
   $("#rAction").value = rule.action || "recall";
   $("#rMinutes").value = params.minutes || 10;
   $("#rReply").value = params.reply || "";
+  $("#rRole").value = params.role_scope || "all";
   syncMinutes();
   $$(".rg").forEach(box => { box.checked = groups.includes(box.value); });
   $("#ruleForm").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -262,7 +269,8 @@ export async function saveRule() {
   const body = { name: $("#rName").value.trim(), match_type: $("#rType").value,
     pattern: $("#rPattern").value.trim(), action: $("#rAction").value,
     minutes: parseInt($("#rMinutes").value || "10", 10),
-    reply: $("#rReply").value.trim(), groups: ruleGroups() };
+    reply: $("#rReply").value.trim(), groups: ruleGroups(),
+    role_scope: ($("#rRole") || {}).value || "all" };
   const editing = state.editingRule;
   if (editing) body.id = editing;
   const j = await api(editing ? "/panel/api/rules/update" : "/panel/api/rules",
@@ -295,7 +303,7 @@ export async function loadRules() {
         <td style="white-space:nowrap">${r.match_type === "regex" ? "正则" : "包含"}</td>
         <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.pattern)}">${esc(r.pattern)}</td>
         <td style="white-space:nowrap">${ACTION_TEXT[r.action] || esc(r.action)}${["mute", "recall_mute"].includes(r.action) ? `<span class="muted" style="font-size:11px"> ${params.minutes || 10}m</span>` : ""}${["reply", "recall_reply"].includes(r.action) ? `<div class="muted" style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">“${esc(params.reply || "")}”</div>` : ""}</td>
-        <td style="color:var(--muted);font-size:12px;white-space:nowrap">${groups.length ? groups.length + " 个群" : "全部"}</td>
+        <td style="color:var(--muted);font-size:12px;white-space:nowrap">${groups.length ? groups.length + " 个群" : "全部"}${params.role_scope === "member" ? ' <span class="badge info">仅普通成员</span>' : params.role_scope === "admin" ? ' <span class="badge info">仅管理员</span>' : ""}</td>
         <td class="num" style="white-space:nowrap">${r.hits}</td>
         <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
         <td style="white-space:nowrap"><button class="btn sm" onclick="editRule(${r.id})">编辑</button>

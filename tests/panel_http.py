@@ -135,8 +135,10 @@ class FakeApi:
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
+        cfg_file = Path(tmp) / "config.toml"
+        cfg_file.write_text("[retention]\ndays = 0\n", encoding="utf-8")
         cfg = Config(app_id="a", app_secret="s", dry_run=False, panel_password="pw",
-                     panel_host="127.0.0.1", panel_port=0)
+                     panel_host="127.0.0.1", panel_port=0, source_path=cfg_file)
         store = Store(Path(tmp) / "t.db")
         fake = FakeApi()
         httpd = build_server(cfg, store, None, fake)  # type: ignore[arg-type]
@@ -423,6 +425,38 @@ def main() -> int:
         st, j, _ = call("GET", "/panel/api/reviews?scope=bad", cookie=cookie)
         assert st == 400 and "scope" in j["error"], (st, j)
 
+        # 数据维护：设置页含库大小与保留天数；备份为合法 SQLite；清理可预览/执行；保留天数写回配置
+        st, j, _ = call("GET", "/panel/api/settings", cookie=cookie)
+        st_data = j.get("data") or {}
+        assert st == 200 and st_data["db_size"]["total_bytes"] > 0, (st, j)
+        assert "messages" in st_data["db_size"]["counts"] and st_data["retention_days"] == 0, st_data
+        req = urllib.request.Request(base + "/panel/api/backup", headers={"Cookie": cookie})
+        with opener.open(req, timeout=10) as resp:
+            bak = resp.read()
+            assert resp.status == 200 and "attachment" in (resp.headers.get("Content-Disposition") or "")
+        assert bak[:16] == b"SQLite format 3\x00", bak[:16]
+        with store._conn() as conn:
+            conn.execute("INSERT INTO messages(message_id, group_openid, member_openid, content, created_at) "
+                         "VALUES('OLD-MSG','G1','M1','old', 1000000000)")
+            conn.execute("INSERT INTO raw_events(event_key, event_type, payload, received_at) "
+                         "VALUES('OLD-EV','X','{}', 1000000000)")
+            conn.execute("INSERT INTO audit(ts, action, ok) VALUES(1000000000, 'old', 1)")
+        st, j, _ = call("POST", "/panel/api/maintenance/cleanup", {"days": 30, "execute": False}, cookie=cookie)
+        pv = (j.get("data") or {}).get("preview") or {}
+        assert st == 200 and pv["messages"] >= 1 and pv["events"] >= 1 and pv["audit"] >= 1, (st, j)
+        st, j, _ = call("POST", "/panel/api/maintenance/cleanup", {"days": 30, "execute": True}, cookie=cookie)
+        dl = (j.get("data") or {}).get("deleted") or {}
+        assert st == 200 and dl["messages"] >= 1 and dl["events"] >= 1, (st, j)
+        with store._conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM messages WHERE message_id='OLD-MSG'").fetchone()[0] == 0
+        st, j, _ = call("POST", "/panel/api/maintenance/cleanup", {"days": 0}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/settings/retention", {"days": 45}, cookie=cookie)
+        assert st == 200 and j["data"]["retention_days"] == 45 and httpd.panel.cfg.retention_days == 45, (st, j)
+        assert "days = 45" in cfg_file.read_text(encoding="utf-8")
+        st, j, _ = call("POST", "/panel/api/settings/retention", {"days": 99999}, cookie=cookie)
+        assert st == 400, (st, j)
+
         # 11253 → 友好提示
         fake.fail_11253 = True
         st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)
@@ -497,7 +531,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

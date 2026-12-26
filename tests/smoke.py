@@ -121,6 +121,31 @@ class FakeAPI:
         return 200, {}
 
 
+def check_role_rules(store: Store):
+    assert Engine.role_allowed("", "all") and Engine.role_allowed("admin", "all")
+    assert Engine.role_allowed("member", "member") and not Engine.role_allowed("admin", "member")
+    assert not Engine.role_allowed("owner", "member")
+    assert Engine.role_allowed("admin", "admin") and Engine.role_allowed("owner", "admin")
+    assert not Engine.role_allowed("member", "admin")
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FakeAPI()
+    eng = Engine(cfg, store, api=api)
+    rid = store.add_rule("仅普通成员测试", "contains", "VIP群福利", "recall",
+                         '{"minutes": 5, "role_scope": "member"}', "[]")
+    eng.invalidate()
+    before = len(store.recent_disposals(100))
+    eng._evaluate("G1", "M-ROLE", "MSG-ROLE-1", "VIP群福利", "admin")
+    assert len(store.recent_disposals(100)) == before and not api.calls, "管理员不应命中仅普通成员规则"
+    eng._evaluate("G1", "M-ROLE", "MSG-ROLE-2", "VIP群福利", "member")
+    ds = store.recent_disposals(100)
+    assert len(ds) == before + 1 and ds[0]["rule_id"] == rid, ds[0]
+    assert ("recall", "G1", "MSG-ROLE-2", None) in api.calls, api.calls
+    # 旧规则（无 role_scope）默认全部成员生效
+    assert Engine.role_allowed("admin", "") and Engine.role_allowed("member", "")
+    return "规则按角色生效（仅普通成员 / 仅管理员 / 默认全部）通过"
+
+
 def check_reply_rule(store: Store):
     cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
     api = FakeAPI()
@@ -981,6 +1006,7 @@ def main() -> int:
         msg5 = check_schedules(store)
         msg6 = check_chat(store)
         msg7 = check_reply_rule(store)
+        msg_role = check_role_rules(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -995,6 +1021,7 @@ def main() -> int:
     print(msg5)
     print(msg6)
     print(msg7)
+    print(msg_role)
     print(msg8)
     print(msg9)
     print(msg10)

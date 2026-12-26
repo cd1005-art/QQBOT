@@ -46,11 +46,12 @@ class Engine:
     def stop(self):
         self._stop.set()
 
-    def submit(self, group_openid: str, member_openid: str, message_id: str, content: str):
+    def submit(self, group_openid: str, member_openid: str, message_id: str, content: str,
+               role: str = ""):
         if not group_openid or not content:
             return
         try:
-            self.q.put_nowait((group_openid, member_openid, message_id, content))
+            self.q.put_nowait((group_openid, member_openid, message_id, content, role or ""))
         except queue.Full:
             print("[rules] 队列已满，丢弃一条", flush=True)
 
@@ -93,20 +94,35 @@ class Engine:
     def _run(self):
         while not self._stop.is_set():
             try:
-                group, member, message_id, content = self.q.get(timeout=0.5)
+                group, member, message_id, content, role = self.q.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self._evaluate(group, member, message_id, content)
+                self._evaluate(group, member, message_id, content, role)
             except Exception as exc:  # 单条失败不能拖垮线程
                 print(f"[rules] 处理失败: {type(exc).__name__}: {exc}", flush=True)
 
-    def _evaluate(self, group: str, member: str, message_id: str, content: str):
+    @staticmethod
+    def role_allowed(role: str, scope: str) -> bool:
+        """规则适用角色：all 全部 / member 仅普通成员（跳过管理员与群主）/ admin 仅管理员与群主。"""
+        if scope in ("", "all", None):
+            return True
+        is_admin = (role or "").lower() in ("admin", "owner")
+        if scope == "member":
+            return not is_admin
+        if scope == "admin":
+            return is_admin
+        return True
+
+    def _evaluate(self, group: str, member: str, message_id: str, content: str, role: str = ""):
         if self.store.get_group_setting(group).get("auto_rules", 1) == 0:
             return
         for rule in self._load_rules():
             scope = rule.get("groups_obj") or []
             if scope and group not in scope:
+                continue
+            role_scope = (rule.get("params_obj") or {}).get("role_scope") or "all"
+            if not self.role_allowed(role, role_scope):
                 continue
             if not self.matches(rule, content):
                 continue

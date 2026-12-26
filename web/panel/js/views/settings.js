@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/settings（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226j";
+import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226k";
 
 export async function viewSettings() {
   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;
@@ -64,6 +64,34 @@ export async function viewSettings() {
     <div class="panel"><div class="panel-h">插件<span class="sp"></span>
       <span class="hint" id="plugHint"></span></div><div class="panel-b" id="plugBox">加载中…</div></div>
 
+    <div class="panel"><div class="panel-h">数据维护<span class="sp"></span>
+      <span class="hint">数据库 ${fmtBytes((d.db_size || {}).total_bytes || 0)} · 消息 ${((d.db_size || {}).counts || {}).messages ?? 0} · 事件 ${((d.db_size || {}).counts || {}).events ?? 0}</span></div>
+      <div class="panel-b">
+        <div class="row" style="justify-content:space-between">
+          <div><b style="font-size:13px">数据库备份</b>
+            <div class="hint" style="color:var(--muted);font-size:12px">SQLite 在线备份生成一致性快照（含全部表，约 ${fmtBytes((d.db_size || {}).total_bytes || 0)}），下载后请妥善保管。</div></div>
+          <a class="btn" href="/panel/api/backup">下载备份</a>
+        </div>
+        <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
+          <div class="row" style="align-items:flex-end">
+            <label class="field" style="margin:0;width:240px"><span>自动清理：保留最近 N 天（0=关闭）</span>
+              <input id="retDays" type="number" min="0" max="3650" value="${Number(d.retention_days ?? 0)}"></label>
+            <button class="btn" onclick="saveRetention()">保存</button>
+            <span class="hint" style="color:var(--muted);font-size:12px">开启后调度器每日最多清理一次，写入审计 auto-cleanup</span>
+          </div>
+          <div class="row mt12" style="align-items:flex-end">
+            <label class="field" style="margin:0;width:240px"><span>手动清理：删除 N 天前的数据</span>
+              <input id="cleanDays" type="number" min="1" max="3650" value="30"></label>
+            <button class="btn" onclick="cleanupPreview()">预览</button>
+            <button class="btn bad" onclick="cleanupExecute()">执行清理</button>
+            <span class="hint" id="cleanHint" style="color:var(--muted);font-size:12px"></span>
+          </div>
+          <div class="hint mt8" style="color:var(--muted);font-size:12px">
+            清理范围：消息、原始事件、审计、处置记录、对话历史；群 / 成员 / 规则 / 定时 / 群策略 / 禁言到期表不受影响。</div>
+        </div>
+      </div>
+    </div>
+
     <div class="panel"><div class="panel-h">运行信息</div><div class="panel-b">
       <table><tbody>
         <tr><td style="color:var(--muted);width:150px">Webhook 监听</td><td class="mono">${esc(d.listen)}</td></tr>
@@ -75,6 +103,46 @@ export async function viewSettings() {
     </div></div>`;
   renderWhitelist(groups, d.allowed_groups || []);
   loadPlugins();
+}
+
+export function fmtBytes(n) {
+  const v = Number(n || 0);
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(2)} MB`;
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+export async function saveRetention() {
+  const days = parseInt($("#retDays")?.value ?? "0", 10);
+  if (Number.isNaN(days) || days < 0 || days > 3650) return toast("保留天数取值 0~3650", "bad");
+  const j = await api("/panel/api/settings/retention", { method: "POST", body: JSON.stringify({ days }) });
+  if (j.ok) toast(days ? `已开启自动清理：保留最近 ${days} 天` : "已关闭自动清理", "ok");
+  else toast("保存失败：" + j.error, "bad");
+}
+
+export async function cleanupPreview() {
+  const days = parseInt($("#cleanDays")?.value || "30", 10);
+  if (!days || days < 1 || days > 3650) return toast("清理天数取值 1~3650", "bad");
+  const j = await api("/panel/api/maintenance/cleanup", { method: "POST", body: JSON.stringify({ days, execute: false }) });
+  if (!j.ok) return toast("预览失败：" + j.error, "bad");
+  const p = (j.data || {}).preview || {};
+  const txt = `将删除：消息 ${p.messages ?? 0} · 事件 ${p.events ?? 0} · 审计 ${p.audit ?? 0} · 处置 ${p.disposals ?? 0} · 对话 ${p.chats ?? 0}`;
+  if ($("#cleanHint")) $("#cleanHint").textContent = txt;
+  toast(txt, "ok");
+}
+
+export async function cleanupExecute() {
+  const days = parseInt($("#cleanDays")?.value || "30", 10);
+  if (!days || days < 1 || days > 3650) return toast("清理天数取值 1~3650", "bad");
+  const pj = await api("/panel/api/maintenance/cleanup", { method: "POST", body: JSON.stringify({ days, execute: false }) });
+  const pv = pj.ok ? (pj.data.preview || {}) : {};
+  const ok = await confirmBox("确认清理历史数据",
+    `将永久删除 ${days} 天前的：消息 ${pv.messages ?? "?"} 条、事件 ${pv.events ?? "?"} 条、审计 ${pv.audit ?? "?"} 条、处置 ${pv.disposals ?? "?"} 条、对话 ${pv.chats ?? "?"} 条。此操作不可恢复。`, true);
+  if (!ok) return;
+  const j = await api("/panel/api/maintenance/cleanup", { method: "POST", body: JSON.stringify({ days, execute: true }) });
+  if (j.ok) { toast("清理完成", "ok"); viewSettings(); }
+  else toast("清理失败：" + j.error, "bad");
 }
 
 export async function loadPlugins() {

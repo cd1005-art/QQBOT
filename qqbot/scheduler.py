@@ -144,6 +144,26 @@ class Scheduler:
         for row in self.store.due_schedules(int(now)):
             self._execute(dict(row))
         self._release_mutes(int(now))
+        self._auto_cleanup(now)
+
+    def _auto_cleanup(self, now: float):
+        """按 retention_days 每日自动清理旧数据（保留 0=关闭）。"""
+        days = int(getattr(self.cfg, "retention_days", 0) or 0)
+        if days <= 0:
+            return
+        try:
+            last = float(self.store.get_kv("last_cleanup_at", "0") or 0)
+        except ValueError:
+            last = 0.0
+        if now - last < 86400:
+            return
+        cutoff = int(now) - days * 86400
+        counts = self.store.cleanup(cutoff)
+        self.store.set_kv("last_cleanup_at", str(int(now)))
+        self.store.log_action("auto-cleanup", None, None,
+                              json.dumps({"days": days, "counts": counts}, ensure_ascii=False),
+                              True, "cleaned")
+        print(f"[sched] 自动清理 {days} 天前数据: {counts}", flush=True)
 
     def _release_mutes(self, now: int):
         """到期自动解禁：mutes 表持久化，重启后照样会补执行。"""

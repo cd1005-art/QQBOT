@@ -852,6 +852,72 @@ class Store:
             conn.execute("UPDATE disposals SET reviewed=1, reviewed_at=?, review_note=? WHERE id=?",
                          (int(time.time()), note, did))
 
+    # ---------------- 数据库维护（大小 / 备份 / 清理） ----------------
+
+    def db_info(self) -> dict:
+        def _size(path: Path) -> int:
+            try:
+                return path.stat().st_size
+            except OSError:
+                return 0
+        main = _size(self.path)
+        wal = _size(self.path.with_name(self.path.name + "-wal"))
+        counts: dict[str, int] = {}
+        with self._conn() as conn:
+            for label, table in (("messages", "messages"), ("events", "raw_events"),
+                                 ("audit", "audit"), ("disposals", "disposals"),
+                                 ("chats", "chat_history")):
+                try:
+                    counts[label] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+                except sqlite3.Error:
+                    counts[label] = 0
+        return {"path": str(self.path), "bytes": main, "wal_bytes": wal,
+                "total_bytes": main + wal, "counts": counts}
+
+    def backup_to(self, dest: str | Path):
+        """用 SQLite 在线备份 API 生成一致性快照（WAL 下直接复制文件可能损坏）。"""
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src = sqlite3.connect(str(self.path), timeout=10)
+        try:
+            dst = sqlite3.connect(str(dest))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+
+    _CLEANUP_TABLES = (
+        ("messages", "messages", "created_at"),
+        ("events", "raw_events", "received_at"),
+        ("audit", "audit", "ts"),
+        ("disposals", "disposals", "created_at"),
+        ("chats", "chat_history", "created_at"),
+    )
+
+    def cleanup_preview(self, before_ts: int) -> dict:
+        out: dict[str, int] = {}
+        with self._conn() as conn:
+            for label, table, col in self._CLEANUP_TABLES:
+                out[label] = int(conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE {col}<?", (before_ts,)).fetchone()[0])
+        return out
+
+    def cleanup(self, before_ts: int) -> dict:
+        """删除早于 before_ts 的消息/事件/审计/处置/对话记录，返回各表删除条数。"""
+        out: dict[str, int] = {}
+        with self._conn() as conn:
+            for label, table, col in self._CLEANUP_TABLES:
+                cur = conn.execute(f"DELETE FROM {table} WHERE {col}<?", (before_ts,))
+                out[label] = int(cur.rowcount or 0)
+        try:
+            with self._conn() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        return out
+
     def event_stream(self, limit: int = 50, event_type: str | None = None) -> list[sqlite3.Row]:
         sql = "SELECT event_type, group_openid, payload, received_at FROM raw_events"
         args: tuple = ()

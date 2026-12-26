@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import time
+from pathlib import Path
 
 from .. import cfgedit
 from ..actions import run_group_action, run_strategy_action
@@ -365,6 +366,9 @@ class PanelService:
         action = body.get("action") or "recall"
         minutes = int(body.get("minutes") or 10)
         reply = (body.get("reply") or "").strip()
+        role_scope = str(body.get("role_scope") or "all")
+        if role_scope not in ("all", "member", "admin"):
+            raise ValueError("role_scope 只能是 all / member / admin")
         groups = [g for g in (body.get("groups") or []) if g]
         if not name or not pattern:
             raise ValueError("名称与匹配内容必填")
@@ -386,7 +390,8 @@ class PanelService:
             raise ValueError("禁言时长 1~43200 分钟")
 
         rid = self.store.add_rule(name, match_type, pattern, action,
-                                  json.dumps({"minutes": minutes, "reply": reply}, ensure_ascii=False),
+                                  json.dumps({"minutes": minutes, "reply": reply,
+                                              "role_scope": role_scope}, ensure_ascii=False),
                                   json.dumps(groups, ensure_ascii=False))
         self.store.log_action("rule-add", None, str(rid), json.dumps(body, ensure_ascii=False), True, "created")
         return {"id": rid}
@@ -401,6 +406,9 @@ class PanelService:
         action = body.get("action") or "recall"
         minutes = int(body.get("minutes") or 10)
         reply = (body.get("reply") or "").strip()
+        role_scope = str(body.get("role_scope") or "all")
+        if role_scope not in ("all", "member", "admin"):
+            raise ValueError("role_scope 只能是 all / member / admin")
         groups = [g for g in (body.get("groups") or []) if g]
         if not name or not pattern:
             raise ValueError("名称与匹配内容必填")
@@ -422,7 +430,8 @@ class PanelService:
             raise ValueError("禁言时长 1~43200 分钟")
 
         self.store.update_rule(rid, name, match_type, pattern, action,
-                               json.dumps({"minutes": minutes, "reply": reply}, ensure_ascii=False),
+                               json.dumps({"minutes": minutes, "reply": reply,
+                                           "role_scope": role_scope}, ensure_ascii=False),
                                json.dumps(groups, ensure_ascii=False))
         self.store.log_action("rule-update", None, str(rid),
                               json.dumps(body, ensure_ascii=False), True, "updated")
@@ -465,7 +474,57 @@ class PanelService:
             "panel": f"{self.cfg.panel_host}:{self.cfg.panel_port}",
             "db": str(self.cfg.db_path),
             "config": str(self.cfg.source_path),
+            "db_size": self.store.db_info(),
+            "retention_days": self.cfg.retention_days,
         }
+
+    def save_retention(self, body: dict) -> dict:
+        try:
+            days = int(body.get("days") if body.get("days") not in (None, "") else 0)
+        except (TypeError, ValueError):
+            raise ValueError("days 必须是整数") from None
+        if days < 0 or days > 3650:
+            raise ValueError("保留天数取值 0~3650（0 表示关闭自动清理）")
+        self.cfg.retention_days = days
+        cfgedit.patch_many(self.cfg.source_path, "retention", {"days": days})
+        self.store.log_action("retention-save", None, None, json.dumps({"days": days}), True, "saved")
+        return {"retention_days": days}
+
+    def backup_bytes(self) -> tuple[str, bytes]:
+        """生成一致性备份并返回 (文件名, 内容)。"""
+        import tempfile
+        from datetime import datetime as _dt
+        name = f"qqbot-backup-{_dt.now().strftime('%Y%m%d-%H%M%S')}.db"
+        tmp = Path(tempfile.mkdtemp(prefix="qqbot-bak-")) / name
+        try:
+            self.store.backup_to(tmp)
+            data = tmp.read_bytes()
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+                tmp.parent.rmdir()
+            except OSError:
+                pass
+        self.store.log_action("backup", None, None, json.dumps({"file": name, "bytes": len(data)}), True, "downloaded")
+        return name, data
+
+    def cleanup_data(self, body: dict) -> dict:
+        """预览或执行数据清理：body={days, execute?}。"""
+        raw_days = body.get("days")
+        try:
+            days = 30 if raw_days in (None, "") else int(raw_days)
+        except (TypeError, ValueError):
+            raise ValueError("days 必须是整数") from None
+        if days < 1 or days > 3650:
+            raise ValueError("清理天数取值 1~3650")
+        cutoff = int(time.time()) - days * 86400
+        if not body.get("execute"):
+            return {"days": days, "cutoff": cutoff, "preview": self.store.cleanup_preview(cutoff)}
+        counts = self.store.cleanup(cutoff)
+        self.store.log_action("cleanup", None, None,
+                              json.dumps({"days": days, "counts": counts}, ensure_ascii=False),
+                              True, "cleaned")
+        return {"days": days, "cutoff": cutoff, "deleted": counts}
 
     def joins(self, g: str, cursor: str = "", limit: int = 20) -> dict:
         _, data = self.api.join_requests(g, cursor, limit)

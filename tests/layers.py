@@ -31,7 +31,7 @@ PKG = ROOT / "qqbot"
 
 LAYERS = {
     "matching": 0, "textutil": 0, "llm": 0, "vision": 0, "imagegen": 0,
-    "imagepick": 0, "imagesink": 0, "sign": 0, "cfgedit": 0,
+    "imagepick": 0, "imagesink": 0, "sign": 0, "cfgedit": 0, "linkpeek": 0,
     "config": 1, "store": 1, "auth": 1,
     "api": 2,
     "rules": 3, "moderation": 3, "chat": 3, "scheduler": 3, "actions": 3,

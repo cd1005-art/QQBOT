@@ -488,6 +488,7 @@ class PanelService:
         c = self.cfg
         return {"enabled": c.text_mod_enabled, "action": c.text_mod_action,
                 "minutes": c.text_mod_minutes, "prompt": c.text_mod_prompt,
+                "link_check": c.text_mod_link_check, "link_timeout": c.text_mod_link_timeout,
                 "model": c.llm_model, "has_llm_key": bool(c.llm_api_key)}
 
     def save_textmod(self, body: dict) -> dict:
@@ -517,6 +518,18 @@ class PanelService:
                 raise ValueError("提示词不超过 2000 字")
             c.text_mod_prompt = pr
             items["prompt"] = pr
+        if "link_check" in body:
+            c.text_mod_link_check = bool(body["link_check"])
+            items["link_check"] = c.text_mod_link_check
+        if "link_timeout" in body:
+            try:
+                lt = int(body["link_timeout"] or 8)
+            except (TypeError, ValueError):
+                raise ValueError("link_timeout 必须是整数") from None
+            if not 1 <= lt <= 30:
+                raise ValueError("link_timeout 取值 1~30")
+            c.text_mod_link_timeout = lt
+            items["link_timeout"] = lt
         if items:
             cfgedit.patch_many(c.source_path, "text_mod", items)
         self.store.log_action("textmod-save", None, None,

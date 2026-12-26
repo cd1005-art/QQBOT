@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226q";
-import { disposalTable } from "./groups.js?v=20261226q";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226r";
+import { disposalTable } from "./groups.js?v=20261226r";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -85,6 +85,12 @@ export async function viewRules() {
           <label class="field grow" style="margin:0"><span>使用模型</span>
             <input id="tmModel" disabled></label>
         </div>
+        <div class="row" style="gap:14px;margin-bottom:10px">
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+            <input type="checkbox" id="tmLink" style="width:auto"> 检测消息中的链接（只读抓取标题/摘要交模型判断钓鱼、诈骗、色情等）</label>
+          <label class="field" style="margin:0;width:150px"><span>抓取超时（秒）</span>
+            <input id="tmLinkTimeout" type="number" min="1" max="30" value="8"></label>
+        </div>
         <label class="field" style="margin-bottom:8px"><span>判定提示词（留空用内置；需输出 JSON）</span>
           <textarea id="tmPrompt" placeholder="留空使用内置广告审核提示词"></textarea></label>
         <div class="row"><button class="btn pri" onclick="saveTextMod()">保存文本审核配置</button>
@@ -147,6 +153,8 @@ export async function loadTextMod() {
   $("#tmMinutes").value = d.minutes || 10;
   $("#tmModel").value = d.has_llm_key ? (d.model || "-") : "未配置对话模型 API Key";
   $("#tmPrompt").value = d.prompt || "";
+  if ($("#tmLink")) $("#tmLink").checked = d.link_check !== false;
+  if ($("#tmLinkTimeout")) $("#tmLinkTimeout").value = d.link_timeout || 8;
   $("#tmHint").textContent = d.enabled ? "已启用：命中的可疑消息会交模型判断" : "当前未启用";
 }
 
@@ -156,6 +164,8 @@ export async function saveTextMod() {
     action: $("#tmAction").value,
     minutes: parseInt($("#tmMinutes").value || "10", 10),
     prompt: $("#tmPrompt").value.trim(),
+    link_check: !!($("#tmLink") || {}).checked,
+    link_timeout: parseInt(($("#tmLinkTimeout") || {}).value || "8", 10),
   };
   const j = await api("/panel/api/textmod", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("文本广告审核配置已保存", "ok"); loadTextMod(); }

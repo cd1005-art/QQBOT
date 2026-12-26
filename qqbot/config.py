@@ -115,6 +115,11 @@ class Config:
     text_mod_action: str = "recall_mute"   # none | recall | mute | recall_mute
     text_mod_minutes: int = 10
     text_mod_prompt: str = ""
+    # 消息链接只读抓取（供文本广告审核判断钓鱼/诈骗/色情等）
+    text_mod_link_check: bool = True
+    text_mod_link_timeout: int = 8
+    text_mod_link_max: int = 2
+    text_mod_preview_chars: int = 600
 
     def has_credentials(self) -> bool:
         return bool(self.app_id and self.app_secret)
@@ -241,6 +246,10 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         text_mod_action=str(text_mod.get("action", "recall_mute")),
         text_mod_minutes=int(text_mod.get("minutes", 10) or 10),
         text_mod_prompt=str(text_mod.get("prompt", "")),
+        text_mod_link_check=bool(text_mod.get("link_check", True)),
+        text_mod_link_timeout=int(text_mod.get("link_timeout", 8) or 8),
+        text_mod_link_max=int(text_mod.get("link_max", 2) or 2),
+        text_mod_preview_chars=int(text_mod.get("preview_chars", 600) or 600),
         plugins_enabled=bool(plugins.get("enabled", False)),
         plugins_dir=(Path(str(plugins.get("dir", "plugins")))
                      if Path(str(plugins.get("dir", "plugins"))).is_absolute()

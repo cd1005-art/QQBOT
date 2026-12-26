@@ -326,9 +326,13 @@ def main() -> int:
         st, j, _ = call("GET", "/panel/api/textmod", cookie=cookie)
         assert st == 200 and j["data"]["enabled"] is False, (st, j)
         st, j, _ = call("POST", "/panel/api/textmod", {
-            "enabled": True, "action": "recall", "minutes": 15, "prompt": ""}, cookie=cookie)
+            "enabled": True, "action": "recall", "minutes": 15, "prompt": "",
+            "link_check": False, "link_timeout": 5}, cookie=cookie)
         assert st == 200 and j["data"]["enabled"] is True and j["data"]["action"] == "recall" \
-            and j["data"]["minutes"] == 15, (st, j)
+            and j["data"]["minutes"] == 15 and j["data"]["link_check"] is False \
+            and j["data"]["link_timeout"] == 5, (st, j)
+        st, j, _ = call("POST", "/panel/api/textmod", {"link_timeout": 99}, cookie=cookie)
+        assert st == 400, (st, j)
         st, j, _ = call("POST", "/panel/api/textmod", {"action": "bad"}, cookie=cookie)
         assert st == 400, (st, j)
         st, j, _ = call("POST", "/panel/api/groups/policy", {

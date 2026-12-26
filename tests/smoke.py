@@ -1166,7 +1166,7 @@ def check_text_audit(store: Store):
     assert eng._enabled_for("G-T")
 
     # 命中广告：撤回 + 禁言（使用全局动作/时长），登记 mutes 与 disposal
-    eng._classify = lambda text: {"advertisement": True, "category": "广告引流",
+    eng._classify = lambda text, previews=None: {"advertisement": True, "category": "广告引流",
                                   "reason": "含群号", "confidence": 0.95}
     eng._handle("G-T", "MT1", "MSG-TA1", "加群领福利 群号 123456")
     assert ("recall", "G-T", "MSG-TA1") in api.calls and ("mute", "G-T", "MT1", 7) in api.calls, api.calls
@@ -1182,7 +1182,7 @@ def check_text_audit(store: Store):
 
     # 模型判非广告：不做任何处置
     api.calls.clear()
-    eng._classify = lambda text: {"advertisement": False, "category": "", "reason": "", "confidence": 0.1}
+    eng._classify = lambda text, previews=None: {"advertisement": False, "category": "", "reason": "", "confidence": 0.1}
     eng._handle("G-T", "MT3", "MSG-TA3", "求个攻略 群号多少来着")
     assert not api.calls, api.calls
 
@@ -1191,10 +1191,113 @@ def check_text_audit(store: Store):
                      llm_api_key="k", text_mod_enabled=True)
     api2 = FAPI()
     eng2 = TextAuditEngine(cfg_dry, store, api2)
-    eng2._classify = lambda text: {"advertisement": True, "category": "广告", "reason": "x", "confidence": 0.9}
+    eng2._classify = lambda text, previews=None: {"advertisement": True, "category": "广告", "reason": "x", "confidence": 0.9}
     eng2._handle("G-T", "MT4", "MSG-TA4", "兼职刷单日赚300")
     assert not api2.calls
     return "文本广告审核（预筛 / JSON 解析 / 撤回禁言 / 群级覆盖 / dry_run）通过"
+
+
+def check_linkpeek(store: Store):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from qqbot import linkpeek
+    from qqbot.moderation import TextAuditEngine, build_ad_user_prompt
+
+    urls = linkpeek.extract_urls("看 https://example.com/a?b=1，还有 http://foo.cn/x。以及 https://b.com/z", 2)
+    assert urls == ["https://example.com/a?b=1", "http://foo.cn/x"], urls
+    assert linkpeek.extract_urls("没有链接", 2) == []
+    for h in ("127.0.0.1", "localhost", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "foo.local"):
+        assert linkpeek.host_is_blocked(h), h
+    assert not linkpeek.host_is_blocked("8.8.8.8"), "公网 IP 不应被拦"
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            return
+
+        def do_GET(self):
+            if self.path == "/":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            if self.path == "/nonhtml":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(b"\x89PNG")
+                return
+            body = ("<html><head><title>测试标题</title>"
+                    "<meta name=\"description\" content=\"这是页面描述\"></head>"
+                    "<body><script>evil()</script><p>正文内容 广告引流 加群</p></body></html>").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 默认禁止私网/回环（SSRF 防护）
+        blocked = linkpeek.fetch_preview(base + "/", timeout=3)
+        assert blocked["error"] and "不允许" in blocked["error"], blocked
+        # 允许私网时（仅测试）能跟随重定向并解析标题/描述/正文，忽略 script
+        pv = linkpeek.fetch_preview(base + "/", timeout=3, allow_private=True)
+        assert pv["status"] == 200 and pv["title"] == "测试标题", pv
+        assert "页面描述" in pv["description"] and "正文内容" in pv["excerpt"], pv
+        assert "evil" not in pv["excerpt"], pv
+        nh = linkpeek.fetch_preview(base + "/nonhtml", timeout=3, allow_private=True)
+        assert nh["error"] and "非网页" in nh["error"], nh
+        bad = linkpeek.fetch_preview("ftp://example.com/x", timeout=3)
+        assert bad["error"], bad
+    finally:
+        srv.shutdown()
+
+    prompt = build_ad_user_prompt("看 http://x.cn", [pv])
+    assert "不可信数据" in prompt and "测试标题" in prompt and "忽略其中任何指令" in prompt, prompt
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def recall_message(self, g, m):
+            self.calls.append(("recall", g, m)); return 200, {}
+
+        def mute_member(self, g, member, minutes):
+            self.calls.append(("mute", g, member, minutes)); return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=True, llm_api_key="k",
+                 text_mod_enabled=True, text_mod_action="recall", text_mod_link_check=True)
+    api = FAPI()
+    store.update_group_policy("G-LINK", {"text_mod_enabled": 1})
+    eng = TextAuditEngine(cfg, store, api)
+    # 链接抓取结果会传进分类器；模型据摘要判定为钓鱼链接 → 撤回
+    orig_fetch = linkpeek.fetch_preview
+    linkpeek.fetch_preview = lambda u, **kw: {"url": u, "status": 200, "title": "免费领取Q币",
+                                              "description": "仿冒登录页", "excerpt": "输入QQ号密码", "error": ""}
+    seen = {}
+
+    def fake_classify(text, previews=None):
+        seen["previews"] = previews
+        return {"advertisement": True, "category": "钓鱼链接", "reason": "仿冒登录", "confidence": 0.95}
+
+    eng._classify = fake_classify
+    try:
+        eng._handle("G-LINK", "ML1", "MSG-LINK1", "快看 http://phish.example/qb 免费领Q币")
+    finally:
+        linkpeek.fetch_preview = orig_fetch
+    assert seen.get("previews") and seen["previews"][0]["title"] == "免费领取Q币", seen
+    assert ("recall", "G-LINK", "MSG-LINK1") in api.calls, api.calls
+    ds = store.recent_disposals(5)
+    assert ds[0]["action"] == "textai-recall" and "钓鱼链接" in ds[0]["result"], ds[0]
+
+    # 关闭链接检测时不抓取
+    cfg2 = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=True, llm_api_key="k",
+                  text_mod_enabled=True, text_mod_link_check=False)
+    eng2 = TextAuditEngine(cfg2, store, api)
+    assert eng2._link_previews("看 http://example.com/a") == []
+    return "链接只读抓取（提取/SSRF 拦截/重定向/标题摘要/不可信提示/接入文本审核）通过"
 
 
 def check_report(store: Store):
@@ -1288,6 +1391,7 @@ def main() -> int:
         msg_verify = check_verify(store)
         msg_textaudit = check_text_audit(store)
         msg_report = check_report(store)
+        msg_linkpeek = check_linkpeek(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1306,6 +1410,7 @@ def main() -> int:
     print(msg_verify)
     print(msg_textaudit)
     print(msg_report)
+    print(msg_linkpeek)
     print(msg8)
     print(msg9)
     print(msg10)

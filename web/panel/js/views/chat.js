@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/chat（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226e";
+import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226f";
 
 export async function viewChat() {
   $("#main").innerHTML = `<div class="topbar"><h1>对话</h1></div>${skeleton(4)}`;

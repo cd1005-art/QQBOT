@@ -272,7 +272,9 @@ class Store:
             return conn.execute(
                 "SELECT g.group_openid, g.title, g.last_seen, "
                 "(SELECT COUNT(*) FROM members m WHERE m.group_openid=g.group_openid) AS members, "
-                "(SELECT COUNT(*) FROM messages x WHERE x.group_openid=g.group_openid) AS messages "
+                "(SELECT COUNT(*) FROM messages x WHERE x.group_openid=g.group_openid) AS messages, "
+                "COALESCE((SELECT s.auto_rules FROM group_settings s "
+                "          WHERE s.group_openid=g.group_openid), 1) AS auto_rules "
                 "FROM groups g ORDER BY g.last_seen DESC").fetchall()
 
     def list_members(self, group_openid: str, limit: int = 50) -> list[sqlite3.Row]:

@@ -443,6 +443,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
 
+        if path == "/panel/api/groups/auto-rules/batch":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.batch_auto_rules(body)})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
         if path == "/panel/api/groups/auto-rules":
             body = self._body()
             g = body.get("group") or ""

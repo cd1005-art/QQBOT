@@ -279,6 +279,27 @@ def main() -> int:
             "source": "G1", "targets": []}, cookie=cookie)
         assert st == 400 and "目标群" in j["error"], (st, j)
 
+        # 多群批量自动处置开关：去重生效、状态写入 group_settings
+        st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
+            "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)
+        assert st == 200 and j["data"]["applied"] == ["G1", "G2"], (st, j)
+        assert store.get_group_setting("G2")["auto_rules"] == 0
+        st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
+            "groups": ["G2"], "enabled": True}, cookie=cookie)
+        assert st == 200 and store.get_group_setting("G2")["auto_rules"] == 1, (st, j)
+        # 缺 groups / enabled → 400
+        st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
+            "groups": [], "enabled": True}, cookie=cookie)
+        assert st == 400 and "至少" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
+            "groups": ["G1"]}, cookie=cookie)
+        assert st == 400 and "enabled" in j["error"], (st, j)
+        # 群列表带 auto_rules 字段
+        store.touch_group("G1")
+        store.set_group_title("G1", "测试群")
+        st, j, _ = call("GET", "/panel/api/groups", cookie=cookie)
+        assert st == 200 and any(g["group_openid"] == "G1" and g["auto_rules"] == 0 for g in j["data"]), j
+
         # 误判回滚：造一条禁言类处置记录
         store.log_disposal(None, "G1", "M1", "MSG1", "flood-recall_mute", True, "刷屏")
         did = store.recent_disposals(1)[0]["id"]
@@ -394,7 +415,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

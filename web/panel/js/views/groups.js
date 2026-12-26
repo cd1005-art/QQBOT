@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226e";
-import { groupJoins } from "./joins.js?v=20261226e";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226f";
+import { groupJoins } from "./joins.js?v=20261226f";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -17,6 +17,7 @@ export async function viewGroups() {
       <select id="gsel" style="width:auto;min-width:280px" onchange="state.group=this.value;state.gtab='overview';loadGroup();if($('#gidHint'))$('#gidHint').textContent=this.value">
         ${state.groups.map(g => `<option value="${g.group_openid}" title="${esc(g.group_openid)}" ${g.group_openid === state.group ? "selected" : ""}>${esc(groupLabel(g))}　成员 ${g.members} · 消息 ${g.messages}</option>`).join("")}
       </select>
+      <button class="btn sm" onclick="batchRulesDialog()">批量自动处置</button>
       <button class="btn sm" onclick="loadGroup()">刷新</button>
       <span class="meta mono" id="gidHint" style="color:var(--muted);font-size:11.5px"></span>
     </div>
@@ -589,6 +590,76 @@ export async function policyCopyApply(req) {
     const d = j.data || {};
     toast(`已应用到 ${(d.applied || []).length} 个群` + ((d.skipped || []).length ? `，跳过 ${d.skipped.length} 个` : ""), "ok");
   } else toast("批量下发失败：" + j.error, "bad");
+}
+
+/* ---------------- 多群批量自动处置开关 ---------------- */
+
+export function batchRulesDialog() {
+  const gs = state.groups || [];
+  if (!gs.length) return toast("还没有群记录", "bad");
+  const mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = `<div class="modal" style="max-width:560px">
+    <h3>批量设置自动处置</h3>
+    <p>统一开启或关闭所选群的「自动处置规则」（命中关键词规则时的撤回/禁言等）。关闭后本群仍会记录消息，但规则不会执行。</p>
+    <div class="row" style="gap:14px;margin-bottom:12px">
+      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+        <input type="radio" name="brAction" value="1" checked style="width:auto"> 开启</label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+        <input type="radio" name="brAction" value="0" style="width:auto"> 关闭</label>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <span style="font-size:12.5px;color:var(--sub)">目标群（${gs.length}）</span><span class="sp" style="flex:1"></span>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+        <input type="checkbox" id="brAll" onchange="toggleAllAuto(this.checked)" style="width:auto"> 全选</label>
+    </div>
+    <div style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+      ${gs.map(g => {
+        const on = g.auto_rules == null ? true : !!g.auto_rules;
+        return `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" name="brGroup" value="${esc(g.group_openid)}" style="width:auto">
+          <span style="flex:1">${esc(groupLabel(g))}</span>
+          <span class="badge ${on ? "ok" : "warn"}">${on ? "自动处置：开" : "自动处置：关"}</span>
+          <span style="color:var(--muted);font-size:11.5px">成员 ${g.members ?? 0}</span></label>`;
+      }).join("")}
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button class="btn ghost" data-x="0">取消</button>
+      <button class="btn pri" data-x="1">应用</button>
+    </div></div>`;
+  const close = () => { if (mask.parentNode) document.body.removeChild(mask); };
+  mask.addEventListener("click", e => {
+    const b = e.target.closest("[data-x]");
+    if (b) {
+      if (b.dataset.x !== "1") { close(); return; }
+      const groups = Array.from(mask.querySelectorAll('input[name="brGroup"]:checked')).map(el => el.value);
+      const enabled = (mask.querySelector('input[name="brAction"]:checked') || {}).value === "1";
+      if (!groups.length) { toast("至少选择一个群", "bad"); return; }
+      close();
+      batchAutoRulesApply(groups, enabled);
+      return;
+    }
+    if (e.target === mask) close();
+  });
+  document.body.appendChild(mask);
+}
+
+export function toggleAllAuto(checked) {
+  $$('input[name="brGroup"]').forEach(el => { el.checked = !!checked; });
+}
+
+export async function batchAutoRulesApply(groups, enabled) {
+  const ok = await confirmBox(enabled ? "确认批量开启自动处置" : "确认批量关闭自动处置",
+    `将对 ${groups.length} 个群${enabled ? "开启" : "关闭"}自动处置规则。`, !enabled);
+  if (!ok) return;
+  const j = await api("/panel/api/groups/auto-rules/batch", {
+    method: "POST", body: JSON.stringify({ groups, enabled }) });
+  if (j.ok) {
+    toast(`已${enabled ? "开启" : "关闭"} ${((j.data || {}).applied || []).length} 个群的自动处置`, "ok");
+    api("/panel/api/groups").then(r => { if (r.ok) state.groups = r.data; });
+    // 当前群开关可能变化：重新加载概览里的开关状态
+    if (state.gtab === "overview") loadGroup();
+  } else toast("批量设置失败：" + j.error, "bad");
 }
 
 export async function toggleGroupRules(enabled) {

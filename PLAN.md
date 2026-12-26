@@ -389,6 +389,12 @@ keep_local = false      # 是否同时落盘一份
 - 前端：群管理「策略」tab 新增「复制到其他群…」弹窗：勾选复制项目与目标群（支持全选），应用前二次确认，结果 toast 显示成功/跳过数量。
 - 测试：`tests/panel_http.py` 覆盖字段子集复制（未选字段不被改写）、跳过源群与重复目标、非法字段与空目标 400。
 
+### 多群批量自动处置开关（2026-12-26）
+
+- 后端：`PanelService.batch_auto_rules` + `POST /panel/api/groups/auto-rules/batch`（`{groups[], enabled}`），去重后逐群写 `group_settings.auto_rules` 并留 `group-auto-rules-batch` 审计；`GET /panel/api/groups` 增加 `auto_rules` 字段供前端展示当前状态。
+- 前端：群管理顶栏新增「批量自动处置」弹窗——选择开启/关闭、群列表显示当前开关徽标、支持全选、二次确认（关闭用危险样式）、应用后刷新群状态。
+- 测试：`tests/panel_http.py` 覆盖批量开/关生效、去重、缺参 400、群列表带 `auto_rules`。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

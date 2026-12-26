@@ -560,6 +560,27 @@ class PanelService:
                               json.dumps(patch, ensure_ascii=False), True, "saved")
         return self.group_policy(g)
 
+    def batch_auto_rules(self, body: dict) -> dict:
+        """多群批量开启/关闭自动处置（group_settings.auto_rules）。"""
+        raw = body.get("groups") or []
+        if not isinstance(raw, list):
+            raise ValueError("groups 必须是群 openid 数组")
+        groups = [str(x).strip() for x in raw if str(x).strip()]
+        if not groups:
+            raise ValueError("请选择至少一个群")
+        if len(groups) > 500:
+            raise ValueError("群数量过多（上限 500）")
+        if "enabled" not in body:
+            raise ValueError("缺少 enabled")
+        enabled = bool(body["enabled"])
+        applied: list[str] = []
+        for g in dict.fromkeys(groups):
+            self.store.set_group_auto_rules(g, enabled)
+            self.store.log_action("group-auto-rules-batch", g, None,
+                                  json.dumps({"enabled": enabled}), True, "changed")
+            applied.append(g)
+        return {"enabled": enabled, "applied": applied}
+
     def copy_group_policy(self, body: dict) -> dict:
         """把某个群已保存的策略复制到若干目标群（批量下发）。
 

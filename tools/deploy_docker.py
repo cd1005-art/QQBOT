@@ -259,7 +259,23 @@ def local_build(c, base_image: str) -> tuple[int, str]:
     if code != 0:
         return code, out
 
-    # 以当前运行镜像为底（本地已有，不联网）
+    # 以当前运行镜像为底（本地已有，不联网）。
+    # 但每次 --local-build 都会在底上叠 COPY 层，反复多次会超过 docker 的层数上限（max depth exceeded）；
+    # 层数过高时自动拉取 CI 构建的干净镜像当底座（CI 镜像只有十几层）。
+    _, layers_s = run(c, f"docker image inspect {base_image} --format '{{{{len .RootFS.Layers}}}}'",
+                      timeout=30, quiet=True)
+    try:
+        layers = int(layers_s.strip() or "0")
+    except ValueError:
+        layers = 0
+    if layers >= 95:
+        pc, pout = run(c, "timeout 180 docker pull ghcr.io/cd1005-art/qqbot:latest",
+                       timeout=200, quiet=True)
+        if pc == 0:
+            base_image = "ghcr.io/cd1005-art/qqbot:latest"
+        else:
+            return 1, (f"本地镜像层数 {layers} 过高（docker 上限约 125），且拉取远端底座失败："
+                       "请先执行正常部署（python tools/deploy_docker.py）让 CI 镜像就位后再用 --local-build")
     code, _ = run(c, f"docker tag {base_image} qqbot-local-base:latest", timeout=60, quiet=True)
     if code != 0:
         return code, "无法标记本地基础镜像"

@@ -501,6 +501,12 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
+    def member_detail(self, g: str, m: str) -> dict:
+        m = (m or "").strip()
+        if not m:
+            raise ValueError("缺少 member 参数")
+        return self.store.member_detail(g, m, limit=20)
+
     def group_policy(self, g: str) -> dict:
         policy = self.store.get_group_policy(g)
         policy["group_openid"] = g

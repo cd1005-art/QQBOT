@@ -80,6 +80,7 @@ export function drawer(title, html) {
     if (e.target === mask || e.target.closest("[data-close]")) document.body.removeChild(mask);
   });
   document.body.appendChild(mask);
+  return mask;
 }
 
 export function skeleton(rows = 5) {

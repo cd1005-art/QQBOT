@@ -195,6 +195,10 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/panel/api/join-strategies":
                 self._json({"ok": True, "data": p.strategies(
                     qs.get("cursor", [""])[0], min(int(qs.get("limit", ["50"])[0]), 100))})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/member") \
+                    and len(path.split("/")) == 6:
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.member_detail(g, qs.get("member", [""])[0])})
             elif path.startswith("/panel/api/groups/") and path.endswith("/members"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": [dict(r) for r in p.store.list_members(g, 200)]})
@@ -263,6 +267,8 @@ class _Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             self._json({"ok": False, "error": friendly_error(exc)}, 400)
         except AuthError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
         except Exception as exc:
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)

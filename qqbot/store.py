@@ -725,6 +725,46 @@ class Store:
                 "GROUP BY mb.member_openid ORDER BY mb.last_seen DESC LIMIT ?",
                 (since, group_openid, since, limit)).fetchall()
 
+    def member_detail(self, group_openid: str, member_openid: str,
+                      limit: int = 20) -> dict:
+        """成员画像：基础信息 + 当前有效禁言 + 最近消息 + 最近处置。
+
+        成员可能只在平台成员表里（本地未发过言），此时 member 为 None，
+        消息/处置仍按 member_openid 查，返回空列表即可。
+        """
+        now = int(time.time())
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT member_openid, nickname, union_openid, first_seen, last_seen, msg_count "
+                "FROM members WHERE group_openid=? AND member_openid=?",
+                (group_openid, member_openid)).fetchone()
+            agg = conn.execute(
+                "SELECT COUNT(*) AS kept, COALESCE(SUM(recalled), 0) AS recalled "
+                "FROM messages WHERE group_openid=? AND member_openid=?",
+                (group_openid, member_openid)).fetchone()
+            msgs = conn.execute(
+                "SELECT message_id, content, created_at, recalled FROM messages "
+                "WHERE group_openid=? AND member_openid=? ORDER BY created_at DESC LIMIT ?",
+                (group_openid, member_openid, limit)).fetchall()
+            disps = conn.execute(
+                "SELECT id, rule_id, action, ok, result, created_at, mistaken, reverted "
+                "FROM disposals WHERE group_openid=? AND member_openid=? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (group_openid, member_openid, limit)).fetchall()
+            mute = conn.execute(
+                "SELECT id, minutes, source, expires_at, created_at FROM mutes "
+                "WHERE group_openid=? AND member_openid=? AND done=0 AND expires_at>? "
+                "ORDER BY expires_at DESC LIMIT 1",
+                (group_openid, member_openid, now)).fetchone()
+        return {
+            "member": dict(row) if row else None,
+            "mute": dict(mute) if mute else None,
+            "messages": [dict(r) for r in msgs],
+            "disposals": [dict(r) for r in disps],
+            "kept_messages": int(agg["kept"] or 0),
+            "recalled_messages": int(agg["recalled"] or 0),
+        }
+
     def event_stream(self, limit: int = 50, event_type: str | None = None) -> list[sqlite3.Row]:
         sql = "SELECT event_type, group_openid, payload, received_at FROM raw_events"
         args: tuple = ()

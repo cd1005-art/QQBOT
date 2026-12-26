@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226b";
-import { groupJoins } from "./joins.js?v=20261226b";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226c";
+import { groupJoins } from "./joins.js?v=20261226c";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -138,13 +138,14 @@ export function platTable(d) {
   if (d && d.fallback) {
     return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
         <th style="width:200px">活跃成员</th><th>member_openid</th><th style="width:70px">发言</th>
-        <th style="width:110px">最近活跃</th><th style="width:200px">操作</th></tr></thead><tbody>
+        <th style="width:110px">最近活跃</th><th style="width:260px">操作</th></tr></thead><tbody>
         ${rows.map(m => `<tr>
           <td>${who(m.nickname, m.member_openid)}</td>
           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
           <td class="num">${m.recent_msgs ?? m.msg_count ?? 0}</td>
           <td style="color:var(--muted);font-size:12px">${ago(m.last_seen)}</td>
-          <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+          <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+              <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
               <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
               <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
       </tbody></table></div>`;
@@ -152,13 +153,14 @@ export function platTable(d) {
   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
   return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
       <th style="width:200px">平台成员</th><th>member_openid</th><th style="width:86px">角色</th>
-      <th style="width:150px">入群时间</th><th style="width:230px">操作</th></tr></thead><tbody>
+      <th style="width:150px">入群时间</th><th style="width:290px">操作</th></tr></thead><tbody>
       ${rows.map(m => `<tr>
         <td>${who(m.username, m.member_openid)}${m.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
         <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
         <td><span class="badge ${roleCls(m.member_role)}">${ROLE_LABEL[m.member_role] || esc(m.member_role || "-")}</span></td>
         <td style="color:var(--muted);font-size:12px">${esc(m.joined_at || "-")}</td>
-        <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+        <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+            <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
             <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
             <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
@@ -227,14 +229,15 @@ export function membersTable(rows) {
   if (!rows.length) return empty("暂无成员记录", "等群成员发一条消息");
   return `<table><thead><tr><th style="width:200px">成员</th><th>member_openid</th>
     <th style="width:64px">发言</th><th style="width:110px">首次出现</th>
-    <th style="width:90px">最近</th><th style="width:210px">操作</th></tr></thead><tbody>
+    <th style="width:90px">最近</th><th style="width:270px">操作</th></tr></thead><tbody>
     ${rows.map(m => `<tr data-k="${esc((m.member_openid + " " + (m.nickname || "")).toLowerCase())}">
       <td>${who(m.nickname, m.member_openid)}</td>
       <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
       <td class="num">${m.msg_count}</td>
       <td style="color:var(--muted);font-size:12px">${m.first_seen ? ts(m.first_seen, false) : "-"}</td>
       <td style="color:var(--muted)">${ago(m.last_seen)}</td>
-      <td><button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+      <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+          <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
           <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button>
           <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button></td></tr>`).join("")}
   </tbody></table>`;
@@ -286,6 +289,73 @@ export function askMute(member) {
 
 export function askKick(member) {
   act("kick", { member });
+}
+
+/* ---------------- 成员画像 ---------------- */
+
+export async function memberDrawer(member) {
+  if (!state.group) return toast("请先选择群", "bad");
+  const g = state.group;
+  const dm = drawer("成员画像", skeleton(3));
+  const box = dm.querySelector(".body");
+  const j = await api(`/panel/api/groups/${g}/member?member=${encodeURIComponent(member)}`);
+  if (!j.ok) { box.innerHTML = empty("读取失败", j.error || "接口错误"); return; }
+  const d = j.data || {}, mb = d.member || {};
+  const muteLine = d.mute
+    ? `<div style="color:var(--warn);font-size:12.5px;margin-top:6px">禁言中 · ${d.mute.minutes} 分钟（来源 ${esc(d.mute.source)}）· 到 ${ts(d.mute.expires_at)} 自动解禁</div>`
+    : `<div style="color:var(--muted);font-size:12.5px;margin-top:6px">当前无有效禁言记录</div>`;
+  const msgRows = (d.messages || []).length
+    ? d.messages.map(x => `<tr>
+        <td style="color:var(--muted)">${ts(x.created_at)}</td>
+        <td>${esc((x.content || "").slice(0, 200)) || '<span style="color:var(--muted)">[非文本或空]</span>'}</td>
+        <td>${x.recalled ? '<span class="badge warn">已撤回</span>' : '<span class="badge ok">正常</span>'}</td></tr>`).join("")
+    : `<tr><td colspan="3" style="color:var(--muted)">暂无留存消息</td></tr>`;
+  const dispRows = (d.disposals || []).length
+    ? d.disposals.map(x => `<tr>
+        <td style="color:var(--muted)">${ts(x.created_at)}</td>
+        <td>${esc(x.action)}</td>
+        <td>${x.mistaken ? '<span class="badge info">误判</span>' : (x.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">失败/未执行</span>')}${x.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
+        <td style="color:var(--muted);font-size:12px">${esc((x.result || "").slice(0, 80))}</td></tr>`).join("")
+    : `<tr><td colspan="4" style="color:var(--muted)">暂无处置记录</td></tr>`;
+  box.innerHTML = `
+    <div class="panel-b" style="padding-top:0">
+      <div class="row"><b style="font-size:15px">${esc(mb.nickname || "（本地无昵称）")}</b>
+        ${d.mute ? '<span class="badge warn">禁言中</span>' : ''}
+        ${d.member ? '' : '<span class="badge info">未在本地成员表</span>'}</div>
+      <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(member)}</div>
+      ${muteLine}
+      <div class="row mt8" style="gap:6px;flex-wrap:wrap">
+        <button class="btn sm" onclick="memberAct('mute','${esc(member)}')">禁言</button>
+        <button class="btn sm" onclick="memberAct('unmute','${esc(member)}')">解禁</button>
+        <button class="btn sm bad" onclick="memberAct('kick','${esc(member)}')">移出</button>
+        <button class="btn sm" onclick="memberAct('blacklist','${esc(member)}')">拉黑</button>
+      </div>
+    </div>
+    <div class="cards" style="margin:12px 0 4px">
+      ${card("发言次数", mb.msg_count ?? 0, "来自消息事件")}
+      ${card("最近活跃", ago(mb.last_seen), mb.last_seen ? ts(mb.last_seen) : "-")}
+      ${card("首次出现", mb.first_seen ? ts(mb.first_seen, false) : "-", mb.first_seen ? ago(mb.first_seen) : "未知")}
+      ${card("留存消息", d.kept_messages ?? 0, `已撤回 ${d.recalled_messages ?? 0}`)}
+    </div>
+    <div style="margin:14px 0 6px;font-size:12.5px;color:var(--sub)">最近消息</div>
+    <div class="flush" style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
+      <table><thead><tr><th style="width:96px">时间</th><th>内容</th><th style="width:70px">状态</th></tr></thead>
+      <tbody>${msgRows}</tbody></table>
+    </div>
+    <div style="margin:14px 0 6px;font-size:12.5px;color:var(--sub)">最近处置</div>
+    <div class="flush" style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
+      <table><thead><tr><th style="width:96px">时间</th><th style="width:110px">动作</th><th style="width:110px">结果</th><th>说明</th></tr></thead>
+      <tbody>${dispRows}</tbody></table>
+    </div>`;
+}
+
+export function memberAct(kind, member) {
+  const dm = document.querySelector(".drawer-mask");
+  if (dm) dm.remove();
+  if (kind === "mute") return askMute(member);
+  if (kind === "kick") return askKick(member);
+  if (kind === "unmute") return act("unmute", { member });
+  if (kind === "blacklist") return act("blacklist-add", { member });
 }
 
 /* ---------------- 入群申请（人工审批工作台） ---------------- */

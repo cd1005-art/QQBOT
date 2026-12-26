@@ -211,6 +211,27 @@ def main() -> int:
             "action": "kick", "group": "G1", "member": "M9"}, cookie=cookie)
         assert st == 200, (st, j)
 
+        # 成员画像：成员信息 + 禁言 + 最近消息 + 最近处置
+        store.touch_member("G1", "M1", nickname="小明")
+        store.add_message("MSG-M1", "G1", "M1", "你好", 1700000000)
+        store.add_message("MSG-M2", "G1", "M1", "广告", 1700000100)
+        store.mark_recalled("MSG-M2")
+        store.add_mute("G1", "M1", 10, source="manual")
+        store.log_disposal(None, "G1", "M1", "MSG-M2", "recall", True, "撤回成功")
+        st, j, _ = call("GET", "/panel/api/groups/G1/member?member=M1", cookie=cookie)
+        d = j.get("data") or {}
+        assert st == 200 and j["ok"], (st, j)
+        assert d["member"]["nickname"] == "小明" and d["member"]["msg_count"] == 1, d
+        assert d["kept_messages"] == 2 and d["recalled_messages"] == 1, d
+        assert d["mute"]["source"] == "manual" and d["mute"]["minutes"] == 10, d
+        assert [m["message_id"] for m in d["messages"]] == ["MSG-M2", "MSG-M1"], d["messages"]
+        assert d["disposals"][0]["action"] == "recall", d["disposals"]
+        # 只存在于平台成员表（本地无记录）也能返回空画像，不报错
+        st, j, _ = call("GET", "/panel/api/groups/G1/member?member=UNKNOWN", cookie=cookie)
+        assert st == 200 and j["data"]["member"] is None and j["data"]["messages"] == [], (st, j)
+        # 缺 member 参数 → 400
+        st, j, _ = call("GET", "/panel/api/groups/G1/member", cookie=cookie)
+        assert st == 400 and "member" in j["error"], (st, j)
         st, j, _ = call("GET", "/panel/api/groups/G1/stats", cookie=cookie)
         assert st == 200 and j["data"]["state"]["admin_permissions"][0]["group_authorized"] is True, (st, j)
 

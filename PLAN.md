@@ -377,6 +377,12 @@ keep_local = false      # 是否同时落盘一份
 - LLM / Vision 客户端对 429 / 5xx / 网络错误做有限指数退避重试（最多 2 次，尊重 Retry-After，封顶 8s），4xx 不重试。
 - 测试：`tests/panel_http.py` 覆盖改密失效 / 登录限流 / 413 / 路径穿越；`tests/smoke.py` 覆盖 LLM/Vision 重试。
 
+### 成员画像（2026-12-26）
+
+- 后端：`Store.member_detail(g, m)` 聚合成员基础信息（发言数 / 首次出现 / 最近活跃）+ 当前有效禁言 + 最近 20 条留存消息（含撤回标记）+ 最近 20 条处置；`GET /panel/api/groups/{g}/member?member=<openid>`（缺参 400，未知成员返回空画像）。
+- 前端：成员表 / 平台成员表 / 降级活跃成员表统一加「画像」按钮；抽屉展示四张指标卡、禁言到期提示、快捷操作（禁言/解禁/移出/拉黑，操作前关闭抽屉避免数据陈旧）与最近消息、最近处置两张表。
+- 测试：`tests/panel_http.py` 覆盖画像返回结构、未知成员、缺参 400；`tests/panel_frontend.py --live` 自动取首个本地成员校验画像接口。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

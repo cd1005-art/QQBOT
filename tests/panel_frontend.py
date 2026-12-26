@@ -23,6 +23,7 @@ import re
 import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -266,7 +267,17 @@ def check_live(base: str) -> list[str]:
                         errs.append(f"线上群接口 {name} 失败：{j.get('error')}")
                 except Exception as exc:  # noqa: BLE001
                     errs.append(f"线上群接口 {name} 异常：{exc}")
-            print(f"  接口  {len(checks)} 个只读接口 + 7 个群接口已检查（首个群 {g[:8]}…）")
+            # 成员画像需要真实成员 openid：取第一个本地成员
+            gm = get(f"/api/groups/{g}/members").get("data") or []
+            if gm:
+                mid = gm[0]["member_openid"]
+                j = get(f"/api/groups/{g}/member?member={urllib.parse.quote(mid)}")
+                if not j.get("ok"):
+                    errs.append(f"线上成员画像接口失败：{j.get('error')}")
+                group_checks = 8
+            else:
+                group_checks = 7
+            print(f"  接口  {len(checks)} 个只读接口 + {group_checks} 个群接口已检查（首个群 {g[:8]}…）")
         else:
             print(f"  接口  {len(checks)} 个只读接口已检查（暂无群数据，跳过群维度）")
     except Exception as exc:  # noqa: BLE001

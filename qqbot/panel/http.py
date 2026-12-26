@@ -208,6 +208,9 @@ class _Handler(BaseHTTPRequestHandler):
                 n = int(qs.get("limit", ["50"])[0])
                 rows = (p.store.search_messages(g, q, n) if q else p.store.messages(g, n))
                 self._json({"ok": True, "data": [dict(r) for r in rows]})
+            elif path == "/panel/api/reviews":
+                self._json({"ok": True, "data": p.pending_reviews(
+                    min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0])})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
                 n = int(qs.get("limit", ["50"])[0])
@@ -547,6 +550,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 403)
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/reviews/handle":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.handle_review(body)})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
         if path == "/panel/api/disposals/revert":

@@ -406,6 +406,13 @@ keep_local = false      # 是否同时落盘一份
 - 前端：群概览「快捷操作」下方新增配额条：@全体徽标（可用显示剩余 x/1，用完变警告并禁用「发 @全体」按钮）、主动消息今日已发条数（hover 显示面板/定时/@全体分项）、口径说明。
 - 测试：`tests/panel_http.py` 覆盖初始配额、成功计数、失败不计、active 汇总；`tests/panel_frontend.py --live` 增加 quota 只读检查。
 
+### 待复核队列（2026-12-26）
+
+- 数据：`disposals` 增加 `reviewed / reviewed_at / review_note` 列（新库建表 + 老库迁移）；图片审核动作 `vision-none`（只提示）视为待复核项。
+- 后端：`Store.pending_reviews / mark_reviewed`；`PanelService.pending_reviews / handle_review`；`GET /panel/api/reviews`、`POST /panel/api/reviews/handle`（op = recall / mute / ignore）；撤回与禁言复用 `actions.run_group_action`（受 dry_run / 白名单 / 权限前置校验约束），处理后写 `review` / `review-ignore` 审计，重复处理 / 非复核项 / 非法 op 400。
+- 前端：新增一级页面「待复核」（`js/views/reviews.js`）：列出时间 / 群 / 成员 / 告警说明 / 消息状态（含已撤回标记与内容片段）/ 操作（撤回二次确认、禁言时长弹窗含预设、忽略二次确认）。
+- 测试：`tests/panel_http.py` 覆盖入队、忽略、撤回、禁言、出队、重复/非法/非复核项 400、dry_run 403 且记录仍待复核；`tests/panel_frontend.py --live` 增加 `/api/reviews` 检查。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

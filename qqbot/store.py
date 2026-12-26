@@ -75,7 +75,10 @@ CREATE TABLE IF NOT EXISTS disposals (
     action        TEXT,
     ok            INTEGER NOT NULL,
     result        TEXT,
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    reviewed      INTEGER NOT NULL DEFAULT 0,
+    reviewed_at   INTEGER,
+    review_note   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_disposals_time ON disposals(created_at DESC);
 CREATE TABLE IF NOT EXISTS schedules (
@@ -184,6 +187,12 @@ class Store:
                 conn.execute("ALTER TABLE disposals ADD COLUMN mistaken_at INTEGER")
             if "reverted" not in dcols:
                 conn.execute("ALTER TABLE disposals ADD COLUMN reverted INTEGER NOT NULL DEFAULT 0")
+            if "reviewed" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0")
+            if "reviewed_at" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN reviewed_at INTEGER")
+            if "review_note" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN review_note TEXT")
             gcols = [r["name"] for r in conn.execute("PRAGMA table_info(group_settings)").fetchall()]
             if "policy" not in gcols:
                 conn.execute("ALTER TABLE group_settings ADD COLUMN policy TEXT")
@@ -801,6 +810,30 @@ class Store:
             "kept_messages": int(agg["kept"] or 0),
             "recalled_messages": int(agg["recalled"] or 0),
         }
+
+    def pending_reviews(self, limit: int = 50, group_openid: str | None = None) -> list[sqlite3.Row]:
+        """待复核队列：图片审核动作为「只提示」(vision-none) 且未人工复核的告警。"""
+        sql = ("SELECT d.*, mb.nickname, x.content AS message_content, "
+               "COALESCE(x.recalled, 0) AS message_recalled, g.title AS group_title "
+               "FROM disposals d "
+               "LEFT JOIN members mb ON mb.group_openid=d.group_openid "
+               "AND mb.member_openid=d.member_openid "
+               "LEFT JOIN messages x ON x.message_id=d.message_id "
+               "LEFT JOIN groups g ON g.group_openid=d.group_openid "
+               "WHERE d.action='vision-none' AND d.reviewed=0")
+        args: list = []
+        if group_openid:
+            sql += " AND d.group_openid=?"
+            args.append(group_openid)
+        sql += " ORDER BY d.created_at DESC LIMIT ?"
+        args.append(limit)
+        with self._conn() as conn:
+            return conn.execute(sql, tuple(args)).fetchall()
+
+    def mark_reviewed(self, did: int, note: str = ""):
+        with self._conn() as conn:
+            conn.execute("UPDATE disposals SET reviewed=1, reviewed_at=?, review_note=? WHERE id=?",
+                         (int(time.time()), note, did))
 
     def event_stream(self, limit: int = 50, event_type: str | None = None) -> list[sqlite3.Row]:
         sql = "SELECT event_type, group_openid, payload, received_at FROM raw_events"

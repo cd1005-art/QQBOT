@@ -120,6 +120,14 @@ class FakeApi:
         return 200, {"member_role": "admin", "recv_msg_setting": "all",
                      "admin_permissions": [{"permission": "remove_member", "group_authorized": True}]}
 
+    def recall_message(self, g, mid):
+        self._hit("recall_message", g, mid)
+        return 200, {}
+
+    def mute_member(self, g, m, minutes):
+        self._hit("mute_member", g, m, minutes)
+        return 200, {}
+
     def kick_members(self, g, members, blacklist=False):
         self._hit("kick_members", g, tuple(members), blacklist)
         return 200, {"fail_openids": []}
@@ -356,6 +364,51 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/panels/delete", {"panel_id": "P1"}, cookie=cookie)
         assert st == 200 and fake.calls[-1] == ("delete_panel", "P1"), (st, j)
 
+        # 待复核队列：vision-none 告警进入队列，可撤回 / 禁言 / 忽略，处理后出队
+        store.add_message("MSG-V1", "G1", "M1", "图片消息", 1700000200)
+        store.log_disposal(None, "G1", "M1", "MSG-V1", "vision-none", True, "违规图: notice")
+        store.log_disposal(None, "G1", "M2", "MSG-V2", "vision-none", True, "违规图2: notice")
+        store.log_disposal(None, "G1", "M3", "MSG-V3", "vision-none", True, "违规图3: notice")
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        rv = j.get("data") or []
+        assert st == 200 and len(rv) == 3 and rv[0]["action"] == "vision-none", (st, j)
+        by_member = {r["member_openid"]: r["id"] for r in rv}
+        # 忽略
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": by_member["M2"], "op": "ignore"}, cookie=cookie)
+        assert st == 200 and j["data"]["op"] == "ignore", (st, j)
+        # 撤回
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": by_member["M1"], "op": "recall"}, cookie=cookie)
+        assert st == 200 and fake.calls[-1][:2] == ("recall_message", "G1"), (st, j, fake.calls[-1])
+        assert store.get_disposal(by_member["M1"])["reviewed"] == 1
+        assert store.get_disposal(by_member["M1"])["review_note"] == "recall"
+        # 禁言
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": by_member["M3"], "op": "mute", "minutes": 5}, cookie=cookie)
+        assert st == 200 and fake.calls[-1] == ("mute_member", "G1", "M3", 5), (st, j, fake.calls[-1])
+        # 已处理完 → 队列为空；重复处理 / 非复核项 / 非法 op → 400
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        assert st == 200 and j["data"] == [], (st, j)
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": by_member["M3"], "op": "ignore"}, cookie=cookie)
+        assert st == 400 and "已复核" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": by_member["M3"], "op": "bad"}, cookie=cookie)
+        assert st == 400 and "op" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": did, "op": "ignore"}, cookie=cookie)
+        assert st == 400 and "不是待复核" in j["error"], (st, j)
+        # dry_run 锁定下撤回被拒 403，记录仍待复核
+        store.log_disposal(None, "G1", "M1", "MSG-V1", "vision-none", True, "再次进入")
+        st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        rid = j["data"][0]["id"]
+        httpd.panel.cfg.dry_run = True
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {"id": rid, "op": "recall"}, cookie=cookie)
+        httpd.panel.cfg.dry_run = False
+        assert st == 403 and "dry_run" in j["error"], (st, j)
+        assert store.get_disposal(rid)["reviewed"] == 0
+
         # 11253 → 友好提示
         fake.fail_11253 = True
         st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)
@@ -430,7 +483,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

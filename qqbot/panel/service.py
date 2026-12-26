@@ -501,6 +501,54 @@ class PanelService:
 
     # ---------------- 群级策略中心 ----------------
 
+    def pending_reviews(self, limit: int = 50, group: str = "") -> list[dict]:
+        return [dict(r) for r in self.store.pending_reviews(limit, group or None)]
+
+    def handle_review(self, body: dict) -> dict:
+        """处理待复核项：recall 撤回消息 / mute 禁言成员 / ignore 忽略。"""
+        try:
+            did = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("id 无效") from None
+        op = str(body.get("op") or "")
+        if op not in ("recall", "mute", "ignore"):
+            raise ValueError("op 只能是 recall / mute / ignore")
+        row = self.store.get_disposal(did)
+        if not row:
+            raise ValueError("处置记录不存在")
+        if row["action"] != "vision-none":
+            raise ValueError("该记录不是待复核项")
+        if row["reviewed"]:
+            raise ValueError("该记录已复核")
+        g, m, mid = row["group_openid"], row["member_openid"], row["message_id"]
+        if op == "ignore":
+            self.store.mark_reviewed(did, "ignore")
+            self.store.log_action("review-ignore", g, m, json.dumps({"disposal_id": did}), True, "ignored")
+            return {"id": did, "op": op}
+        if op == "recall":
+            if not mid:
+                raise ValueError("该记录没有 message_id，无法撤回")
+            res = run_group_action(self.cfg, self.store, self.api, "recall",
+                                   {"group": g, "message_id": mid})
+            self.store.mark_reviewed(did, "recall")
+            self.store.log_action("review", g, m,
+                                  json.dumps({"disposal_id": did, "op": "recall"}, ensure_ascii=False),
+                                  True, "recalled")
+            return {"id": did, "op": op, **res}
+        if not m:
+            raise ValueError("该记录没有成员 openid，无法禁言")
+        try:
+            minutes = int(body.get("minutes") or 10)
+        except (TypeError, ValueError):
+            raise ValueError("minutes 无效") from None
+        res = run_group_action(self.cfg, self.store, self.api, "mute",
+                               {"group": g, "member": m, "minutes": minutes})
+        self.store.mark_reviewed(did, f"mute:{minutes}")
+        self.store.log_action("review", g, m,
+                              json.dumps({"disposal_id": did, "op": "mute", "minutes": minutes},
+                                         ensure_ascii=False), True, f"muted {minutes}min")
+        return {"id": did, "op": op, **res}
+
     def group_quota(self, g: str) -> dict:
         return self.store.group_quota(g)
 

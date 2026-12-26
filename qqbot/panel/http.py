@@ -278,8 +278,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, data, "application/octet-stream",
                            extra={"Content-Disposition": f'attachment; filename="{fname}"'})
             elif path == "/panel/api/me":
+                from .. import __version__ as _ver
                 self._json({"ok": True, "data": {"dry_run": p.cfg.dry_run,
-                                                 "allowed_groups": p.cfg.allowed_groups}})
+                                                 "allowed_groups": p.cfg.allowed_groups,
+                                                 "version": _ver}})
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         except ApiError as exc:

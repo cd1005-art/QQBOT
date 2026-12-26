@@ -329,6 +329,15 @@ class Store:
                 "FROM members WHERE group_openid=? ORDER BY last_seen DESC LIMIT ?",
                 (group_openid, limit)).fetchall()
 
+    def find_members_by_nickname(self, group_openid: str, nickname: str, limit: int = 5) -> list[sqlite3.Row]:
+        nick = (nickname or "").strip()
+        if not nick:
+            return []
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT member_openid, nickname FROM members WHERE group_openid=? "
+                "AND nickname=? COLLATE NOCASE LIMIT ?", (group_openid, nick, limit)).fetchall()
+
     def member_nickname(self, group_openid: str, member_openid: str) -> str:
         with self._conn() as conn:
             row = conn.execute(

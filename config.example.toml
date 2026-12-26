@@ -51,6 +51,8 @@ cooldown = 3
 daily_limit = 200
 # 模型持续限流/故障（429/5xx/网络）时的兜底回复；留空=不回复
 fallback_reply = "（AI 有点忙，稍后再问我一次吧）"
+# 允许群主/管理员 @机器人 用自然语言指挥群管（禁言/解禁/撤回/警告）；默认关闭
+tools_enabled = false
 
 [reply]
 # 回复时是否 @ 提问者。群聊 @ 用户只支持 markdown 消息，失败会自动退回纯文本

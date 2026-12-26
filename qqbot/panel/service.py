@@ -137,6 +137,7 @@ class PanelService:
             "daily_limit": c.llm_daily_limit, "trigger": c.llm_trigger,
             "keywords": c.llm_keywords, "usage": self.store.chat_usage_today(),
             "reply_at_user": c.reply_at_user, "fallback_reply": c.llm_fallback_reply,
+            "tools_enabled": c.llm_tools_enabled,
         }
 
     def save_llm(self, body: dict) -> dict:
@@ -184,6 +185,9 @@ class PanelService:
         if "enabled" in body:
             c.llm_enabled = bool(body["enabled"])
             items["enabled"] = c.llm_enabled
+        if "tools_enabled" in body:
+            c.llm_tools_enabled = bool(body["tools_enabled"])
+            items["tools_enabled"] = c.llm_tools_enabled
 
         if items:
             cfgedit.patch_many(c.source_path, "llm", items)
@@ -461,7 +465,9 @@ class PanelService:
         return {"id": sid, "next_run": nxt}
 
     def settings(self) -> dict:
+        from .. import __version__ as _ver
         return {
+            "version": _ver,
             "app_id": self.cfg.app_id,
             "app_secret": ("*" * 12 + self.cfg.app_secret[-4:]) if self.cfg.app_secret else "",
             "sandbox": self.cfg.sandbox,

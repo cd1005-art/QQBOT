@@ -1426,6 +1426,93 @@ def check_linkpeek(store: Store):
     return "链接只读抓取（提取/SSRF 拦截/重定向/标题摘要/不可信提示/接入文本审核）通过"
 
 
+def check_group_tools(store: Store):
+    import time
+    from qqbot.group_tools import execute_tool, parse_tool_call, resolve_target
+
+    assert parse_tool_call('{"tool":"mute","target":"小明","minutes":10}')["minutes"] == 10
+    assert parse_tool_call('```json\n{"tool":"warn","target":"小明","reason":"广告"}\n```')["tool"] == "warn"
+    noise = parse_tool_call('好的，执行：{"tool":"unmute","target":"小明"} 完成')
+    assert noise and noise["tool"] == "unmute", noise
+    assert parse_tool_call('{"tool":"kick","target":"小明"}') is None
+    assert parse_tool_call("正常聊天回答") is None
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def mute_member(self, g, m, minutes):
+            self.calls.append(("mute", g, m, minutes)); return 200, {}
+
+        def unmute_member(self, g, m):
+            self.calls.append(("unmute", g, m)); return 200, {}
+
+        def recall_message(self, g, mid):
+            self.calls.append(("recall", g, mid)); return 200, {}
+
+        def send_message(self, g, text, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send", g, text, msg_id)); return 200, {}
+
+        def send_message_at(self, g, content, member, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send_at", g, content, member)); return 200, {}
+
+        def bot_state(self, g):
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FAPI()
+    store.touch_group("G-GT")
+    oid = "OPENID00000000000000000000000001"
+    store.touch_member("G-GT", oid, nickname="小明")
+    store.add_message("MSG-GT1", "G-GT", oid, "测试消息", 1700010000)
+    store.update_group_policy("G-GT", {"warn_mute_at": 2, "warn_kick_at": 3, "warn_window_days": 7})
+
+    # 管理员：按昵称禁言
+    call = {"tool": "mute", "target": "小明", "minutes": 15, "reason": "刷屏"}
+    r = execute_tool(cfg, store, api, "G-GT", "ADMIN1", "admin", "MSG-A1", call,
+                     data={"content": "@机器人 把小明禁言15分钟"})
+    assert r["ok"] and ("mute", "G-GT", oid, 15) in api.calls, (r, api.calls)
+    assert "已禁言" in r["reply"] and "15" in r["reply"], r
+
+    # 普通成员：拒绝执行
+    api.calls.clear()
+    r = execute_tool(cfg, store, api, "G-GT", "MEMBER1", "member", "MSG-A2", call, data={"content": "把小明禁言"})
+    assert not r["ok"] and "只有群主或管理员" in r["reply"] and not api.calls, (r, api.calls)
+
+    # 群主：解禁
+    r = execute_tool(cfg, store, api, "G-GT", "OWNER1", "owner", "MSG-A3",
+                     {"tool": "unmute", "target": "小明"}, data={"content": "解禁小明"})
+    assert r["ok"] and ("unmute", "G-GT", oid) in api.calls, (r, api.calls)
+
+    # @openid 优先于昵称
+    raw = f"<@!{oid}> 撤回他刚才那条"
+    assert resolve_target(store, "G-GT", "别人", raw, set()) == oid
+
+    # 撤回指定成员最近一条消息
+    r = execute_tool(cfg, store, api, "G-GT", "ADMIN1", "admin", "MSG-A4",
+                     {"tool": "recall", "target": "小明"}, data={"content": "撤回小明"})
+    assert r["ok"] and ("recall", "G-GT", "MSG-GT1") in api.calls, (r, api.calls)
+
+    # 警告一次（计入 warnings）
+    r = execute_tool(cfg, store, api, "G-GT", "ADMIN1", "admin", "MSG-A5",
+                     {"tool": "warn", "target": "小明", "reason": "提醒"}, data={"content": "警告小明"})
+    assert r["ok"] and "已警告" in r["reply"], r
+    assert store.count_warnings("G-GT", oid, int(time.time()) - 86400) == 1
+
+    # 找不到成员
+    r = execute_tool(cfg, store, api, "G-GT", "ADMIN1", "admin", "MSG-A6",
+                     {"tool": "mute", "target": "不存在的人", "minutes": 5}, data={"content": "禁言不存在的人"})
+    assert not r["ok"] and "没找到" in r["reply"], r
+
+    # dry_run：被 actions 守卫拒绝
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api2 = FAPI()
+    r = execute_tool(cfg_dry, store, api2, "G-GT", "ADMIN1", "admin", "MSG-A7",
+                     {"tool": "mute", "target": "小明", "minutes": 5}, data={"content": "禁言小明"})
+    assert not r["ok"] and "dry_run" in r["reply"] and not api2.calls, (r, api2.calls)
+    return "自然语言群管工具（解析/权限/昵称与@openid定位/禁言解禁撤回警告/dry_run）通过"
+
+
 def check_report(store: Store):
     from qqbot.report import ReportEngine, parse_report_command
 
@@ -1519,6 +1606,7 @@ def main() -> int:
         msg_report = check_report(store)
         msg_linkpeek = check_linkpeek(store)
         msg_warnings = check_warnings(store)
+        msg_gtools = check_group_tools(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1539,6 +1627,7 @@ def main() -> int:
     print(msg_report)
     print(msg_linkpeek)
     print(msg_warnings)
+    print(msg_gtools)
     print(msg8)
     print(msg9)
     print(msg10)

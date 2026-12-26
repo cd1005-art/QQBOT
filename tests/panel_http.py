@@ -581,6 +581,12 @@ def main() -> int:
         assert st == 200 and "fallback_reply" in j["data"], (st, j)
         st, j, _ = call("POST", "/panel/api/llm", {"fallback_reply": "稍后再问我一次"}, cookie=cookie)
         assert st == 200 and j["data"]["fallback_reply"] == "稍后再问我一次", (st, j)
+        st, j, _ = call("POST", "/panel/api/llm", {"tools_enabled": True}, cookie=cookie)
+        assert st == 200 and j["data"]["tools_enabled"] is True, (st, j)
+        st, j, _ = call("GET", "/panel/api/me", cookie=cookie)
+        assert st == 200 and j["data"].get("version"), (st, j)
+        st, j, _ = call("GET", "/panel/api/settings", cookie=cookie)
+        assert st == 200 and j["data"].get("version"), (st, j)
 
         # 11253 → 友好提示
         fake.fail_11253 = True

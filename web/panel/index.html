@@ -9,7 +9,7 @@
 /* 首屏前应用已选主题，避免深色一闪 */
 (function(){try{if(localStorage.getItem("qqbot-theme")==="light")document.documentElement.dataset.theme="light";}catch(e){}})();
 </script>
-<link rel="stylesheet" href="app.css?v=20261226t">
+<link rel="stylesheet" href="app.css?v=20261226u">
 </head>
 <body>
 
@@ -31,6 +31,7 @@
         <span style="flex:1"></span>
         <button class="btn sm" id="themeBtn" onclick="toggleTheme()" title="切换深色/浅色主题">☾</button></div>
       <div id="lockState"></div>
+      <div id="verState" class="mono" style="color:var(--muted);font-size:11px"></div>
     </div>
   </aside>
   <main class="main" id="main"></main>
@@ -48,7 +49,7 @@
 
 <div class="toast" id="toast"></div>
 
-<script type="module" src="app.js?v=20261226t"></script>
+<script type="module" src="app.js?v=20261226u"></script>
 <script>
 /* 未完成初始化：直接进引导页 */
 (async function () {

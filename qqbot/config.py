@@ -58,6 +58,7 @@ class Config:
     llm_daily_limit: int = 200
     llm_trigger: str = "at"          # at | all
     llm_keywords: list[str] = field(default_factory=list)
+    llm_tools_enabled: bool = False   # 允许群主/管理员用自然语言指挥群管（禁言/解禁/撤回/警告）
     # 回复时是否 @ 提问者（仅 markdown 消息支持）
     reply_at_user: bool = False
     # 模型持续限流/故障时的兜底回复（留空=不回复）
@@ -204,6 +205,7 @@ def _from_raw(raw: dict, cfg_path: Path, env: bool = True) -> Config:
         llm_daily_limit=int(llm.get("daily_limit", 200)),
         llm_trigger=str(llm.get("trigger", "at")),
         llm_keywords=[str(x) for x in llm.get("keywords", [])],
+        llm_tools_enabled=bool(llm.get("tools_enabled", False)),
         reply_at_user=bool(reply.get("at_user", False)),
         llm_fallback_reply=str(llm.get("fallback_reply", "（AI 有点忙，稍后再问我一次吧）")),
         vision_enabled=bool(vision.get("enabled", False)),

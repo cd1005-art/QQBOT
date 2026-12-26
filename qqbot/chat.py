@@ -27,6 +27,7 @@ from .vision import fetch_image, image_block
 from . import imagegen, imagepick
 from .imagesink import from_config as sink_from_config
 from .store import Store
+from .group_tools import TOOL_SYSTEM_PROMPT, execute_tool, parse_tool_call
 
 AT_TAG = re.compile(r"<@!?[0-9A-Za-z_\-]+>")
 LEADING_AT = re.compile(r"^\s*@\S+\s*")
@@ -358,6 +359,11 @@ class ChatEngine:
             cats = "、".join(self.cfg.image_categories) or "无"
             system += (f"\n你可以发图片：当用户要图片时，系统会自动找图发送。"
                        f"当前支持的图片类别：{cats}。用户要的类别不在其中时，如实说明支持范围，不要说自己发不了图片。")
+        role = (data.get("author") or {}).get("member_role") or ""
+        tools_allowed = bool(self.cfg.llm_tools_enabled and scene == "group"
+                             and role.lower() in ("admin", "owner"))
+        if tools_allowed:
+            system += "\n\n" + TOOL_SYSTEM_PROMPT
         messages = [{"role": "system", "content": system}]
         for row in self.store.chat_context(group, self.cfg.llm_context_turns):
             messages.append({"role": row["role"], "content": row["content"]})
@@ -398,6 +404,12 @@ class ChatEngine:
             self.store.log_action("chat", group, member, question[:120], False,
                                   f"{exc} | fallback={'sent' if sent_fb else 'none'}")
             return
+        if tools_allowed and answer:
+            call = parse_tool_call(answer)
+            if call:
+                gres = execute_tool(self.cfg, self.store, self.api, group, member, role,
+                                    message_id, call, data=data)
+                answer = gres.get("reply") or "操作完成。"
         if not answer:
             return
         if self.cfg.reply_at_user and member:

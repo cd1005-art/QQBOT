@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/settings（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226t";
+import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226u";
 
 export async function viewSettings() {
   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;
@@ -112,6 +112,7 @@ export async function viewSettings() {
 
     <div class="panel"><div class="panel-h">运行信息</div><div class="panel-b">
       <table><tbody>
+        <tr><td style="color:var(--muted);width:150px">版本</td><td class="mono">QQBOT v${esc(d.version || "-")}</td></tr>
         <tr><td style="color:var(--muted);width:150px">Webhook 监听</td><td class="mono">${esc(d.listen)}</td></tr>
         <tr><td style="color:var(--muted)">面板监听</td><td class="mono">${esc(d.panel)}</td></tr>
         <tr><td style="color:var(--muted)">数据库</td><td class="mono">${esc(d.db)}</td></tr>

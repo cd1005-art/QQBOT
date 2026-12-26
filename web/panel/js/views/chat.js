@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/chat（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226t";
+import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20261226u";
 
 export async function viewChat() {
   $("#main").innerHTML = `<div class="topbar"><h1>对话</h1></div>${skeleton(4)}`;
@@ -52,6 +52,8 @@ export async function viewChat() {
             <input id="llmCtx" value="${d.context_turns}"></label>
           <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:4px">
             <input type="checkbox" id="llmOn" style="width:auto" ${d.enabled ? "checked" : ""}> 启用对话</label>
+          <label style="display:flex;gap:8px;align-items:center;font-size:12.5px;margin-bottom:4px;color:var(--sub)">
+            <input type="checkbox" id="llmTools" style="width:auto" ${d.tools_enabled ? "checked" : ""}> 管理员自然语言群管（禁言/解禁/撤回/警告）</label>
           <span class="sp" style="flex:1"></span>
           <button class="btn pri" onclick="saveLLM()">保存配置</button>
         </div>
@@ -176,6 +178,7 @@ export async function saveLLM() {
     cooldown: parseInt($("#llmCool").value || "3", 10),
     daily_limit: parseInt($("#llmDaily").value || "200", 10),
     fallback_reply: ($("#llmFallback") || {}).value || "",
+    tools_enabled: !!($("#llmTools") || {}).checked,
   };
   const j = await api("/panel/api/llm", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("对话配置已保存", "ok"); viewChat(); }

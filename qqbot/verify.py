@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import queue
 import random
+import re
 import secrets
 import threading
 import time
@@ -26,6 +27,7 @@ from .config import Config
 from .store import Store
 
 DEFAULT_CODE_TEXT = "欢迎加入本群！请在 {seconds} 秒内发送 4 位验证码 {code} 完成验证，超时将被移出本群。"
+DEFAULT_MATH_TEXT = "欢迎加入本群！请在 {seconds} 秒内回复下面算式的答案：{code}（只回复数字），超时将被移出本群。"
 DEFAULT_BUTTON_MD = "## 入群验证\n\n请在 **{seconds}** 秒内点击下方按钮完成验证，超时将被移出本群。"
 
 
@@ -77,6 +79,7 @@ class VerifyEngine:
             try:
                 kind, data = self.q.get(timeout=0.5)
             except queue.Empty:
+                self._remind()
                 self._expire()
                 continue
             try:
@@ -88,6 +91,7 @@ class VerifyEngine:
                     self._handle_interaction(data)
             except Exception as exc:
                 print(f"[verify] 处理失败: {type(exc).__name__}: {exc}", flush=True)
+            self._remind()
             self._expire()
 
     # ---------------- 业务 ----------------
@@ -97,8 +101,10 @@ class VerifyEngine:
         return (data.get("member_openid") or (data.get("member") or {}).get("member_openid")
                 or data.get("op_member_openid") or "")
 
-    def _send_code(self, group: str, member: str, code: str, timeout: int, text_tpl: str):
-        text = (text_tpl or DEFAULT_CODE_TEXT).replace("{code}", code).replace(
+    def _send_code(self, group: str, member: str, code: str, timeout: int, text_tpl: str,
+                   mode: str = "code"):
+        default_tpl = DEFAULT_MATH_TEXT if mode == "math" else DEFAULT_CODE_TEXT
+        text = (text_tpl or default_tpl).replace("{code}", code).replace(
             "{seconds}", str(timeout)).replace("{name}", "新成员")
         # 群聊里纯文本无法真正 @ 人（平台只支持 Markdown 提及）；优先 Markdown @ 新成员，失败退回纯文本
         try:
@@ -116,15 +122,31 @@ class VerifyEngine:
             return
         policy = self.store.get_group_policy(group)
         mode = policy.get("verify_mode") or "none"
-        if mode not in ("code", "button"):
+        if mode not in ("code", "math", "button"):
             return
         timeout = max(30, min(600, int(policy.get("verify_timeout_sec") or 120)))
+        remind_sec = max(0, min(600, int(policy.get("verify_remind_sec") or 0)))
         text_tpl = (policy.get("verify_text") or "").strip()
-        code = f"{random.randint(0, 9999):04d}"
+        challenge = ""
+        code = ""
+        if mode == "math":
+            a = random.randint(2, 20)
+            b = random.randint(2, 20)
+            if random.random() < 0.5:
+                challenge = f"{a} + {b} = ?"
+                code = str(a + b)
+            else:
+                big, small = (a, b) if a >= b else (b, a)
+                challenge = f"{big} - {small} = ?"
+                code = str(big - small)
+        else:
+            code = f"{random.randint(0, 9999):04d}"
+            challenge = code
         token = f"vf:{secrets.token_hex(6)}"
 
         if self.cfg.dry_run:
-            vid = self.store.add_verification(group, member, mode, token if mode == "button" else code, timeout)
+            vid = self.store.add_verification(group, member, mode,
+                                              token if mode == "button" else code, timeout, remind_sec)
             self.store.mark_verification(vid, "dry_run")
             self.store.log_action("verify", group, member,
                                   json.dumps({"mode": mode, "timeout": timeout}, ensure_ascii=False),
@@ -132,7 +154,7 @@ class VerifyEngine:
             return
 
         if mode == "button":
-            vid = self.store.add_verification(group, member, "button", token, timeout)
+            vid = self.store.add_verification(group, member, "button", token, timeout, remind_sec)
             md = (text_tpl or DEFAULT_BUTTON_MD).replace("{seconds}", str(timeout)).replace("{name}", "新成员")
             md = md.replace("{code}", "点击按钮验证")
             # Markdown 支持真正 @ 新成员；按钮未点到本人前由 @ 指明对象
@@ -158,9 +180,9 @@ class VerifyEngine:
                                       json.dumps({"mode": "button", "error": f"{exc.code}"}),
                                       False, f"按钮消息失败 {exc.code}，降级数字验证")
                 code = f"{random.randint(0, 9999):04d}"
-                vid = self.store.add_verification(group, member, "code", code, timeout)
+                vid = self.store.add_verification(group, member, "code", code, timeout, remind_sec)
                 try:
-                    st = self._send_code(group, member, code, timeout, text_tpl)
+                    st = self._send_code(group, member, code, timeout, text_tpl, mode="code")
                     self.store.log_action("verify-send", group, member,
                                           json.dumps({"mode": "code", "fallback": True, "timeout": timeout}),
                                           True, f"HTTP {st}")
@@ -171,17 +193,17 @@ class VerifyEngine:
                                           f"{exc2.code} {exc2.message}")
                 return
 
-        # code 模式
-        vid = self.store.add_verification(group, member, "code", code, timeout)
+        # code / math 模式
+        vid = self.store.add_verification(group, member, mode, code, timeout, remind_sec)
         try:
-            st = self._send_code(group, member, code, timeout, text_tpl)
+            st = self._send_code(group, member, challenge, timeout, text_tpl, mode=mode)
             self.store.log_action("verify-send", group, member,
-                                  json.dumps({"mode": "code", "timeout": timeout}),
+                                  json.dumps({"mode": mode, "timeout": timeout}),
                                   True, f"HTTP {st}")
         except ApiError as exc:
             self.store.mark_verification(vid, "send_failed")
             self.store.log_action("verify-send", group, member,
-                                  json.dumps({"mode": "code"}), False, f"{exc.code} {exc.message}")
+                                  json.dumps({"mode": mode}), False, f"{exc.code} {exc.message}")
             print(f"[verify] 发送验证消息失败 群={group[:8]}…: {exc}", flush=True)
 
     def _handle_msg(self, data: dict):
@@ -191,13 +213,55 @@ class VerifyEngine:
         if not group or not member:
             return
         pending = self.store.pending_verification(group, member)
-        if not pending or pending["mode"] != "code":
+        if not pending or pending["mode"] not in ("code", "math"):
             return
         content = (data.get("content") or "").strip()
         compact = "".join(content.split())
-        if pending["code"] not in compact:
+        if pending["mode"] == "math":
+            ok = pending["code"] in re.findall(r"\d+", content) or compact == pending["code"]
+        else:
+            ok = pending["code"] in compact
+        if ok:
+            self._pass(group, member, pending, msg_id=data.get("id"))
             return
-        self._pass(group, member, pending, msg_id=data.get("id"))
+        # 答错：计次，达到上限按策略移出；未达上限可选提示剩余次数
+        vid = pending["id"]
+        attempts = self.store.bump_verification_attempt(vid)
+        policy = self.store.get_group_policy(group)
+        maxa = int(policy.get("verify_max_attempts") or 0)
+        label = "答案" if pending["mode"] == "math" else "验证码"
+        if maxa > 0 and attempts >= maxa:
+            if self.cfg.dry_run:
+                self.store.mark_verification(vid, "dry_run")
+                self.store.log_action("verify-kick", group, member,
+                                      json.dumps({"id": vid, "mode": pending["mode"]}), False,
+                                      "dry_run 锁定，未移出")
+                return
+            if not int(policy.get("verify_kick", 1) or 0):
+                self.store.mark_verification(vid, "exhausted")
+                self.store.log_action("verify-timeout", group, member,
+                                      json.dumps({"id": vid, "mode": pending["mode"], "attempts": attempts}),
+                                      True, f"答错次数达到上限（{attempts}/{maxa}），策略设置为不移出")
+                return
+            try:
+                st, _ = self.api.kick_members(group, [member], blacklist=False)
+                self.store.mark_verification(vid, "kicked")
+                self.store.log_action("verify-kick", group, member,
+                                      json.dumps({"id": vid, "mode": pending["mode"], "attempts": attempts}),
+                                      True, f"答错次数达到上限（{attempts}/{maxa}），HTTP {st} 已移出")
+                print(f"[verify] 答错次数用尽移出 群={group[:8]}… 成员={member[:8]}…", flush=True)
+            except ApiError as exc:
+                self.store.mark_verification(vid, "kick_failed")
+                self.store.log_action("verify-kick", group, member,
+                                      json.dumps({"id": vid, "mode": pending["mode"], "attempts": attempts}),
+                                      False, f"移出失败: {exc.code} {exc.message}")
+            return
+        if maxa > 0 and not self.cfg.dry_run:
+            left = max(0, maxa - attempts)
+            try:
+                self.api.send_message(group, f"{label}不正确，还有 {left} 次机会。", msg_id=data.get("id"))
+            except ApiError:
+                pass
 
     def _handle_interaction(self, data: dict):
         typ = data.get("type")
@@ -307,6 +371,36 @@ class VerifyEngine:
             ("plain_active", lambda: self.api.send_message(group, text)),
         ]
         return self._try_send(attempts, group, clicker, {"kind": "wrong_member"})
+
+    def _remind(self):
+        """到期前倒计时提醒（每轮验证只提醒一次）。"""
+        try:
+            rows = self.store.due_verification_reminders(int(time.time()))
+        except Exception:
+            return
+        now = int(time.time())
+        for v in rows:
+            vid, group, member, mode = v["id"], v["group_openid"], v["member_openid"], v["mode"]
+            if self.cfg.dry_run:
+                self.store.mark_verification_reminded(vid)
+                continue
+            left = max(1, int(v["expires_at"]) - now)
+            action = ("点击验证按钮" if mode == "button"
+                      else ("回复算式答案" if mode == "math" else "发送验证码"))
+            text = f"验证提醒：请在剩余 {left} 秒内{action}，超时将被移出本群。"
+            ok, res = False, ""
+            try:
+                st, _ = self.api.send_message_at(group, text, member)
+                ok, res = True, f"HTTP {st}"
+            except ApiError:
+                try:
+                    st, _ = self.api.send_message(group, text)
+                    ok, res = True, f"HTTP {st} (plain)"
+                except ApiError as exc:
+                    res = f"{exc.code} {exc.message}"
+            self.store.mark_verification_reminded(vid)
+            self.store.log_action("verify-remind", group, member,
+                                  json.dumps({"id": vid, "mode": mode, "left": left}), ok, res)
 
     def _expire(self):
         try:

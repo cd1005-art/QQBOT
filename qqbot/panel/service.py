@@ -819,8 +819,8 @@ class PanelService:
                 raise ValueError("join_approval 只能是 manual 或 auto")
             patch["join_approval"] = body["join_approval"]
         if "verify_mode" in body:
-            if body["verify_mode"] not in ("none", "code", "button"):
-                raise ValueError("verify_mode 只能是 none / code / button")
+            if body["verify_mode"] not in ("none", "code", "math", "button"):
+                raise ValueError("verify_mode 只能是 none / code / math / button")
             patch["verify_mode"] = body["verify_mode"]
         if "verify_timeout_sec" in body and body["verify_timeout_sec"] not in (None, ""):
             try:
@@ -837,6 +837,22 @@ class PanelService:
             if len(vt) > 400:
                 raise ValueError("验证文案不超过 400 字")
             patch["verify_text"] = vt
+        if "verify_max_attempts" in body and body["verify_max_attempts"] not in (None, ""):
+            try:
+                ma = int(body["verify_max_attempts"])
+            except (TypeError, ValueError):
+                raise ValueError("verify_max_attempts 必须是整数") from None
+            if not 0 <= ma <= 10:
+                raise ValueError("verify_max_attempts 取值 0~10（0=不限）")
+            patch["verify_max_attempts"] = ma
+        if "verify_remind_sec" in body and body["verify_remind_sec"] not in (None, ""):
+            try:
+                rs = int(body["verify_remind_sec"])
+            except (TypeError, ValueError):
+                raise ValueError("verify_remind_sec 必须是整数") from None
+            if not 0 <= rs <= 600:
+                raise ValueError("verify_remind_sec 取值 0~600（0=关闭）")
+            patch["verify_remind_sec"] = rs
         if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, "", -1, 0, 1):
             raise ValueError("text_mod_enabled 只能是 -1(跟随全局)/0/1")
         if "text_mod_enabled" in body and body["text_mod_enabled"] not in (None, ""):

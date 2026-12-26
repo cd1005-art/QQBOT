@@ -541,3 +541,4 @@ keep_local = false      # 是否同时落盘一份
 ### 落地记录（2026-12-27）
 - ✅ ① 群内成员举报 → 待复核队列：新增 `qqbot/report.py` ReportEngine（引用消息 / `<@!openid>` 提及 / mentions 解析，引用优先、@成员取最近一条消息为证据）；写入 `disposals(action='report')` 进入待复核（与图片只提示、人工标记同队列），回执举报人编号，同目标待处理期间去重、不能举报自己、同一举报人 10 秒防刷；`/举报` 指令不再进入规则/审核/对话；`tests/smoke.py check_report` 覆盖。
 - ✅ ② 链接检测：新增 `qqbot/linkpeek.py`（`extract_urls`、`host_is_blocked` SSRF 防护、`fetch_preview` 只读 GET/逐跳校验重定向/256KB 体积/超时/HTML 标题描述正文摘要/不可信数据标记、`format_previews`）；`TextAuditEngine` 在调用模型前抓取消息中最多 2 个链接摘要交给模型判断钓鱼/诈骗/色情等；配置 `[text_mod] link_check/link_timeout/link_max/preview_chars`；规则页文本审核面板加「检测消息中的链接」与超时；`tests/smoke.py check_linkpeek` 覆盖提取/私网拦截/重定向/解析/接入审核。
+- ✅ ③（验证部分）入群验证增强：新增算式验证 `verify_mode=math`（随机加减法，回复数字答案）；`verify_max_attempts`（默认 3，0=不限）答错计次并提示剩余次数、达到上限按 `verify_kick` 移出并写 `verify-kick` 审计；`verify_remind_sec`（默认 60，0=关）到期前倒计时提醒一次（`verify-remind` 审计，提前量超过时限时按半程提醒）；`verifications` 表新增 `attempts/reminded/remind_at` 列（老库自动迁移）；策略页新增算式选项与两个输入框。

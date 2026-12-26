@@ -139,12 +139,15 @@ CREATE TABLE IF NOT EXISTS verifications (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     group_openid  TEXT NOT NULL,
     member_openid TEXT NOT NULL,
-    mode          TEXT NOT NULL DEFAULT 'code',   -- code | button
-    code          TEXT NOT NULL,                 -- 4 位数字验证码 或 按钮 token
-    status        TEXT NOT NULL DEFAULT 'pending', -- pending/passed/kicked/expired/send_failed/superseded/dry_run
+    mode          TEXT NOT NULL DEFAULT 'code',   -- code | math | button
+    code          TEXT NOT NULL,                 -- 4 位数字验证码 / 算式答案 或 按钮 token
+    status        TEXT NOT NULL DEFAULT 'pending', -- pending/passed/kicked/exhausted/expired/send_failed/superseded/dry_run
     created_at    INTEGER NOT NULL,
     expires_at    INTEGER NOT NULL,
-    done_at       INTEGER
+    done_at       INTEGER,
+    attempts      INTEGER NOT NULL DEFAULT 0,    -- 答错次数
+    reminded      INTEGER NOT NULL DEFAULT 0,    -- 是否已发倒计时提醒
+    remind_at     INTEGER                        -- 提醒时间点（NULL=不提醒）
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_due ON verifications(status, expires_at);
 
@@ -209,6 +212,14 @@ class Store:
             gcols = [r["name"] for r in conn.execute("PRAGMA table_info(group_settings)").fetchall()]
             if "policy" not in gcols:
                 conn.execute("ALTER TABLE group_settings ADD COLUMN policy TEXT")
+            vcols = [r["name"] for r in conn.execute("PRAGMA table_info(verifications)").fetchall()]
+            if vcols:
+                if "attempts" not in vcols:
+                    conn.execute("ALTER TABLE verifications ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+                if "reminded" not in vcols:
+                    conn.execute("ALTER TABLE verifications ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0")
+                if "remind_at" not in vcols:
+                    conn.execute("ALTER TABLE verifications ADD COLUMN remind_at INTEGER")
 
     @contextmanager
     def _conn(self):
@@ -495,10 +506,12 @@ class Store:
         "welcome_enabled": 0,        # 进群欢迎开关
         "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
         "join_approval": "manual",   # manual 人工审核 | auto 低风险自动通过（风险提示/机器人转人工）
-        "verify_mode": "none",       # none 关闭 | code 数字验证码 | button 按钮验证
+        "verify_mode": "none",       # none 关闭 | code 数字验证码 | math 算式验证 | button 按钮验证
         "verify_timeout_sec": 120,   # 验证时限（秒）
         "verify_kick": 1,            # 超时未验证是否移出群（1 是 / 0 否）
-        "verify_text": "",           # 自定义验证文案（可用 {code} {seconds} {name}）
+        "verify_text": "",           # 自定义验证文案（可用 {code} {seconds} {name}；math 的 {code} 是算式）
+        "verify_max_attempts": 3,    # 答错次数上限（0=不限）；达到后按 verify_kick 移出
+        "verify_remind_sec": 60,     # 到期前多少秒发一次提醒（0=关闭；超过时限时按半程提醒）
         "text_mod_enabled": -1,      # -1 跟随全局 / 0 关闭 / 1 开启
         "text_mod_action": "",       # 空=跟随全局 | none/recall/mute/recall_mute
         "text_mod_minutes": 0,       # 0=跟随全局
@@ -909,18 +922,41 @@ class Store:
     # ---------------- 入群验证 ----------------
 
     def add_verification(self, group_openid: str, member_openid: str, mode: str,
-                         code: str, timeout_sec: int) -> int:
+                         code: str, timeout_sec: int, remind_sec: int = 0) -> int:
         now = int(time.time())
+        timeout_sec = max(1, int(timeout_sec))
+        remind_at = None
+        if remind_sec and int(remind_sec) > 0:
+            rsec = min(int(remind_sec), max(1, timeout_sec // 2))
+            remind_at = now + timeout_sec - rsec
         with self._conn() as conn:
             conn.execute(
                 "UPDATE verifications SET status='superseded', done_at=? "
                 "WHERE group_openid=? AND member_openid=? AND status='pending'",
                 (now, group_openid, member_openid))
             cur = conn.execute(
-                "INSERT INTO verifications(group_openid, member_openid, mode, code, status, created_at, expires_at) "
-                "VALUES(?,?,?,?, 'pending', ?, ?)",
-                (group_openid, member_openid, mode, code, now, now + max(1, int(timeout_sec))))
+                "INSERT INTO verifications(group_openid, member_openid, mode, code, status, "
+                "created_at, expires_at, remind_at) VALUES(?,?,?,?, 'pending', ?, ?, ?)",
+                (group_openid, member_openid, mode, code, now, now + timeout_sec, remind_at))
             return int(cur.lastrowid)
+
+    def bump_verification_attempt(self, vid: int) -> int:
+        with self._conn() as conn:
+            conn.execute("UPDATE verifications SET attempts=attempts+1 WHERE id=?", (vid,))
+            row = conn.execute("SELECT attempts FROM verifications WHERE id=?", (vid,)).fetchone()
+        return int(row["attempts"] if row else 0)
+
+    def due_verification_reminders(self, now: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+        now = int(time.time()) if now is None else int(now)
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM verifications WHERE status='pending' AND reminded=0 "
+                "AND remind_at IS NOT NULL AND remind_at<=? AND expires_at>? "
+                "ORDER BY remind_at LIMIT ?", (now, now, limit)).fetchall()
+
+    def mark_verification_reminded(self, vid: int):
+        with self._conn() as conn:
+            conn.execute("UPDATE verifications SET reminded=1 WHERE id=?", (vid,))
 
     def pending_verification(self, group_openid: str, member_openid: str) -> sqlite3.Row | None:
         with self._conn() as conn:

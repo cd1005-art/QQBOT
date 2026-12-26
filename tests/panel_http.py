@@ -321,6 +321,17 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_timeout_sec": 5},
                         cookie=cookie)
         assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "verify_mode": "math", "verify_max_attempts": 2,
+            "verify_remind_sec": 30}, cookie=cookie)
+        assert st == 200 and j["data"]["verify_mode"] == "math" \
+            and j["data"]["verify_max_attempts"] == 2 and j["data"]["verify_remind_sec"] == 30, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_max_attempts": 11},
+                        cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_remind_sec": 601},
+                        cookie=cookie)
+        assert st == 400, (st, j)
 
         # 文本广告审核全局配置与群级策略字段
         st, j, _ = call("GET", "/panel/api/textmod", cookie=cookie)

@@ -1123,7 +1123,51 @@ def check_verify(store: Store):
     eng3 = VerifyEngine(cfg_dry, store, api3)
     eng3._handle_add({"group_openid": "G-V", "member_openid": "MV5"})
     assert not api3.calls and store.pending_verification("G-V", "MV5") is None
-    return "入群验证（数字验证码 / 按钮 / 绑定本人 / @成员 / 降级 / 超时移出 / dry_run）通过"
+
+    # 算式验证：随机加减法，答错计次，达到上限移出；答对通过
+    store.update_group_policy("G-V", {"verify_mode": "math", "verify_timeout_sec": 60,
+                                      "verify_max_attempts": 2, "verify_remind_sec": 30, "verify_kick": 1})
+    api.calls.clear()
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV7"})
+    pend7 = store.pending_verification("G-V", "MV7")
+    assert pend7 and pend7["mode"] == "math" and pend7["code"].isdigit(), pend7
+    assert any(c[0] == "send_at" and "算式" in c[2] and c[3] == "MV7" for c in api.calls), api.calls
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV7"},
+                     "content": "999999", "id": "MSG-M7-1"})
+    assert store.pending_verification("G-V", "MV7") is not None
+    with store._conn() as conn:
+        assert conn.execute("SELECT attempts FROM verifications WHERE id=?",
+                            (pend7["id"],)).fetchone()[0] == 1
+    assert any(c[0] == "send" and "还有 1 次机会" in c[2] for c in api.calls), api.calls
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV7"},
+                     "content": "888888", "id": "MSG-M7-2"})
+    assert store.pending_verification("G-V", "MV7") is None
+    assert any(c[0] == "kick" and c[2] == ("MV7",) for c in api.calls), api.calls
+
+    store.update_group_policy("G-V", {"verify_mode": "math", "verify_max_attempts": 3})
+    api.calls.clear()
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV9"})
+    pend9 = store.pending_verification("G-V", "MV9")
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV9"},
+                     "content": f"答案是 {pend9['code']}", "id": "MSG-M9"})
+    assert store.pending_verification("G-V", "MV9") is None
+    assert any(c[0] == "send_at" and "验证通过" in c[2] and c[3] == "MV9" for c in api.calls), api.calls
+
+    # 到期前倒计时提醒：只提醒一次
+    store.update_group_policy("G-V", {"verify_mode": "code", "verify_timeout_sec": 120,
+                                      "verify_max_attempts": 3, "verify_remind_sec": 60})
+    api.calls.clear()
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV8"})
+    pend8 = store.pending_verification("G-V", "MV8")
+    assert pend8["remind_at"] is not None, pend8
+    with store._conn() as conn:
+        conn.execute("UPDATE verifications SET remind_at=1 WHERE id=?", (pend8["id"],))
+    eng._remind()
+    assert any(c[0] == "send_at" and "验证提醒" in c[2] and c[3] == "MV8" for c in api.calls), api.calls
+    api.calls.clear()
+    eng._remind()
+    assert not api.calls, "倒计时提醒重复发送"
+    return "入群验证（数字/算式/按钮 / 答错上限 / 倒计时提醒 / 绑定本人 / @成员 / 降级 / 超时移出 / dry_run）通过"
 
 
 def check_text_audit(store: Store):

@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226r";
-import { groupJoins } from "./joins.js?v=20261226r";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226s";
+import { groupJoins } from "./joins.js?v=20261226s";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -528,17 +528,21 @@ export async function groupPolicy(g) {
     <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">入群验证</b>
       <div class="row mt8" style="gap:12px;flex-wrap:wrap">
-        <label class="field" style="margin:0;width:300px"><span>验证方式</span>
-          <select id="pfVerifyMode">${opt(p.verify_mode || "none", [["none", "关闭（不验证）"], ["code", "数字验证码（4 位数字限时回复）"], ["button", "按钮验证（Markdown 按钮，失败降级数字）"]])}</select></label>
+        <label class="field" style="margin:0;width:320px"><span>验证方式</span>
+          <select id="pfVerifyMode">${opt(p.verify_mode || "none", [["none", "关闭（不验证）"], ["code", "数字验证码（4 位数字限时回复）"], ["math", "算式验证（随机加减法，回复答案）"], ["button", "按钮验证（Markdown 按钮，失败降级数字）"]])}</select></label>
         <label class="field" style="margin:0;width:150px"><span>时限（秒，30~600）</span>
           <input id="pfVerifyTimeout" type="number" min="30" max="600" value="${p.verify_timeout_sec ?? 120}"></label>
+        <label class="field" style="margin:0;width:150px"><span>答错上限（0=不限）</span>
+          <input id="pfVerifyMaxAtt" type="number" min="0" max="10" value="${p.verify_max_attempts ?? 3}"></label>
+        <label class="field" style="margin:0;width:160px"><span>到期前提醒（秒，0=关）</span>
+          <input id="pfVerifyRemind" type="number" min="0" max="600" value="${p.verify_remind_sec ?? 60}"></label>
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:18px">
-          <input type="checkbox" id="pfVerifyKick" style="width:auto" ${p.verify_kick === 0 ? "" : "checked"}> 超时未验证移出群</label>
+          <input type="checkbox" id="pfVerifyKick" style="width:auto" ${p.verify_kick === 0 ? "" : "checked"}> 超时/答错用尽移出群</label>
       </div>
       <label class="field grow" style="margin:8px 0 0"><span>验证文案（留空用内置；可用 {code} {seconds} {name}）</span>
-        <input id="pfVerifyText" maxlength="400" value="${esc(p.verify_text || "")}" placeholder="欢迎加入本群！请在 {seconds} 秒内发送验证码 {code} 完成验证，超时将被移出本群。"></label>
+        <input id="pfVerifyText" maxlength="400" value="${esc(p.verify_text || "")}" placeholder="留空用内置文案；可用 {code} {seconds} {name}（算式模式的 {code} 是算式题目）"></label>
       <div class="hint mt8" style="color:var(--muted);font-size:12px">
-        新成员入群后收到验证消息，验证通过前其消息不会进入规则/对话；超时未验证按上面开关移出。按钮验证需要平台 Markdown/键盘权限，发送失败会自动降级为数字验证码；移出需要机器人有移除成员权限。</div>
+        新成员入群后收到验证消息（@新成员本人），验证通过前其消息不会进入规则/对话；支持数字码 / 算式题 / 按钮三种方式。答错达到上限或超时未验证按上面开关移出；到期前按「提醒秒数」@新成员倒计时提醒一次。按钮验证需要平台 Markdown/键盘权限，发送失败会自动降级为数字验证码；移出需要机器人有移除成员权限。</div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
       <div class="row mt12">
@@ -575,6 +579,8 @@ export async function saveGroupPolicy() {
     join_approval: $("#pfJoinApp").value,
     verify_mode: $("#pfVerifyMode").value,
     verify_timeout_sec: Number($("#pfVerifyTimeout").value || 120),
+    verify_max_attempts: Number($("#pfVerifyMaxAtt").value ?? 3),
+    verify_remind_sec: Number($("#pfVerifyRemind").value ?? 60),
     verify_kick: $("#pfVerifyKick").checked,
     verify_text: ($("#pfVerifyText") || {}).value || "",
     text_mod_enabled: Number($("#pfTextEn").value),

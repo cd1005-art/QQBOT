@@ -304,6 +304,20 @@ def main() -> int:
         assert q["active_today"] == 3 and q["active_left_est"] == 997, q
         assert q["at_all_last"] and q["active_last"], q
 
+        # 入群验证策略字段校验
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "verify_mode": "code", "verify_timeout_sec": 90,
+            "verify_kick": True, "verify_text": "验证码 {code}"}, cookie=cookie)
+        v = j.get("data") or {}
+        assert st == 200 and v["verify_mode"] == "code" and v["verify_timeout_sec"] == 90 \
+            and v["verify_kick"] == 1 and v["verify_text"] == "验证码 {code}", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_mode": "x"},
+                        cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_timeout_sec": 5},
+                        cookie=cookie)
+        assert st == 400, (st, j)
+
         # 多群批量自动处置开关：去重生效、状态写入 group_settings
         st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
             "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)

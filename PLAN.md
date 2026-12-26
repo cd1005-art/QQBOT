@@ -424,6 +424,12 @@ keep_local = false      # 是否同时落盘一份
 - 数据维护：`Store.db_info / backup_to / cleanup_preview / cleanup`；`GET /panel/api/backup` 下载 SQLite 在线备份；`POST /panel/api/maintenance/cleanup` 预览/执行；`POST /panel/api/settings/retention` 写回 `[retention] days`；设置页新增「数据维护」面板；调度器 `_auto_cleanup` 每日最多执行一次并写 `auto-cleanup` 审计。清理范围：messages / raw_events / audit / disposals / chat_history。
 - 规则按角色：消息事件 `author.member_role` 透传到规则引擎；规则 `params.role_scope = all | member | admin`（member=仅普通成员，跳过 admin/owner）；规则表单新增「适用成员」，列表显示徽章。
 
+### 入群验证（2026-12-26）
+
+- 群策略新增 `verify_mode (none|code|button) / verify_timeout_sec (30~600) / verify_kick / verify_text`；新表 `verifications` 持久化待验证记录（重启不丢）。
+- 引擎 `qqbot/verify.py`（异步队列 + 0.5s 超时扫描）：数字验证码发 4 位随机码，待验证成员消息被 bootstrap 拦截只做核验、不进规则/审核/对话；按钮验证发 Markdown + 内联键盘（`api.send_buttons`），收到 `INTERACTION_CREATE type=11` 校验 token 并 `PUT /interactions/{id}` 回应，发送失败（如 304036 无 Markdown 权限）自动降级数字验证；超时按 `verify_kick` 移出群并审计（verify-send / verify-pass / verify-timeout / verify-kick / verify-fallback）。
+- 面板：策略 tab 新增「入群验证」区块（方式、时限、超时移出、文案）。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

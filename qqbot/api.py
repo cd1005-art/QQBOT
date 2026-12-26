@@ -148,11 +148,34 @@ class QQOpenAPI:
             body)
 
     def send_message(self, group_openid: str, content: str,
-                     msg_id: str | None = None, msg_seq: int = 1):
+                     msg_id: str | None = None, msg_seq: int = 1,
+                     event_id: str | None = None):
         body: dict = {"content": content, "msg_type": 0, "msg_seq": msg_seq}
         if msg_id:
             body["msg_id"] = msg_id
+        if event_id:
+            body["event_id"] = event_id
         return self.request("POST", f"/v2/groups/{group_openid}/messages", body)
+
+    def send_buttons(self, group_openid: str, markdown: str, buttons: list[dict],
+                     msg_id: str | None = None, event_id: str | None = None,
+                     msg_seq: int = 1):
+        """发送 Markdown + 内嵌键盘（按钮）消息。buttons 为一行内的 Button 列表。"""
+        body: dict = {
+            "msg_type": 2,
+            "markdown": {"content": markdown},
+            "keyboard": {"content": {"rows": [{"buttons": buttons}]}},
+            "msg_seq": msg_seq,
+        }
+        if msg_id:
+            body["msg_id"] = msg_id
+        if event_id:
+            body["event_id"] = event_id
+        return self.request("POST", f"/v2/groups/{group_openid}/messages", body)
+
+    def respond_interaction(self, interaction_id: str, code: int = 0):
+        """回应 INTERACTION_CREATE（仅 type=11/12 需要，否则客户端一直 loading）。"""
+        return self.request("PUT", f"/interactions/{interaction_id}", {"code": int(code)})
 
     def send_message_at(self, group_openid: str, content: str, member_openid: str,
                         msg_id: str | None = None, msg_seq: int = 1):

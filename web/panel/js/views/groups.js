@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226k";
-import { groupJoins } from "./joins.js?v=20261226k";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226l";
+import { groupJoins } from "./joins.js?v=20261226l";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -487,6 +487,23 @@ export async function groupPolicy(g) {
       </div>
       <div class="hint mt8" style="color:var(--muted);font-size:12px">
         自动通过只针对平台无风险提示、非机器人账号的入群申请；带风险提示或机器人账号会记审计「转人工」并留在入群申请列表。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">入群验证</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label class="field" style="margin:0;width:300px"><span>验证方式</span>
+          <select id="pfVerifyMode">${opt(p.verify_mode || "none", [["none", "关闭（不验证）"], ["code", "数字验证码（4 位数字限时回复）"], ["button", "按钮验证（Markdown 按钮，失败降级数字）"]])}</select></label>
+        <label class="field" style="margin:0;width:150px"><span>时限（秒，30~600）</span>
+          <input id="pfVerifyTimeout" type="number" min="30" max="600" value="${p.verify_timeout_sec ?? 120}"></label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:18px">
+          <input type="checkbox" id="pfVerifyKick" style="width:auto" ${p.verify_kick === 0 ? "" : "checked"}> 超时未验证移出群</label>
+      </div>
+      <label class="field grow" style="margin:8px 0 0"><span>验证文案（留空用内置；可用 {code} {seconds} {name}）</span>
+        <input id="pfVerifyText" maxlength="400" value="${esc(p.verify_text || "")}" placeholder="欢迎加入本群！请在 {seconds} 秒内发送验证码 {code} 完成验证，超时将被移出本群。"></label>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        新成员入群后收到验证消息，验证通过前其消息不会进入规则/对话；超时未验证按上面开关移出。按钮验证需要平台 Markdown/键盘权限，发送失败会自动降级为数字验证码；移出需要机器人有移除成员权限。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
       <div class="row mt12">
         <button class="btn pri" onclick="saveGroupPolicy()">保存策略</button>
         <button class="btn" onclick="policyCopyDialog()">复制到其他群…</button>
@@ -519,6 +536,10 @@ export async function saveGroupPolicy() {
     welcome_enabled: $("#pfWelEn").checked,
     welcome_text: ($("#pfWelText") || {}).value || "",
     join_approval: $("#pfJoinApp").value,
+    verify_mode: $("#pfVerifyMode").value,
+    verify_timeout_sec: Number($("#pfVerifyTimeout").value || 120),
+    verify_kick: $("#pfVerifyKick").checked,
+    verify_text: ($("#pfVerifyText") || {}).value || "",
   };
   const j = await api("/panel/api/groups/policy", { method: "POST", body: JSON.stringify(body) });
   if (j.ok) { toast("群策略已保存", "ok"); groupPolicy(state.group); }

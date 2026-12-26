@@ -135,6 +135,19 @@ CREATE TABLE IF NOT EXISTS image_archive (
 );
 CREATE INDEX IF NOT EXISTS idx_image_created ON image_archive(created_at);
 
+CREATE TABLE IF NOT EXISTS verifications (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_openid  TEXT NOT NULL,
+    member_openid TEXT NOT NULL,
+    mode          TEXT NOT NULL DEFAULT 'code',   -- code | button
+    code          TEXT NOT NULL,                 -- 4 位数字验证码 或 按钮 token
+    status        TEXT NOT NULL DEFAULT 'pending', -- pending/passed/kicked/expired/send_failed/superseded/dry_run
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    done_at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_due ON verifications(status, expires_at);
+
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT,
@@ -455,6 +468,10 @@ class Store:
         "welcome_enabled": 0,        # 进群欢迎开关
         "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
         "join_approval": "manual",   # manual 人工审核 | auto 低风险自动通过（风险提示/机器人转人工）
+        "verify_mode": "none",       # none 关闭 | code 数字验证码 | button 按钮验证
+        "verify_timeout_sec": 120,   # 验证时限（秒）
+        "verify_kick": 1,            # 超时未验证是否移出群（1 是 / 0 否）
+        "verify_text": "",           # 自定义验证文案（可用 {code} {seconds} {name}）
     }
 
     def get_group_policy(self, group_openid: str) -> dict:
@@ -851,6 +868,41 @@ class Store:
         with self._conn() as conn:
             conn.execute("UPDATE disposals SET reviewed=1, reviewed_at=?, review_note=? WHERE id=?",
                          (int(time.time()), note, did))
+
+    # ---------------- 入群验证 ----------------
+
+    def add_verification(self, group_openid: str, member_openid: str, mode: str,
+                         code: str, timeout_sec: int) -> int:
+        now = int(time.time())
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE verifications SET status='superseded', done_at=? "
+                "WHERE group_openid=? AND member_openid=? AND status='pending'",
+                (now, group_openid, member_openid))
+            cur = conn.execute(
+                "INSERT INTO verifications(group_openid, member_openid, mode, code, status, created_at, expires_at) "
+                "VALUES(?,?,?,?, 'pending', ?, ?)",
+                (group_openid, member_openid, mode, code, now, now + max(1, int(timeout_sec))))
+            return int(cur.lastrowid)
+
+    def pending_verification(self, group_openid: str, member_openid: str) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM verifications WHERE group_openid=? AND member_openid=? "
+                "AND status='pending' ORDER BY id DESC LIMIT 1",
+                (group_openid, member_openid)).fetchone()
+
+    def due_verifications(self, now: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+        now = int(time.time()) if now is None else int(now)
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM verifications WHERE status='pending' AND expires_at<=? "
+                "ORDER BY expires_at LIMIT ?", (now, limit)).fetchall()
+
+    def mark_verification(self, vid: int, status: str):
+        with self._conn() as conn:
+            conn.execute("UPDATE verifications SET status=?, done_at=? WHERE id=?",
+                         (status, int(time.time()), vid))
 
     # ---------------- 数据库维护（大小 / 备份 / 清理） ----------------
 

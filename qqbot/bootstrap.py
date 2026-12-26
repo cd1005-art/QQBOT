@@ -27,6 +27,7 @@ from .scheduler import Scheduler
 from .sign import Signer
 from .store import Store
 from .webhook import _Pipeline, _Server, _Handler
+from .verify import VerifyEngine
 from .welcome import WelcomeEngine
 
 
@@ -37,6 +38,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     vision = VisionEngine(cfg, store, api)
     flood = FloodEngine(cfg, store, api)
     welcome = WelcomeEngine(cfg, store, api)
+    verify = VerifyEngine(cfg, store, api)
     joinflow = JoinEngine(cfg, store, api)
     plugins = PluginManager(cfg, store, api)
     if cfg.plugins_enabled:
@@ -50,6 +52,10 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
                   or (data.get("author") or {}).get("id") or "")
         # 规则、图片审核、刷屏检测只针对群聊；对话引擎群聊私聊都处理
         if group:
+            # 待验证成员：消息只交给验证引擎核对验证码，不进入规则/审核/刷屏/对话
+            if verify.has_pending(group, member):
+                verify.submit_message(data)
+                return
             author_role = (data.get("author") or {}).get("member_role") or ""
             engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)
             vision.submit(group, member, data.get("id") or "", data.get("attachments") or [])
@@ -59,11 +65,14 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     def on_event(event: str, data: dict):
         if event == "GROUP_MEMBER_ADD":
             welcome.submit(data)
+            verify.submit_member_add(data)
         elif event == "GROUP_JOIN_REQUEST":
             joinflow.submit(data)
+        elif event == "INTERACTION_CREATE":
+            verify.submit_interaction(data)
         plugins.dispatch(event, data)
 
-    return engine, chat, vision, flood, welcome, joinflow, plugins, on_message, on_event
+    return engine, chat, vision, flood, welcome, joinflow, verify, plugins, on_message, on_event
 
 
 class BotRuntime:
@@ -76,7 +85,7 @@ class BotRuntime:
         self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
         self.api = QQOpenAPI(cfg, self.tokens)
         (self.engine, self.chat, self.vision, self.flood, self.welcome, self.joinflow,
-         self.plugins, self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
+         self.verify, self.plugins, self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
             on_message=self.on_message if cfg.has_credentials() else None,
@@ -94,6 +103,7 @@ class BotRuntime:
             self.engine.start()
             self.flood.start()
             self.welcome.start()
+            self.verify.start()
             self.joinflow.start()
             if cfg.plugins_enabled:
                 self.plugins.start()
@@ -117,6 +127,7 @@ class BotRuntime:
         self.vision.stop()
         self.flood.stop()
         self.welcome.stop()
+        self.verify.stop()
         self.joinflow.stop()
         self.plugins.stop()
         if self.engine:

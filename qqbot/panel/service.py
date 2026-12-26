@@ -665,6 +665,25 @@ class PanelService:
             if body["join_approval"] not in ("manual", "auto"):
                 raise ValueError("join_approval 只能是 manual 或 auto")
             patch["join_approval"] = body["join_approval"]
+        if "verify_mode" in body:
+            if body["verify_mode"] not in ("none", "code", "button"):
+                raise ValueError("verify_mode 只能是 none / code / button")
+            patch["verify_mode"] = body["verify_mode"]
+        if "verify_timeout_sec" in body and body["verify_timeout_sec"] not in (None, ""):
+            try:
+                tsec = int(body["verify_timeout_sec"])
+            except (TypeError, ValueError):
+                raise ValueError("verify_timeout_sec 必须是整数") from None
+            if not 30 <= tsec <= 600:
+                raise ValueError("verify_timeout_sec 取值 30~600")
+            patch["verify_timeout_sec"] = tsec
+        if "verify_kick" in body:
+            patch["verify_kick"] = 1 if body["verify_kick"] else 0
+        if "verify_text" in body:
+            vt = str(body["verify_text"] or "").strip()
+            if len(vt) > 400:
+                raise ValueError("验证文案不超过 400 字")
+            patch["verify_text"] = vt
         if not patch:
             raise ValueError("没有可保存的策略字段")
         self.store.update_group_policy(g, patch)

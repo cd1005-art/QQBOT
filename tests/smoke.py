@@ -995,6 +995,100 @@ def check_http_retry() -> str:
     return "LLM/Vision 429·5xx 退避重试通过（4xx 不重试）"
 
 
+def check_verify(store: Store):
+    import time as _t
+    from qqbot.api import ApiError
+    from qqbot.verify import VerifyEngine
+
+    class FAPI:
+        def __init__(self, fail_buttons=False):
+            self.calls = []
+            self.fail_buttons = fail_buttons
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send", group, text, msg_id, event_id))
+            return 200, {}
+
+        def send_buttons(self, group, md, buttons, msg_id=None, event_id=None, msg_seq=1):
+            if self.fail_buttons:
+                raise ApiError(400, 304036, "无 Markdown 模板权限")
+            self.calls.append(("buttons", group, md, buttons[0]["action"]["data"]))
+            return 200, {}
+
+        def kick_members(self, group, members, blacklist=False):
+            self.calls.append(("kick", group, tuple(members), blacklist))
+            return 200, {}
+
+        def respond_interaction(self, iid, code=0):
+            self.calls.append(("respond", iid, code))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FAPI()
+    eng = VerifyEngine(cfg, store, api)
+    store.update_group_policy("G-V", {"verify_mode": "code", "verify_timeout_sec": 60, "verify_kick": 1})
+    bg = store.touch_group("G-V")
+
+    # 数字验证码：入群发码 → 错误消息不通过 → 正确码通过
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV1"})
+    pend = store.pending_verification("G-V", "MV1")
+    assert pend and pend["mode"] == "code" and len(pend["code"]) == 4 and pend["code"].isdigit(), pend
+    assert any(c[0] == "send" and pend["code"] in c[2] for c in api.calls), api.calls
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV1"}, "content": "你好"})
+    assert store.pending_verification("G-V", "MV1") is not None
+    eng._handle_msg({"group_openid": "G-V", "author": {"member_openid": "MV1"},
+                     "content": f"我的验证码 {pend['code']}", "id": "MSG-V1"})
+    assert store.pending_verification("G-V", "MV1") is None
+    assert any(c[0] == "send" and "验证通过" in c[2] and c[3] == "MSG-V1" for c in api.calls), api.calls
+
+    # 超时未验证 → 移出群
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV2"})
+    with store._conn() as conn:
+        conn.execute("UPDATE verifications SET expires_at=1 WHERE member_openid='MV2' AND status='pending'")
+    eng._expire()
+    assert ("kick", "G-V", ("MV2",), False) in api.calls, api.calls
+    st = store._conn()
+    with store._conn() as conn:
+        assert conn.execute("SELECT status FROM verifications WHERE member_openid='MV2'").fetchone()[0] == "kicked"
+
+    # 按钮验证：发键盘消息 → INTERACTION_CREATE → 回应 code 0 并标记通过
+    store.update_group_policy("G-V", {"verify_mode": "button"})
+    api.calls.clear()
+    eng._handle_add({"group_openid": "G-V", "member_openid": "MV3"})
+    btn = [c for c in api.calls if c[0] == "buttons"]
+    assert btn, api.calls
+    token = btn[0][3]
+    pend3 = store.pending_verification("G-V", "MV3")
+    assert pend3 and pend3["mode"] == "button" and pend3["code"] == token
+    eng._handle_interaction({"id": "INT1", "type": 11, "group_openid": "G-V",
+                             "group_member_openid": "MV3",
+                             "data": {"type": 11, "resolved": {"button_data": token, "button_id": "verify"}}})
+    assert ("respond", "INT1", 0) in api.calls, api.calls
+    assert store.pending_verification("G-V", "MV3") is None
+
+    # 旧/无效按钮 token → 回应 code 3
+    eng._handle_interaction({"id": "INT2", "type": 11, "group_openid": "G-V",
+                             "group_member_openid": "MV3",
+                             "data": {"type": 11, "resolved": {"button_data": "vf:old", "button_id": "verify"}}})
+    assert ("respond", "INT2", 3) in api.calls, api.calls
+
+    # 按钮发送失败（无 Markdown 权限）→ 自动降级数字验证码
+    api2 = FAPI(fail_buttons=True)
+    eng2 = VerifyEngine(cfg, store, api2)
+    eng2._handle_add({"group_openid": "G-V", "member_openid": "MV4"})
+    pend4 = store.pending_verification("G-V", "MV4")
+    assert pend4 and pend4["mode"] == "code" and len(pend4["code"]) == 4, pend4
+    assert any(c[0] == "send" and pend4["code"] in c[2] for c in api2.calls), api2.calls
+
+    # dry_run：只留审计，不发消息不踢人
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api3 = FAPI()
+    eng3 = VerifyEngine(cfg_dry, store, api3)
+    eng3._handle_add({"group_openid": "G-V", "member_openid": "MV5"})
+    assert not api3.calls and store.pending_verification("G-V", "MV5") is None
+    return "入群验证（数字验证码 / 按钮 / 降级 / 超时移出 / dry_run）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -1007,6 +1101,7 @@ def main() -> int:
         msg6 = check_chat(store)
         msg7 = check_reply_rule(store)
         msg_role = check_role_rules(store)
+        msg_verify = check_verify(store)
         msg8 = check_new_apis(store)
         msg9 = check_p0_permissions_and_fallback(store)
         msg10 = check_p1_policy_flood_mute_welcome(store)
@@ -1022,6 +1117,7 @@ def main() -> int:
     print(msg6)
     print(msg7)
     print(msg_role)
+    print(msg_verify)
     print(msg8)
     print(msg9)
     print(msg10)

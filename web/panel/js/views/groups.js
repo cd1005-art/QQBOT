@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226o";
-import { groupJoins } from "./joins.js?v=20261226o";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226p";
+import { groupJoins } from "./joins.js?v=20261226p";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -73,7 +73,9 @@ export async function groupOverview(g) {
   const snap = d.snapshot || {};
   const st = (d.state && Object.keys(d.state).length) ? { ...snap, ...d.state } : snap;
   const perms = st.admin_permissions || [];
-  $("#gbody").innerHTML = `
+  const gbody = $("#gbody");
+  if (!gbody) return;  // 异步返回时用户可能已切走页面
+  gbody.innerHTML = `
     <div class="panel-b">
       <div class="row" style="justify-content:space-between;align-items:flex-start">
         <div>

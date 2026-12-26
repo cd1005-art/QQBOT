@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/schedules（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20261226o";
+import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20261226p";
 
 export async function viewSchedules() {
   $("#main").innerHTML = `<div class="topbar"><h1>定时任务</h1><span class="sp"></span>
@@ -19,8 +19,10 @@ export async function viewSchedules() {
     </div></div>
     <div class="panel"><div class="flush" id="schedBox">${skeleton(4)}</div></div>`;
   const g = await api("/panel/api/groups");
+  const sg = $("#sGroups");
+  if (!sg) return;  // 异步返回时用户可能已经切走页面
   state.groups = g.ok ? g.data : [];
-  $("#sGroups").innerHTML = state.groups.length
+  sg.innerHTML = state.groups.length
     ? state.groups.map(x => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px">
         <input type="checkbox" class="sg" value="${esc(x.group_openid)}" style="width:auto" title="${esc(x.group_openid)}">
         <span>${esc(groupLabel(x))}</span></label>`).join("")
@@ -40,9 +42,11 @@ export async function createSchedule() {
 
 export async function loadSchedules() {
   const j = await api("/panel/api/schedules");
+  const box = $("#schedBox");
+  if (!box) return;
   const rows = j.ok ? j.data : [];
-  if (!rows.length) { $("#schedBox").innerHTML = empty("还没有定时任务"); return; }
-  $("#schedBox").innerHTML = `<table><thead><tr><th>名称</th><th style="width:120px">cron</th>
+  if (!rows.length) { box.innerHTML = empty("还没有定时任务"); return; }
+  box.innerHTML = `<table><thead><tr><th>名称</th><th style="width:120px">cron</th>
     <th>内容</th><th style="width:90px">目标群</th><th style="width:130px">下次执行</th>
     <th style="width:140px">上次结果</th><th style="width:120px">操作</th></tr></thead><tbody>
     ${rows.map(r => {

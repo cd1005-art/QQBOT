@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/dashboard（ES module，无构建） */
-import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261226o";
+import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261226p";
 
 export async function viewDashboard() {
   $("#main").innerHTML = `<div class="topbar"><h1>总览</h1></div>${skeleton(6)}`;

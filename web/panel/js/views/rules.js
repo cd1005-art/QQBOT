@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226o";
-import { disposalTable } from "./groups.js?v=20261226o";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261226p";
+import { disposalTable } from "./groups.js?v=20261226p";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -164,7 +164,7 @@ export async function saveTextMod() {
 
 export async function loadVision() {
   const j = await api("/panel/api/vision");
-  if (!j.ok) return;
+  if (!j.ok || !$("#vOn")) return;
   const d = j.data;
   $("#vOn").checked = !!d.enabled;
   $("#vChatOn").checked = !!d.chat_enabled;
@@ -189,7 +189,7 @@ export async function loadVision() {
 
 export async function loadStorage() {
   const j = await api("/panel/api/storage");
-  if (!j.ok) return;
+  if (!j.ok || !$("#sinkRow")) return;
   const d = j.data;
   const mb = (d.bytes / 1024 / 1024).toFixed(2);
   $("#sinkRow").innerHTML = `
@@ -243,8 +243,10 @@ export async function saveVision() {
 
 export async function loadVisionResults() {
   const j = await api("/panel/api/vision/results?limit=8");
+  const box = $("#vResults");
+  if (!box) return;
   const rows = (j.ok ? j.data : []).filter(r => (r.action || "").startsWith("vision") || r.action === "vision-ok");
-  $("#vResults").innerHTML = rows.length
+  box.innerHTML = rows.length
     ? disposalTable(rows)
     : empty("暂无识别记录", "群里有图片消息时会自动判断");
 }

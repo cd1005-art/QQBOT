@@ -1,10 +1,11 @@
 /* QQBOT 控制台模块：views/settings（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226o";
+import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20261226p";
 
 export async function viewSettings() {
   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;
   const [j, gj, ij] = await Promise.all([api("/panel/api/settings"), api("/panel/api/groups"), api("/panel/api/instances")]);
   if (!j.ok) { $("#main").innerHTML = empty("读取失败", j.error); return; }
+  if (!document.querySelector('#main .topbar h1') || document.querySelector('#main .topbar h1').textContent.trim() !== '设置') return;
   const d = j.data;
   const groups = gj.ok ? gj.data : [];
   const instances = ij.ok ? (ij.data || []) : [];

@@ -453,6 +453,11 @@ keep_local = false      # 是否同时落盘一份
 - 后端：`PanelService.broadcast` + `POST /panel/api/broadcast`（groups ≤50、text ≤500 字）；逐群复用 `actions.run_group_action("send")`（dry_run / allowed_groups / 审计齐全），单群失败不影响其他群，另写 `broadcast` 汇总审计。
 - 前端：群管理顶栏「批量发送」弹窗：消息内容、目标群复选（支持全选、显示成员数）、主动消息配额提示、危险样式二次确认、结果 toast（成功/失败数）。
 
+### 浏览器级回归（2026-12-26）
+
+- 新增 `tests/panel_browser.py`：零第三方依赖，用本机 Chrome/Chromium 无头模式 + 手写最小 CDP WebSocket 客户端；自动输入面板密码登录，逐页断言标题与关键元素（总览快捷操作、群管理 tab、待复核双页签、图片归档、规则文本审核卡片、对话兜底回复、设置数据维护与多实例），收集 `Runtime.exceptionThrown` / `console.error` / `Log.entryAdded`，并验证深浅主题切换；未装 Chrome 时 SKIP。
+- 顺手修复快速切换页面时旧异步回调写空 DOM 的竞态：schedules / rules.loadVision / loadStorage / loadVisionResults / settings / groups.groupOverview 增加判空，浏览器回归 12 页 + 主题切换通过。
+
 ### 明确不做
 
 - 不接第三方协议端（NapCat 等）——合规与封号风险，见 PLAN §1.2。

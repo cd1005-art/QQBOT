@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227f";
-import { groupJoins } from "./joins.js?v=20261227f";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227g";
+import { groupJoins } from "./joins.js?v=20261227g";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -332,20 +332,32 @@ export function toggleAllInactive(checked) {
   $$('input[name="inactPick"]').forEach(el => { el.checked = !!checked; });
 }
 
+// 提交闸门：覆盖确认弹窗阶段，防止连点弹出多个确认框后并发提交（R2-20261227-01）
+let _inactiveBusy = false;
+
 export async function inactiveCleanup() {
   const g = state.group;
   const members = $$('input[name="inactPick"]:checked').map(el => el.value);
   if (!members.length) return toast("请先勾选要移出的成员", "bad");
+  if (_inactiveBusy) return;
   const btn = $("#inactCleanupBtn");
-  if (btn && btn.disabled) return;  // 防重复点击：上一次提交还在进行
+  if (btn && btn.disabled) return;
   const days = Math.max(1, Math.min(3650, parseInt(($("#inactiveDays") || {}).value, 10) || state.inactiveDays || 30));
-  const ok = await confirmBox("确认移出不活跃成员",
-    `将移出 ${members.length} 名超过 ${days} 天未发言的成员。\n此操作会真实发往 QQ 平台且不可撤销。`, true);
-  if (!ok) return;
-  if (btn) { btn.disabled = true; btn.textContent = "正在移出…"; }
+  _inactiveBusy = true;
+  if (btn) btn.disabled = true;
   try {
-    const j = await api("/panel/api/groups/inactive/cleanup", { method: "POST",
-      body: JSON.stringify({ group: g, days, members }) });
+    const ok = await confirmBox("确认移出不活跃成员",
+      `将移出 ${members.length} 名超过 ${days} 天未发言的成员。\n此操作会真实发往 QQ 平台且不可撤销。`, true);
+    if (!ok) return;
+    if (btn) btn.textContent = "正在移出…";
+    let j;
+    try {
+      j = await api("/panel/api/groups/inactive/cleanup", { method: "POST",
+        body: JSON.stringify({ group: g, days, members }) });
+    } catch (e) {
+      toast("网络异常，请稍后重试", "bad");  // fetch 抛错时 api() 不会返回 {ok:false}
+      return;
+    }
     if (j.ok) {
       const d = j.data || {}, failed = d.failed || [], ignored = d.ignored || [];
       const reasons = [...new Set(failed.map(x => x.error).filter(Boolean))].slice(0, 2).join("；");
@@ -354,7 +366,9 @@ export async function inactiveCleanup() {
       previewInactive();
     } else toast("清理失败：" + j.error, "bad");
   } finally {
-    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "移出所选成员"; }
+    _inactiveBusy = false;
+    const cur = $("#inactCleanupBtn");
+    if (cur && cur.isConnected) { cur.disabled = false; cur.textContent = "移出所选成员"; }
   }
 }
 

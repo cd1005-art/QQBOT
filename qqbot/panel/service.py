@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -37,6 +38,9 @@ class PanelService:
         self.api = api
         self.plugins = plugins
         self._title_fail: dict[str, float] = {}
+        # 不活跃清理按群互斥：面板是多线程 HTTP，两个并发请求可能对同一批成员重复移出
+        self._inactive_busy: set[str] = set()
+        self._inactive_lock = threading.Lock()
         self.star = StarService(cfg, store)
 
     def _session_key(self) -> bytes:
@@ -733,6 +737,19 @@ class PanelService:
             raise ValueError("请先预览并选择要移出的成员")
         if len(picked) > 200:
             raise ValueError("单次最多移出 200 个成员")
+        with self._inactive_lock:
+            if g in self._inactive_busy:
+                raise ValueError("该群正在执行不活跃清理，请稍后再试")
+            self._inactive_busy.add(g)
+        try:
+            return self._inactive_cleanup_do(g, days, picked)
+        finally:
+            with self._inactive_lock:
+                self._inactive_busy.discard(g)
+
+    def _inactive_cleanup_do(self, g: str, days: int, picked: list[str]) -> dict:
+        from ..api import MAX_KICK_BATCH
+
         def _eligible() -> set[str]:
             # 每批执行前重新核对候选资格，覆盖长批次执行期间成员重新发言或加入白名单的情况
             return {c["member_openid"] for c in self.inactive_members(g, days)["candidates"]}

@@ -694,6 +694,49 @@ def main() -> int:
         # 非对象 JSON body → 400（R-20261227-01 R-01）
         st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", [], cookie=cookie)
         assert st == 400 and "对象" in j["error"], (st, j)
+        # 同群并发清理互斥（R2-20261227-01 R2-01）：第二个请求 400，且平台只被调用一次
+        with store._conn() as conn:
+            conn.execute(
+                "INSERT INTO members(group_openid, member_openid, nickname, first_seen, last_seen, msg_count) "
+                "VALUES('G1', 'INACT-LOCK', 'lock', ?, ?, 1) ON CONFLICT(group_openid, member_openid) DO UPDATE SET last_seen=excluded.last_seen",
+                (old_ts, old_ts))
+        started = threading.Event()
+        release = threading.Event()
+        orig_kick_lock = fake.kick_members
+
+        def blocking_kick(g, members, blacklist=False):
+            if members and members[0] == "INACT-LOCK":
+                started.set()
+                release.wait(10)
+            return orig_kick_lock(g, members, blacklist)
+
+        fake.kick_members = blocking_kick
+        result: dict = {}
+
+        def first_call():
+            op2 = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                base + "/panel/api/groups/inactive/cleanup",
+                data=json.dumps({"group": "G1", "days": 30, "members": ["INACT-LOCK"]}).encode(),
+                method="POST", headers={"Content-Type": "application/json", "Cookie": cookie})
+            with op2.open(req, timeout=10) as r:
+                result["status"] = r.status
+                result["body"] = json.loads(r.read().decode())
+
+        try:
+            th = threading.Thread(target=first_call)
+            th.start()
+            assert started.wait(10), "首个清理请求未进入平台调用"
+            st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup",
+                            {"group": "G1", "days": 30, "members": ["INACT-LOCK"]}, cookie=cookie)
+            assert st == 400 and "正在执行" in j["error"], (st, j)
+            release.set()
+            th.join(15)
+            assert result.get("status") == 200 and result["body"]["data"]["kicked"] == ["INACT-LOCK"], result
+        finally:
+            release.set()
+            fake.kick_members = orig_kick_lock
+
         # 批次间成员重新活跃：第 2 批执行前重算资格，已重新发言者不再被移出（R-20261227-01 R-04）
         batch_ids = [f"INACT-B{i:02d}" for i in range(1, 22)]
         with store._conn() as conn:

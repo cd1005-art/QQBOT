@@ -578,4 +578,8 @@ keep_local = false      # 是否同时落盘一份
 
 **R-20261227-01-r3 复核（v1.31.2，Codex CLI 只读快照，6.8 分钟）→ PASS WITH WARNINGS**（0 阻断 / 0 高危 / 2 建议；UX 低 1）：R2-01 前端闸门/服务端按群互斥/异常释放、R2-02 网络异常提示与按钮恢复均「已实现」；`_inactive_cleanup_do` 拆分未改变分批/资格复核/审计；残余 R3-01（群成员页其它区域仍显示 `11253` / `member_openid`，属旧有文案，纳入待办）、R3-02（并发测试未显式断言平台 kick 调用次数，纳入待办）；报告 `docs/独立审核/报告/R-20261227-01-r3-codex.md`。**门禁通过，v1.31.2 已部署上线**（容器 healthy、静态 21/21 一致、缓存 no-cache、`panel_frontend --live` 24+11 通过、`panel_browser` 13 页通过）。
 
-**R-20261227-01 遗留待办（不阻塞上线）**：R3-01 成员页旧文案去术语（`web/panel/js/views/groups.js` 平台成员/黑名单区）；R3-02 并发测试补 `kick_members` 调用次数断言；R-02 面板全局写接口 CSRF Token/Origin 校验（既有架构议题，单独评估）。
+**R-20261227-01-r4 修复（v1.31.3，待复核/未部署）**：
+- R3-01：`web/panel/js/views/groups.js` 平台成员/降级活跃成员/黑名单/本地成员表表头 `member_openid` →「成员编号」；搜索框与拉黑输入框占位符同步；「白名单能力（11253）」文案改为「平台成员列表权限未开放」「平台黑名单接口权限未开放」；`next_cursor` 提示改为「还有下一页成员未显示」；`qqbot/panel/service.py::platform_members()` 降级 reason 改为「平台成员列表权限未开放，已改为显示最近 24 小时活跃成员」。
+- R3-02：`tests/panel_http.py` 并发互斥测试新增 `lock_calls` 计数并断言 `lock_calls == [("INACT-LOCK",)]`（被拒的第二个请求不触达平台）。
+- R-02（面板全局写接口 CSRF）：`PanelService.csrf_for(token)` 由会话 Cookie 派生 `HMAC-SHA256(key, b"csrf|" + token)[:32]`（无状态，随会话过期/改密码失效）；`GET /panel/api/me` 与登录响应下发 `csrf`；`http.py` 新增 `_origin_ok()`（所有 POST 入口先校验：`Sec-Fetch-Site: cross-site` 拒绝；`Origin`/`Referer` 主机名须与 `Host` 一致，`Host` 带端口时端口也须一致；`Origin: null`/缺 Host 拒绝）与 `_csrf_ok()`（已登录 POST 必须带 `X-CSRF-Token`，常量时间比较，失败 403「CSRF 校验失败，请刷新页面后重试」）；`/panel/api/prompt/star/dismiss` 从鉴权前移到鉴权+CSRF 之后；`web/panel/js/core.js` 的 `api()` 对非 GET 请求附带 `X-CSRF-Token`，从成功响应 `data.csrf` 更新，`showLogin()` 清空。测试：`call()` 自动附带 Token；新增无 Token/错 Token/跨站 Origin/`Sec-Fetch-Site: cross-site` 均 403、`/me` 返回 Token 一致、同源+正确 Token 200、login 跨站 Origin 403。
+- 送 `R-20261227-01-r4` 复核。

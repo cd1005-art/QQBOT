@@ -72,6 +72,14 @@ class PanelService:
         except Exception:
             return False
 
+    def csrf_for(self, token: str) -> str:
+        """由会话 Cookie 派生 CSRF Token（无状态，随会话过期与改密码自动失效）。
+
+        前端从 GET /panel/api/me 读取后放在 X-CSRF-Token 头；跨站页面读不到该响应。
+        """
+        return hmac.new(self._session_key(), b"csrf|" + token.encode("utf-8"),
+                        hashlib.sha256).hexdigest()[:32]
+
     def overview(self) -> dict:
         info = {}
         try:
@@ -678,7 +686,7 @@ class PanelService:
                 raise
             rows = [dict(r) for r in self.store.recent_active_members(g, hours=24, limit=30)]
             return {"members": rows, "next_cursor": "", "fallback": True,
-                    "reason": "平台成员列表接口未开通（11253），已降级为最近 24 小时活跃成员"}
+                    "reason": "平台成员列表权限未开放，已改为显示最近 24 小时活跃成员"}
 
     def inactive_members(self, g: str, days: int = 30) -> dict:
         """不活跃成员预览：基于本地 members.last_seen（平台完整成员列表受 11253 限制）。

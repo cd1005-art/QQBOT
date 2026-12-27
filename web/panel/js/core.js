@@ -29,17 +29,26 @@ export function ago(t) {
 
 export function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return String(s || ""); } }
 
+/* CSRF Token：登录响应或 /panel/api/me 下发，写请求放在 X-CSRF-Token 头（跨站页面读不到也带不上） */
+let _csrf = "";
+export function setCsrf(t) { _csrf = String(t || ""); }
+
 export async function api(path, opt = {}) {
-  const r = await fetch(path, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...opt });
+  const method = String(opt.method || "GET").toUpperCase();
+  const headers = { "Content-Type": "application/json", ...(opt.headers || {}) };
+  if (method !== "GET" && _csrf) headers["X-CSRF-Token"] = _csrf;
+  const r = await fetch(path, { credentials: "same-origin", ...opt, headers });
   const txt = await r.text();
   let j; try { j = JSON.parse(txt); } catch (e) { j = { ok: false, error: txt.slice(0, 300) || `HTTP ${r.status}` }; }
   if (r.status === 401) { showLogin(); throw new Error("未登录"); }
+  if (j && j.ok && j.data && j.data.csrf) setCsrf(j.data.csrf);
   return j;
 }
 
 /* ---------------- 浮层组件 ---------------- */
 
 export function showLogin() {
+  setCsrf("");  // 会话失效时清掉旧 Token，避免用过期 Token 继续提交
   $("#login").classList.remove("hide");
   $("#app").classList.add("hide");
 }

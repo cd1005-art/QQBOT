@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227g";
-import { groupJoins } from "./joins.js?v=20261227g";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227h";
+import { groupJoins } from "./joins.js?v=20261227h";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -209,10 +209,10 @@ export async function groupMembers(g) {
   const rows = j.ok ? j.data : [];
   $("#gbody").innerHTML = `
     <div class="panel-b" style="padding-bottom:0">
-      <div class="row"><input id="msearch" class="grow" placeholder="按 openid 或昵称过滤" oninput="filterMembers()">
+      <div class="row"><input id="msearch" class="grow" placeholder="按成员编号或昵称过滤" oninput="filterMembers()">
         <button class="btn" onclick="loadPlatMembers()">从平台拉取成员</button></div>
       <div class="hint mt8" style="color:var(--muted);font-size:12px">
-        本地数据来自消息事件，未发言成员不会出现。平台成员列表为白名单能力（11253），未获权限时会给出提示。</div>
+        本地数据来自消息事件，未发言成员不会出现。平台成员列表权限未开放，无法拉取时会给出提示。</div>
       <div id="platbox"></div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
@@ -239,7 +239,7 @@ export function platTable(d) {
   if (!rows.length) return `<div class="hint mt8" style="color:var(--muted);font-size:12px">${d && d.fallback ? esc(d.reason || "无活跃成员") : "平台返回 0 个成员"}</div>`;
   if (d && d.fallback) {
     return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
-        <th style="width:200px">活跃成员</th><th>member_openid</th><th style="width:70px">发言</th>
+        <th style="width:200px">活跃成员</th><th>成员编号</th><th style="width:70px">发言</th>
         <th style="width:110px">最近活跃</th><th style="width:260px">操作</th></tr></thead><tbody>
         ${rows.map(m => `<tr>
           <td>${who(m.nickname, m.member_openid)}</td>
@@ -254,7 +254,7 @@ export function platTable(d) {
   }
   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
   return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
-      <th style="width:200px">平台成员</th><th>member_openid</th><th style="width:86px">角色</th>
+      <th style="width:200px">平台成员</th><th>成员编号</th><th style="width:86px">角色</th>
       <th style="width:150px">入群时间</th><th style="width:290px">操作</th></tr></thead><tbody>
       ${rows.map(m => `<tr>
         <td>${who(m.username, m.member_openid)}${m.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
@@ -266,7 +266,7 @@ export function platTable(d) {
             <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
             <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
-    ${d.next_cursor ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">还有下一页（next_cursor=${esc(d.next_cursor)}）</div>` : ""}`;
+    ${d.next_cursor ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">还有下一页成员未显示</div>` : ""}`;
 }
 
 export function renderPlatMembers(d) {
@@ -397,15 +397,15 @@ export async function groupBlacklist(g) {
   $("#gbody").innerHTML = skeleton(3);
   const j = await api(`/panel/api/groups/${g}/blacklist?limit=100`);
   const head = `<div class="panel-b">
-      <div class="row"><input id="blInput" class="grow" placeholder="待拉黑的 member_openid（多个用空格/逗号分隔）">
+      <div class="row"><input id="blInput" class="grow" placeholder="待拉黑的成员编号（多个用空格/逗号分隔）">
         <button class="btn bad" onclick="act('blacklist-add',{member:($('#blInput')||{}).value||''})">拉黑</button></div>
-      <div class="hint mt8" style="color:var(--muted);font-size:12px">目标须不在群中才能拉黑；群黑名单接口为白名单能力（11253）。</div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">目标须不在群中才能拉黑；平台黑名单接口权限未开放。</div>
     </div>`;
   if (!j.ok) { $("#gbody").innerHTML = head + `<div class="panel-b"><div class="badge warn">${esc(j.error)}</div></div>`; return; }
   const d = j.data || {}, users = d.users || [];
   $("#gbody").innerHTML = head + (users.length
     ? `<div class="flush" style="border-top:1px solid var(--line)"><table><thead><tr>
-        <th style="width:200px">成员</th><th>member_openid</th><th style="width:170px">拉黑时间</th><th style="width:230px">操作</th></tr></thead><tbody>
+        <th style="width:200px">成员</th><th>成员编号</th><th style="width:170px">拉黑时间</th><th style="width:230px">操作</th></tr></thead><tbody>
         ${users.map(u => `<tr><td>${who(u.username, u.member_openid)}${u.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(u.member_openid)}</td>
           <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
@@ -428,7 +428,7 @@ export async function shareBlacklist(member) {
 
 export function membersTable(rows) {
   if (!rows.length) return empty("暂无成员记录", "等群成员发一条消息");
-  return `<table><thead><tr><th style="width:200px">成员</th><th>member_openid</th>
+  return `<table><thead><tr><th style="width:200px">成员</th><th>成员编号</th>
     <th style="width:64px">发言</th><th style="width:110px">首次出现</th>
     <th style="width:90px">最近</th><th style="width:270px">操作</th></tr></thead><tbody>
     ${rows.map(m => `<tr data-k="${esc((m.member_openid + " " + (m.nickname || "")).toLowerCase())}">

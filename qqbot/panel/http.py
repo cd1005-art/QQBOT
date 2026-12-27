@@ -71,6 +71,33 @@ class _Handler(BaseHTTPRequestHandler):
     def _authed(self) -> bool:
         return self.panel.valid(self._cookie_token())
 
+    def _origin_ok(self) -> bool:
+        """写请求来源校验：拒绝跨站 Origin/Referer/Sec-Fetch-Site。
+
+        非浏览器客户端（无这些头）放行，由后续 CSRF Token 兜底；login/setup 无 Token 时靠这里拦截跨站表单。
+        """
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return False
+        h = urllib.parse.urlsplit("//" + host)
+        raw = (self.headers.get("Origin") or self.headers.get("Referer") or "").strip()
+        if not raw:
+            return True
+        o = urllib.parse.urlsplit(raw)
+        if not h.hostname or not o.hostname or h.hostname.lower() != o.hostname.lower():
+            return False
+        # Host 带端口（直连面板）时端口必须一致；nginx 用 $host 转发会去掉端口，此时只比主机名
+        return not h.port or o.port == h.port
+
+    def _csrf_ok(self) -> bool:
+        """已登录写请求必须带与会话绑定的 X-CSRF-Token（调用前需已通过 _authed）。"""
+        given = (self.headers.get("X-CSRF-Token") or "").strip()
+        if not given:
+            return False
+        return hmac.compare_digest(given, self.panel.csrf_for(self._cookie_token()))
+
     def _client_ip(self) -> str:
         # nginx 用 X-Real-IP 覆盖真实客户端地址；X-Forwarded-For 取最后一段（nginx 追加的那个），
         # 取第一段会允许客户端伪造头部绕过登录限流。直连时退回 socket 对端。
@@ -293,6 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
                 from .. import __version__ as _ver
                 self._json({"ok": True, "data": {"dry_run": p.cfg.dry_run,
                                                  "allowed_groups": p.cfg.allowed_groups,
+                                                 "csrf": p.csrf_for(self._cookie_token()),
                                                  "version": _ver}})
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
@@ -316,9 +344,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         p = self.panel
 
-        if path == "/panel/api/prompt/star/dismiss":
-            p.store.set_kv("star_prompt_at", str(int(time.time())))
-            self._json({"ok": True, "data": p.star_prompt()})
+        if not self._origin_ok():
+            self._json({"ok": False, "error": "跨站请求被拒绝"}, 403)
             return
 
         if path == "/panel/api/star/check":
@@ -354,13 +381,24 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "密码错误"}, 403)
                 return
             self._login_ok()
-            cookie = (f"{p.cookie_name}={p.issue()}; Path=/panel; HttpOnly; "
+            tok = p.issue()
+            cookie = (f"{p.cookie_name}={tok}; Path=/panel; HttpOnly; "
                       f"SameSite=Lax; Max-Age={SESSION_TTL}")
-            self._send(200, json.dumps({"ok": True}).encode(), cookie=cookie)
+            body = json.dumps({"ok": True, "data": {"csrf": p.csrf_for(tok)}}).encode()
+            self._send(200, body, cookie=cookie)
             return
 
         if not self._authed():
             self._json({"ok": False, "error": "unauthorized"}, 401)
+            return
+
+        if not self._csrf_ok():
+            self._json({"ok": False, "error": "CSRF 校验失败，请刷新页面后重试"}, 403)
+            return
+
+        if path == "/panel/api/prompt/star/dismiss":
+            p.store.set_kv("star_prompt_at", str(int(time.time())))
+            self._json({"ok": True, "data": p.star_prompt()})
             return
 
         if path == "/panel/api/storage":

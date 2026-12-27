@@ -152,11 +152,17 @@ def main() -> int:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 绕过本机代理
         base = f"http://127.0.0.1:{port}"
 
-        def call(method: str, path: str, body=None, cookie: str = ""):
+        csrf_box = {"t": ""}  # 登录后写入；call() 对带登录态的写请求自动附带 X-CSRF-Token
+
+        def call(method: str, path: str, body=None, cookie: str = "", extra_headers: dict | None = None):
             data = json.dumps(body).encode() if body is not None else None
             headers = {"Content-Type": "application/json"}
             if cookie:
                 headers["Cookie"] = cookie
+            if method != "GET" and cookie and csrf_box["t"]:
+                headers["X-CSRF-Token"] = csrf_box["t"]
+            if extra_headers:
+                headers.update(extra_headers)
             req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
             try:
                 with opener.open(req, timeout=5) as resp:
@@ -172,6 +178,9 @@ def main() -> int:
         assert st == 200 and j["ok"], (st, j)
         cookie = hdr.get("Set-Cookie", "").split(";")[0]
         assert cookie.startswith("qqbot_sid="), cookie
+        csrf = (j.get("data") or {}).get("csrf", "")
+        assert len(csrf) == 32 and all(c in "0123456789abcdef" for c in csrf), j
+        csrf_box["t"] = csrf
 
         st, j, _ = call("GET", "/panel/api/groups/G1/announces?limit=10", cookie=cookie)
         assert st == 200 and j["data"]["announces"][0]["content"] == "公告", (st, j)
@@ -703,8 +712,10 @@ def main() -> int:
         started = threading.Event()
         release = threading.Event()
         orig_kick_lock = fake.kick_members
+        lock_calls: list[tuple] = []  # 记录平台 kick_members 被调用的次数（R3-02）
 
         def blocking_kick(g, members, blacklist=False):
+            lock_calls.append(tuple(members))
             if members and members[0] == "INACT-LOCK":
                 started.set()
                 release.wait(10)
@@ -718,7 +729,7 @@ def main() -> int:
             req = urllib.request.Request(
                 base + "/panel/api/groups/inactive/cleanup",
                 data=json.dumps({"group": "G1", "days": 30, "members": ["INACT-LOCK"]}).encode(),
-                method="POST", headers={"Content-Type": "application/json", "Cookie": cookie})
+                method="POST", headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_box["t"], "Cookie": cookie})
             with op2.open(req, timeout=10) as r:
                 result["status"] = r.status
                 result["body"] = json.loads(r.read().decode())
@@ -733,6 +744,8 @@ def main() -> int:
             release.set()
             th.join(15)
             assert result.get("status") == 200 and result["body"]["data"]["kicked"] == ["INACT-LOCK"], result
+            # R3-02：并发被拒的第二个请求不得触达平台，kick_members 只应被调用 1 次
+            assert lock_calls == [("INACT-LOCK",)], lock_calls
         finally:
             release.set()
             fake.kick_members = orig_kick_lock
@@ -794,6 +807,30 @@ def main() -> int:
         # ---------- 安全加固 ----------
         import http.client
         from qqbot.panel.http import LOGIN_MAX_FAILS, MAX_BODY
+
+        # 0) CSRF：无 Token / 错 Token / 跨站 Origin 的写请求被拒，同源 + 正确 Token 放行
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"X-CSRF-Token": ""})
+        assert st == 403 and "CSRF" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"X-CSRF-Token": "0" * 32})
+        assert st == 403 and "CSRF" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Origin": "http://evil.example"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Sec-Fetch-Site": "cross-site"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        # /me 返回的 Token 与会话一致；同源 Origin + 正确 Token 正常放行
+        st, j, _ = call("GET", "/panel/api/me", cookie=cookie)
+        assert st == 200 and j["data"].get("csrf") == csrf_box["t"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Origin": f"http://127.0.0.1:{port}"})
+        assert st == 200 and j["ok"], (st, j)
+        # 未登录的 login 接口同样拦跨站 Origin
+        st, j, _ = call("POST", "/panel/api/login", {"password": "pw"},
+                        extra_headers={"Origin": "http://evil.example"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

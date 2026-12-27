@@ -267,6 +267,7 @@ def check_live(base: str) -> list[str]:
                 ("group-joins", f"/api/joins?group={g}&limit=1"),
                 ("group-setting", f"/api/groups/{g}/setting"),
                 ("group-quota", f"/api/groups/{g}/quota"),
+                ("group-insights", f"/api/groups/{g}/insights?days=7&limit=5"),
             ]:
                 try:
                     j = get(path)
@@ -281,9 +282,9 @@ def check_live(base: str) -> list[str]:
                 j = get(f"/api/groups/{g}/member?member={urllib.parse.quote(mid)}")
                 if not j.get("ok"):
                     errs.append(f"线上成员画像接口失败：{j.get('error')}")
-                group_checks = 9
+                group_checks = 10
             else:
-                group_checks = 8
+                group_checks = 9
             print(f"  接口  {len(checks)} 个只读接口 + {group_checks} 个群接口已检查（首个群 {g[:8]}…）")
         else:
             print(f"  接口  {len(checks)} 个只读接口已检查（暂无群数据，跳过群维度）")

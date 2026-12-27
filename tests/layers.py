@@ -30,12 +30,12 @@ ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "qqbot"
 
 LAYERS = {
-    "matching": 0, "textutil": 0, "llm": 0, "vision": 0, "imagegen": 0,
+    "matching": 0, "wordcloud": 0, "textutil": 0, "llm": 0, "vision": 0, "imagegen": 0,
     "imagepick": 0, "imagesink": 0, "sign": 0, "cfgedit": 0, "linkpeek": 0,
     "config": 1, "store": 1, "auth": 1,
     "api": 2,
     "rules": 3, "moderation": 3, "chat": 3, "scheduler": 3, "actions": 3,
-    "star": 3, "ingest": 3, "permissions": 3, "flood": 3, "welcome": 3, "plugins": 3, "joinflow": 3, "verify": 3, "report": 3, "warnings": 3, "group_tools": 3, "batchaudit": 3,
+    "star": 3, "ingest": 3, "permissions": 3, "flood": 3, "welcome": 3, "plugins": 3, "joinflow": 3, "verify": 3, "report": 3, "warnings": 3, "group_tools": 3, "batchaudit": 3, "checkin": 3,
     "webhook": 4, "panel.service": 4, "panel.http": 4,
     "bootstrap": 5,
     "cli": 6, "__main__": 6, "__init__": 0, "panel": 4,

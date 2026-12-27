@@ -785,6 +785,158 @@ def check_leave_notice(store: Store):
     return "退群播报（策略开关 / {name} 昵称 / 本地表与兜底 / 机器人跳过 / dry_run / 异步 / 事件分发）通过"
 
 
+def check_insights_and_checkin(store: Store):
+    """词云分词 / 发言榜 / 签到打卡（指令解析、连续天数、重复签到、@ 回执、dry_run、事件拦截）。"""
+    import time
+    from qqbot.checkin import CheckinEngine, parse_checkin_command
+    from qqbot.wordcloud import extract_words, word_freq
+
+    # --- 词云纯函数 ---
+    assert "hello" in extract_words("hello world 123")
+    # 2~6 字中文片段整段成词；超过 6 字才按 3 字窗口切
+    assert extract_words("王者荣耀") == ["王者荣耀"]
+    assert extract_words("王者荣耀开黑来人") == ["王者荣", "荣耀开", "开黑来"]
+    freq = word_freq(["今天天气不错", "今天天气不错", "王者荣耀", "王者荣耀",
+                      "https://a.b/x", "<@!ABCDEF123> 广告"], limit=10, min_count=2)
+    words = {x["word"]: x["n"] for x in freq}
+    assert words.get("今天天气不错") == 2 and words.get("王者荣耀") == 2, freq
+    assert all(w not in ("https", "abcdef123") for w in words), words
+    assert word_freq(["只出现一次"], limit=10, min_count=2) == []
+
+    # --- 指令解析 ---
+    for txt in ("签到", "打卡", "/签到", "／打卡", "签到啦", "签到！", "打卡。"):
+        assert parse_checkin_command(txt), txt
+    for txt in ("我签到过了", "今天签到了吗", "打卡拍照", "签到 明天见"):
+        assert not parse_checkin_command(txt), txt
+
+    # --- 签到引擎：成功 / 重复 / 连续天数 / 断签重置 / 积分递增 ---
+    class CAPI:
+        def __init__(self, fail_at=False):
+            self.calls = []
+            self.fail_at = fail_at
+
+        def send_message_at(self, group, content, member, **kw):
+            if self.fail_at:
+                from qqbot.api import ApiError
+                raise ApiError(400, 304036, "无 Markdown 模板权限")
+            self.calls.append(("at", group, content, member))
+            return 200, {}
+
+        def send_message(self, group, content, msg_id=None, **kw):
+            self.calls.append(("send", group, content, msg_id))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = CAPI()
+    eng = CheckinEngine(cfg, store, api)
+    g = "G-CK"
+    store.touch_group(g)
+
+    base = {"group_openid": g, "author": {"member_openid": "MCK1"}, "id": "MID-CK1", "content": "签到"}
+    r1 = eng.handle(dict(base), now=1700000000)
+    assert r1 and r1["ok"] and r1["streak"] == 1 and r1["points"] == 1, r1
+    assert api.calls and api.calls[-1][0] == "at" and api.calls[-1][3] == "MCK1", api.calls
+
+    # 当天重复签到：不重复计分，回复「已经签到过」，不 @
+    api.calls.clear()
+    r2 = eng.handle(dict(base, content="打卡"), now=1700000100)
+    assert r2 and r2.get("duplicate") is True and r2["streak"] == 1, r2
+    assert api.calls and api.calls[-1][0] == "send" and "已经签到" in api.calls[-1][2], api.calls
+
+    # 次日（+1 天）连续签到：连续 2 天，得 2 分
+    api.calls.clear()
+    r3 = eng.handle(dict(base), now=1700000000 + 86400)
+    assert r3["streak"] == 2 and r3["points"] == 2, r3
+    # 断签一天后再签：重置为 1
+    r4 = eng.handle(dict(base), now=1700000000 + 86400 * 3)
+    assert r4["streak"] == 1 and r4["points"] == 1, r4
+
+    st = store.member_checkin(g, "MCK1", time.strftime("%Y-%m-%d"))
+    assert st["days"] == 3 and st["points"] == 4, st
+    stats = store.checkin_stats(g, time.strftime("%Y-%m-%d"))
+    assert stats["total"] == 3 and stats["members"] == 1 and stats["best_streak"] == 2, stats
+    rank = [dict(r) for r in store.checkin_rank(g, 5)]
+    assert rank and rank[0]["member_openid"] == "MCK1" and rank[0]["days"] == 3, rank
+
+    # @ 回执失败退回纯文本
+    api2 = CAPI(fail_at=True)
+    eng2 = CheckinEngine(cfg, store, api2)
+    r5 = eng2.handle({"group_openid": g, "author": {"member_openid": "MCK2"}, "id": "MID-CK2",
+                      "content": "打卡"}, now=1700000000)
+    assert r5["ok"] and ("send", g, "签到成功！连续签到 1 天，本次 +1 分，累计 1 天 / 1 分。", "MID-CK2")         in api2.calls or any(c[0] == "send" and "签到成功" in c[2] for c in api2.calls), api2.calls
+
+    # 机器人自己的消息 / 非指令 / 防抖 不处理
+    assert eng.handle({"group_openid": g, "author": {"member_openid": "MCK3", "bot": True},
+                       "id": "X", "content": "签到"}, now=1700000000) is None
+    assert eng.handle({"group_openid": g, "author": {"member_openid": "MCK3"},
+                       "id": "X", "content": "今天吃什么"}, now=1700000000) is None
+
+    # dry_run：不写签到记录，只记审计
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api_dry = CAPI()
+    eng_dry = CheckinEngine(cfg_dry, store, api_dry)
+    r6 = eng_dry.handle({"group_openid": g, "author": {"member_openid": "MCK4"}, "id": "MID-CK4",
+                         "content": "签到"}, now=1700000000)
+    assert r6 and r6.get("dry_run") is True and not api_dry.calls, (r6, api_dry.calls)
+    assert not store.member_checkin(g, "MCK4", time.strftime("%Y-%m-%d"))["today"]
+
+    # 面板数据聚合：发言榜 / 词云 / 签到
+    now_ts = int(time.time())
+    store.add_message("MSG-INS-1", g, "MCK1", "今天天气不错", now_ts - 30)
+    store.add_message("MSG-INS-2", g, "MCK1", "今天天气不错", now_ts - 20)
+    store.add_message("MSG-INS-3", g, "MCK2", "今天天气不错", now_ts - 10)
+    from qqbot.panel.service import PanelService
+    svc = PanelService(cfg, store, None, None)
+    out = svc.group_insights(g, days=7, limit=10)
+    assert out["top"] and out["top"][0]["member_openid"] == "MCK1", out["top"]
+    assert any(w["word"] == "今天天气不错" and w["n"] >= 3 for w in out["words"]), out["words"]
+    # 累计签到含 MCK1(3 次) + MCK2(1 次)；MCK4 因 dry_run 未落库
+    assert out["checkin"]["stats"]["total"] == 4 and out["checkin"]["stats"]["members"] == 2, out["checkin"]
+
+    # bootstrap：签到指令被拦截走 checkin，不进规则引擎
+    import qqbot.bootstrap as bs
+    from qqbot.api import QQOpenAPI
+    seen = []
+
+    class StubCheckin:
+        def is_command(self, content):
+            return parse_checkin_command(content)
+
+        def submit(self, data):
+            seen.append(("checkin", data.get("content")))
+
+    class StubReport:
+        def is_command(self, content):
+            return False
+
+        def submit(self, data):
+            seen.append(("report", data.get("content")))
+
+    class StubEngine:
+        def submit(self, *a, **k):
+            seen.append(("rules", a[3] if len(a) > 3 else ""))
+
+    class StubAny:
+        def __getattr__(self, item):
+            return lambda *a, **k: None
+
+    originals = (bs.CheckinEngine, bs.ReportEngine, bs.Engine)
+    try:
+        bs.CheckinEngine = lambda cfg, store, api: StubCheckin()
+        bs.ReportEngine = lambda cfg, store, api: StubReport()
+        bs.Engine = lambda cfg, store, api: StubEngine()
+        res = bs.bind_engines(cfg, store, QQOpenAPI(cfg, None))
+        on_message = res[-2]
+        on_message("GROUP_AT_MESSAGE_CREATE", {"group_openid": g, "id": "MID-X",
+                                               "author": {"member_openid": "MCK9"},
+                                               "content": "签到"})
+        assert seen == [("checkin", "签到")], seen
+    finally:
+        bs.CheckinEngine, bs.ReportEngine, bs.Engine = originals
+
+    return "词云/发言榜/签到打卡（分词 / 指令解析 / 连续天数 / 重复签到 / @ 回执降级 / dry_run / 指令拦截）通过"
+
+
 def check_p1_policy_flood_mute_welcome(store: Store):
     """P1：群级策略 / 刷屏复读 / 定时解禁 / 进群欢迎 / 误判回滚。"""
     from qqbot.config import Config
@@ -2109,6 +2261,7 @@ def main() -> int:
         msg14 = check_join_button(store)
         msg_sl = check_shared_lists(store)
         msg_lv = check_leave_notice(store)
+        msg_ck = check_insights_and_checkin(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -2134,6 +2287,7 @@ def main() -> int:
     print(msg14)
     print(msg_sl)
     print(msg_lv)
+    print(msg_ck)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

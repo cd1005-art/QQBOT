@@ -298,6 +298,16 @@ def main() -> int:
             "source": "G1", "targets": []}, cookie=cookie)
         assert st == 400 and "目标群" in j["error"], (st, j)
 
+        # 群数据看板：发言榜 / 词云 / 签到统计（空库也应正常返回结构）
+        st, j, _ = call("GET", "/panel/api/groups/G1/insights?days=7&limit=10", cookie=cookie)
+        assert st == 200 and j["ok"], (st, j)
+        ins = j.get("data") or {}
+        assert ins.get("days") == 7 and "top" in ins and "words" in ins and "checkin" in ins, ins
+        assert isinstance(ins["checkin"].get("stats"), dict) and isinstance(ins["checkin"].get("rank"), list)
+        # days 越界会被收敛到 1~30，不报错
+        st, j, _ = call("GET", "/panel/api/groups/G1/insights?days=999", cookie=cookie)
+        assert st == 200 and j["data"]["days"] == 30, (st, j)
+
         # 今日配额：@全体按成功次数计（上限 1），主动发送汇总 send/schedule/at-all，失败不计
         st, j, _ = call("GET", "/panel/api/groups/G1/quota", cookie=cookie)
         q0 = j.get("data") or {}

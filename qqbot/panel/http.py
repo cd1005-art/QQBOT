@@ -221,6 +221,10 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/stats"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_detail(g)})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/insights"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.group_insights(
+                    g, int(qs.get("days", ["7"])[0]), int(qs.get("limit", ["10"])[0]))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/quota"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_quota(g)})

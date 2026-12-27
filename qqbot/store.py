@@ -191,6 +191,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_lists_uniq
     ON shared_lists(kind, group_openid, member_openid);
 CREATE INDEX IF NOT EXISTS idx_shared_lists_lookup ON shared_lists(kind, member_openid);
 
+CREATE TABLE IF NOT EXISTS checkins (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_openid  TEXT NOT NULL,
+    member_openid TEXT NOT NULL,
+    day           TEXT NOT NULL,               -- YYYY-MM-DD（本地日期）
+    streak        INTEGER NOT NULL DEFAULT 1, -- 连续签到天数
+    points        INTEGER NOT NULL DEFAULT 1, -- 本次获得积分
+    created_at    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_uniq ON checkins(group_openid, member_openid, day);
+CREATE INDEX IF NOT EXISTS idx_checkins_group_day ON checkins(group_openid, day);
+
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT,
@@ -1024,7 +1036,113 @@ class Store:
                 "WHERE group_openid=? AND member_openid=? ORDER BY id DESC LIMIT ?",
                 (group_openid, member_openid, limit)).fetchall()
 
-    # ---------------- 本地共享名单（多群共享黑名单 / 白名单豁免） ----------------
+    # ---------------- 签到打卡 ----------------
+
+    def add_checkin(self, group_openid: str, member_openid: str, day: str,
+                    today_ts: int | None = None) -> dict:
+        """签到：当天已签返回 existing=True；否则按上一次连续签到的日期间隔计算连续天数。"""
+        now = int(today_ts or time.time())
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id, streak, created_at FROM checkins "
+                "WHERE group_openid=? AND member_openid=? AND day=?",
+                (group_openid, member_openid, day)).fetchone()
+            if row:
+                return {"existing": True, "streak": int(row["streak"]),
+                        "created_at": int(row["created_at"])}
+            prev = conn.execute(
+                "SELECT day, streak FROM checkins WHERE group_openid=? AND member_openid=? "
+                "ORDER BY day DESC LIMIT 1",
+                (group_openid, member_openid)).fetchone()
+            streak = 1
+            if prev:
+                from datetime import date
+                try:
+                    pd = date.fromisoformat(prev["day"])
+                    cd = date.fromisoformat(day)
+                    delta = (cd - pd).days
+                except ValueError:
+                    delta = 0
+                streak = int(prev["streak"]) + 1 if delta == 1 else 1
+            points = 1 + min(streak - 1, 6)  # 连续签到奖励：第 N 天得 min(N,7) 分
+            conn.execute(
+                "INSERT INTO checkins(group_openid, member_openid, day, streak, points, created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (group_openid, member_openid, day, streak, points, now))
+            return {"existing": False, "streak": streak, "points": points, "created_at": now}
+
+    def checkin_stats(self, group_openid: str, day: str) -> dict:
+        """某天的签到概况：今日签到人数 / 总签到次数 / 最长连续天数。"""
+        with self._conn() as conn:
+            today = conn.execute(
+                "SELECT COUNT(*) AS n FROM checkins WHERE group_openid=? AND day=?",
+                (group_openid, day)).fetchone()["n"]
+            total = conn.execute(
+                "SELECT COUNT(*) AS n, COUNT(DISTINCT member_openid) AS m FROM checkins "
+                "WHERE group_openid=?", (group_openid,)).fetchone()
+            best = conn.execute(
+                "SELECT member_openid, MAX(streak) AS s FROM checkins WHERE group_openid=? "
+                "GROUP BY member_openid ORDER BY s DESC LIMIT 1", (group_openid,)).fetchone()
+        return {"today": int(today or 0), "total": int(total["n"] or 0),
+                "members": int(total["m"] or 0),
+                "best_streak": int(best["s"]) if best and best["s"] else 0,
+                "best_member": (best["member_openid"] if best else "") or ""}
+
+    def member_checkin(self, group_openid: str, member_openid: str, day: str) -> dict:
+        """成员签到记录：今日是否已签、连续天数、总天数、总积分。"""
+        with self._conn() as conn:
+            today = conn.execute(
+                "SELECT streak, points, created_at FROM checkins "
+                "WHERE group_openid=? AND member_openid=? AND day=?",
+                (group_openid, member_openid, day)).fetchone()
+            agg = conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(points), 0) AS p FROM checkins "
+                "WHERE group_openid=? AND member_openid=?",
+                (group_openid, member_openid)).fetchone()
+            last = conn.execute(
+                "SELECT day, streak FROM checkins WHERE group_openid=? AND member_openid=? "
+                "ORDER BY day DESC LIMIT 1", (group_openid, member_openid)).fetchone()
+        return {"today": bool(today), "streak": int(today["streak"]) if today else
+                (int(last["streak"]) if last else 0),
+                "days": int(agg["n"] or 0), "points": int(agg["p"] or 0),
+                "last_day": last["day"] if last else ""}
+
+    def checkin_rank(self, group_openid: str, limit: int = 10) -> list[sqlite3.Row]:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT c.member_openid, mb.nickname, COUNT(*) AS days, "
+                "COALESCE(SUM(c.points), 0) AS points, MAX(c.streak) AS best_streak "
+                "FROM checkins c LEFT JOIN members mb ON mb.group_openid=c.group_openid "
+                "AND mb.member_openid=c.member_openid WHERE c.group_openid=? "
+                "GROUP BY c.member_openid ORDER BY days DESC, points DESC LIMIT ?",
+                (group_openid, limit)).fetchall()
+
+    # ---------------- 发言榜 / 词云 ----------------
+
+    def members_rank(self, group_openid: str, days: int = 7, limit: int = 10) -> list[sqlite3.Row]:
+        """按时间窗统计发言条数排行（按成员分组）。"""
+        since = int(time.time()) - max(1, int(days)) * 86400
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT m.member_openid, mb.nickname, COUNT(*) AS n FROM messages m "
+                "LEFT JOIN members mb ON mb.group_openid=m.group_openid "
+                "AND mb.member_openid=m.member_openid "
+                "WHERE m.group_openid=? AND m.created_at>=? AND m.recalled=0 "
+                "GROUP BY m.member_openid ORDER BY n DESC LIMIT ?",
+                (group_openid, since, limit)).fetchall()
+
+    def message_texts(self, group_openid: str, days: int = 7, limit: int = 5000) -> list[str]:
+        """取时间窗内未撤回消息的文本，供词云统计（在应用层分词的输入）。"""
+        since = int(time.time()) - max(1, int(days)) * 86400
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT content FROM messages WHERE group_openid=? AND created_at>=? "
+                "AND recalled=0 AND content IS NOT NULL AND content<>'' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (group_openid, since, limit)).fetchall()
+        return [r["content"] or "" for r in rows]
+
+        # ---------------- 本地共享名单（多群共享黑名单 / 白名单豁免） ----------------
 
     def add_shared_list(self, kind: str, member_openid: str, group_openid: str = "",
                         note: str = "", created_by: str = ""):

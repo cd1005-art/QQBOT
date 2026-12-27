@@ -17,6 +17,7 @@ from .api import QQOpenAPI
 from .auth import TokenManager
 from .batchaudit import BatchAuditEngine
 from .chat import ChatEngine
+from .checkin import CheckinEngine
 from .config import Config
 from .flood import FloodEngine
 from .joinflow import JoinEngine
@@ -46,6 +47,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     joinflow = JoinEngine(cfg, store, api)
     plugins = PluginManager(cfg, store, api)
     report = ReportEngine(cfg, store, api)
+    checkin = CheckinEngine(cfg, store, api)
     if cfg.plugins_enabled:
         plugins.load()
         print(f"[plugin] 已启用插件 {len(plugins.plugins)} 个" +
@@ -64,6 +66,10 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             # 举报指令单独受理，不再进入规则/审核/对话
             if report.is_command(data.get("content") or ""):
                 report.submit(data)
+                return
+            # 签到 / 打卡指令同理，单独受理
+            if checkin.is_command(data.get("content") or ""):
+                checkin.submit(data)
                 return
             author_role = (data.get("author") or {}).get("member_role") or ""
             engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)
@@ -88,7 +94,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
         plugins.dispatch(event, data)
 
     return (engine, chat, vision, textaudit, batchaudit, flood, welcome, joinflow, verify, plugins,
-            report, on_message, on_event)
+            report, checkin, on_message, on_event)
 
 
 class BotRuntime:
@@ -101,8 +107,8 @@ class BotRuntime:
         self.tokens = TokenManager(cfg.app_id, cfg.app_secret, cfg.timeout)
         self.api = QQOpenAPI(cfg, self.tokens)
         (self.engine, self.chat, self.vision, self.textaudit, self.batchaudit, self.flood,
-         self.welcome, self.joinflow, self.verify, self.plugins, self.report, self.on_message,
-         self.on_event) = bind_engines(cfg, store, self.api)
+         self.welcome, self.joinflow, self.verify, self.plugins, self.report, self.checkin,
+         self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
             on_message=self.on_message if cfg.has_credentials() else None,
@@ -122,6 +128,7 @@ class BotRuntime:
             self.welcome.start()
             self.verify.start()
             self.report.start()
+            self.checkin.start()
             self.joinflow.start()
             if cfg.plugins_enabled:
                 self.plugins.start()
@@ -154,6 +161,7 @@ class BotRuntime:
         self.welcome.stop()
         self.verify.stop()
         self.report.stop()
+        self.checkin.stop()
         self.joinflow.stop()
         self.plugins.stop()
         if self.engine:

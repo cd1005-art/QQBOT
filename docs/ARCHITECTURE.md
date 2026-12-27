@@ -21,6 +21,8 @@ L3 业务           rules.py            关键词自动处置（支持按成员�
                   actions.py          群管理写操作（dry_run / 白名单 / 权限校验 / 审计唯一入口）
                   permissions.py      管理员权限前置校验（TTL 缓存，fail-open）
                   flood.py            刷屏 / 复读检测
+                  checkin.py          群内签到打卡（签到/打卡指令）
+                  wordcloud.py        词云近似分词（纯函数，L0）
                   welcome.py          进退群播报（入群欢迎 / 退群播报）
                   joinflow.py         入群低风险自动审批 + 群内按钮审批通知/点击处理
                   verify.py           入群验证（数字验证码 / 按钮 / 超时移出）

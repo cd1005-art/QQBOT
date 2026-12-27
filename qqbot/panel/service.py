@@ -23,6 +23,7 @@ from ..llm import LLMClient
 from ..scheduler import CronError, next_after, parse as cron_parse
 from ..star import StarService
 from ..store import Store
+from ..wordcloud import word_freq
 
 SESSION_TTL = 12 * 3600
 
@@ -831,6 +832,20 @@ class PanelService:
 
     def group_quota(self, g: str) -> dict:
         return self.store.group_quota(g)
+
+    def group_insights(self, g: str, days: int = 7, limit: int = 10) -> dict:
+        """群数据看板：发言榜（时间窗内条数）、词云（未撤回消息词频）、签到统计与排行榜。"""
+        days = max(1, min(int(days or 7), 30))
+        limit = max(3, min(int(limit or 10), 50))
+        day = time.strftime("%Y-%m-%d")
+        top = [dict(r) for r in self.store.members_rank(g, days, limit)]
+        words = word_freq(self.store.message_texts(g, days, 5000), limit=40, min_count=2)
+        checkin = {
+            "today": day,
+            "stats": self.store.checkin_stats(g, day),
+            "rank": [dict(r) for r in self.store.checkin_rank(g, limit)],
+        }
+        return {"group_openid": g, "days": days, "top": top, "words": words, "checkin": checkin}
 
     def member_detail(self, g: str, m: str) -> dict:
         m = (m or "").strip()

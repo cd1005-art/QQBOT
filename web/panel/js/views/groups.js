@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227c";
-import { groupJoins } from "./joins.js?v=20261227c";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227d";
+import { groupJoins } from "./joins.js?v=20261227d";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -33,7 +33,7 @@ export async function viewGroups() {
 }
 
 export const GROUP_TABS = [["overview", "概览"], ["members", "成员"], ["messages", "消息"],
-  ["joins", "入群申请"], ["policy", "策略"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
+  ["insights", "数据"], ["joins", "入群申请"], ["policy", "策略"], ["announces", "公告"], ["blacklist", "黑名单"], ["disposal", "处置"]];
 
 export const PERM_LABEL = { remove_member: "移出成员", recall_others_message: "撤回他人消息", at_all_members: "@全体成员" };
 
@@ -51,11 +51,78 @@ export async function loadGroup() {
   if (state.gtab === "overview") return groupOverview(g);
   if (state.gtab === "members") return groupMembers(g);
   if (state.gtab === "messages") return groupMessages(g);
+  if (state.gtab === "insights") return groupInsights(g);
   if (state.gtab === "joins") return groupJoins(g);
   if (state.gtab === "policy") return groupPolicy(g);
   if (state.gtab === "announces") return groupAnnounces(g);
   if (state.gtab === "blacklist") return groupBlacklist(g);
   if (state.gtab === "disposal") return groupDisposal(g);
+}
+
+/* ---------------- 数据看板：发言榜 / 词云 / 签到打卡 ---------------- */
+
+export const INSIGHT_DAYS = [1, 7, 30];
+
+export async function groupInsights(g) {
+  const box = $("#gbody");
+  if (!box) return;
+  const days = Number(state.insightDays || 7);
+  const j = await api(`/panel/api/groups/${g}/insights?days=${days}&limit=10`);
+  if (!box.isConnected) return;
+  const head = `<div class="panel-b">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <b style="font-size:13px">统计窗口</b>
+        ${INSIGHT_DAYS.map(d => `<button class="btn sm ${d === days ? "pri" : ""}"
+          onclick="state.insightDays=${d};loadGroup()">${d === 1 ? "今天" : `近 ${d} 天`}</button>`).join("")}
+        <span class="sp" style="flex:1"></span>
+        <span class="hint" style="color:var(--muted);font-size:12px">发言榜与词云来自本地已落库的群消息，未撤回消息才计入</span>
+      </div>
+    </div>`;
+  if (!j.ok) { box.innerHTML = head + `<div class="panel-b"><div class="badge warn">${esc(j.error)}</div></div>`; return; }
+  const d = j.data || {};
+  const top = d.top || [], words = d.words || [];
+  const ck = d.checkin || {}, stats = ck.stats || {}, rank = ck.rank || [];
+  const maxWord = words.length ? words[0].n : 1;
+  const maxTop = top.length ? top[0].n : 1;
+  box.innerHTML = head + `
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">发言榜（近 ${days === 1 ? "24 小时" : days + " 天"}）</b>
+      ${top.length ? `<div class="flush mt8"><table><thead><tr>
+          <th style="width:60px">排名</th><th>成员</th><th style="width:120px">发言</th></tr></thead><tbody>
+        ${top.map((r, i) => `<tr>
+          <td>${i + 1}</td>
+          <td>${who(r.nickname, r.member_openid)}</td>
+          <td><div class="row" style="gap:6px;align-items:center">
+            <div style="flex:1;height:6px;border-radius:3px;background:var(--panel2);overflow:hidden">
+              <div style="height:100%;width:${Math.round((r.n / maxTop) * 100)}%;background:var(--accent, #4f8cff)"></div></div>
+            <span class="num" style="font-size:12px">${r.n}</span></div></td></tr>`).join("")}
+      </tbody></table></div>` : empty("该时间窗内没有发言")}
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">词云（高频词 TOP ${words.length}）</b>
+      ${words.length ? `<div class="mt8" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;line-height:1.4">
+        ${words.map(w => {
+          const size = 12 + Math.round((w.n / maxWord) * 14);
+          const op = 0.55 + (w.n / maxWord) * 0.45;
+          return `<span title="${esc(w.word)} × ${w.n}" style="font-size:${size}px;opacity:${op.toFixed(2)};color:var(--fg, inherit)">${esc(w.word)}</span>`;
+        }).join("")}</div>` : empty("该时间窗内暂无可统计的词", "消息量较少时词频 <2 不展示")}
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px">签到打卡</b>
+      <div class="row mt8" style="gap:8px;flex-wrap:wrap">
+        <span class="badge ok">今日签到 ${stats.today ?? 0} 人</span>
+        <span class="badge info">累计签到 ${stats.total ?? 0} 次</span>
+        <span class="badge">参与成员 ${stats.members ?? 0} 人</span>
+        ${stats.best_streak ? `<span class="badge">最长连续 ${stats.best_streak} 天（${esc(who("", stats.best_member))}）</span>` : ""}
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">群友在群里发送「签到」或「打卡」即可参与；当天重复签到不重复计分，连续签到每次得分递增（第 N 天得 min(N,7) 分）。</div>
+      ${rank.length ? `<div class="flush mt8"><table><thead><tr>
+          <th style="width:60px">排名</th><th>成员</th><th style="width:90px">累计天数</th>
+          <th style="width:90px">连续天数</th><th style="width:90px">总积分</th></tr></thead><tbody>
+        ${rank.map((r, i) => `<tr><td>${i + 1}</td><td>${who(r.nickname, r.member_openid)}</td>
+          <td class="num">${r.days}</td><td class="num">${r.best_streak}</td><td class="num">${r.points}</td></tr>`).join("")}
+      </tbody></table></div>` : empty("还没有人签到")}
+    </div>`;
 }
 
 export async function groupOverview(g) {

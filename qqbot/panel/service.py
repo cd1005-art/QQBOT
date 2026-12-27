@@ -676,6 +676,99 @@ class PanelService:
             return {"members": rows, "next_cursor": "", "fallback": True,
                     "reason": "平台成员列表接口未开通（11253），已降级为最近 24 小时活跃成员"}
 
+    def inactive_members(self, g: str, days: int = 30) -> dict:
+        """不活跃成员预览：基于本地 members.last_seen（平台完整成员列表受 11253 限制）。
+
+        不删任何数据；白名单成员单独列出并跳过。执行入口 inactive_cleanup 会重新校验，
+        防止预览后成员已发言仍被移出。
+        """
+        g = (g or "").strip()
+        if not g:
+            raise ValueError("缺少 group")
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            raise ValueError("days 必须是整数") from None
+        if not 1 <= days <= 3650:
+            raise ValueError("days 取值 1~3650")
+        now = int(time.time())
+        cutoff = now - days * 86400
+        rows = self.store.inactive_members(g, days, limit=500)
+        total_inactive = self.store.count_inactive_members(g, days)
+        candidates: list[dict] = []
+        skipped: list[dict] = []
+        for r in rows:
+            d = dict(r)
+            d["inactive_days"] = max(0, int((now - int(d["last_seen"])) / 86400))
+            if self.store.is_whitelisted(g, d["member_openid"]):
+                skipped.append(d)
+            else:
+                candidates.append(d)
+        return {"group_openid": g, "days": days, "cutoff": cutoff,
+                "total_members": self.store.count_members(g),
+                "total_inactive": total_inactive,
+                "candidates": candidates, "skipped_whitelist": skipped,
+                "truncated": total_inactive > len(rows)}
+
+    def inactive_cleanup(self, body: dict) -> dict:
+        """移出指定的不活跃成员：按 20 人分批走 actions 守卫（dry_run / 白名单 / 权限 / 审计）。"""
+        from ..api import MAX_KICK_BATCH
+        g = str(body.get("group") or "").strip()
+        if not g:
+            raise ValueError("缺少 group")
+        self._guard_write()
+        try:
+            days = int(body.get("days") or 30)
+        except (TypeError, ValueError):
+            raise ValueError("days 必须是整数") from None
+        if not 1 <= days <= 3650:
+            raise ValueError("days 取值 1~3650")
+        raw = body.get("members") or []
+        if not isinstance(raw, list):
+            raise ValueError("members 必须是数组")
+        picked = list(dict.fromkeys(str(x).strip() for x in raw if str(x).strip()))
+        if not picked:
+            raise ValueError("请先预览并选择要移出的成员")
+        if len(picked) > 200:
+            raise ValueError("单次最多移出 200 个成员")
+        snap = self.inactive_members(g, days)
+        allowed = {c["member_openid"] for c in snap["candidates"]}
+        targets = [m for m in picked if m in allowed]
+        ignored = [m for m in picked if m not in allowed]
+        if not targets:
+            raise ValueError("所选成员已不在不活跃名单中（可能近期已发言或在白名单）")
+        kicked: list[str] = []
+        failed: list[dict] = []
+        for i in range(0, len(targets), MAX_KICK_BATCH):
+            chunk = targets[i:i + MAX_KICK_BATCH]
+            try:
+                res = run_group_action(self.cfg, self.store, self.api, "kick",
+                                       {"group": g, "members": chunk})
+            except ApiError as exc:
+                failed.extend({"member": m, "error": friendly_error(exc)} for m in chunk)
+                continue
+            except PermissionError as exc:
+                if i == 0:
+                    raise
+                failed.extend({"member": m, "error": str(exc)} for m in chunk)
+                continue
+            except ValueError as exc:
+                failed.extend({"member": m, "error": str(exc)} for m in chunk)
+                continue
+            bad = {str(x) for x in ((res.get("data") or {}).get("fail_openids") or [])}
+            for m in chunk:
+                if m in bad:
+                    failed.append({"member": m, "error": "平台返回失败"})
+                else:
+                    kicked.append(m)
+        self.store.log_action("inactive-cleanup", g, None,
+                              json.dumps({"days": days, "picked": len(picked),
+                                          "kicked": len(kicked), "failed": len(failed),
+                                          "ignored": len(ignored)}, ensure_ascii=False),
+                              bool(kicked), f"ok={len(kicked)} failed={len(failed)} ignored={len(ignored)}")
+        return {"group_openid": g, "days": days, "kicked": kicked,
+                "failed": failed, "ignored": ignored}
+
     def blacklist(self, g: str, cursor: str = "", limit: int = 20) -> dict:
         _, data = self.api.member_blacklist(g, cursor, limit)
         return data or {}

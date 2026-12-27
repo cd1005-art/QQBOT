@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227d";
-import { groupJoins } from "./joins.js?v=20261227d";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227e";
+import { groupJoins } from "./joins.js?v=20261227e";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -215,6 +215,17 @@ export async function groupMembers(g) {
         本地数据来自消息事件，未发言成员不会出现。平台成员列表为白名单能力（11253），未获权限时会给出提示。</div>
       <div id="platbox"></div>
     </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <b style="font-size:13px">不活跃成员清理</b>
+        <label class="field" style="margin:0;width:170px"><span>超过多少天未发言</span>
+          <input id="inactiveDays" type="number" min="1" max="3650" value="${Number(state.inactiveDays || 30)}"></label>
+        <button class="btn sm" onclick="previewInactive()">预览不活跃成员</button>
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        按本地成员表的最近活跃时间筛选；平台完整成员列表受 11253 限制，只能覆盖曾在本群发言过的成员；白名单成员自动跳过。移出前需先在预览中勾选确认，执行时服务端会再次核对活跃时间。</div>
+      <div id="inactbox"></div>
+    </div>
     <div class="flush" id="mtab">${membersTable(rows)}</div>`;
   state.members = rows;
   if (state.plat && state.plat.g === g) renderPlatMembers(state.plat.data);
@@ -272,6 +283,71 @@ export async function loadPlatMembers() {
   if (!j.ok) { box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`; return; }
   state.plat = { g, data: j.data || {} };
   renderPlatMembers(state.plat.data);
+}
+
+/* ---------------- 不活跃成员清理 ---------------- */
+
+export async function previewInactive() {
+  const g = state.group;
+  const box = $("#inactbox");
+  if (!box) return;
+  const days = Math.max(1, Math.min(3650, parseInt(($("#inactiveDays") || {}).value, 10) || 30));
+  state.inactiveDays = days;
+  box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">统计中…</div>`;
+  const j = await api(`/panel/api/groups/${g}/inactive?days=${days}`);
+  if (!box.isConnected) return;
+  if (!j.ok) { box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`; return; }
+  const d = j.data || {};
+  const cands = d.candidates || [], skipped = d.skipped_whitelist || [];
+  const head = `<div class="row mt8" style="gap:8px;flex-wrap:wrap">
+      <span class="badge">本地成员 ${d.total_members ?? 0} 人</span>
+      <span class="badge ${d.total_inactive ? "warn" : "ok"}">超过 ${d.days} 天未发言 ${d.total_inactive ?? 0} 人</span>
+      <span class="badge info">可移出 ${cands.length} 人</span>
+      ${skipped.length ? `<span class="badge ok">白名单跳过 ${skipped.length} 人</span>` : ""}
+      ${d.truncated ? '<span class="badge warn">列表已截断（仅展示最久未活跃的 500 人）</span>' : ""}
+    </div>`;
+  const body = cands.length ? `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
+      <th style="width:34px"><input type="checkbox" id="inactAll" style="width:auto" onchange="toggleAllInactive(this.checked)"></th>
+      <th style="width:200px">成员</th><th>member_openid</th><th style="width:70px">发言</th>
+      <th style="width:110px">最近活跃</th><th style="width:90px">未活跃</th></tr></thead><tbody>
+      ${cands.map(m => `<tr>
+        <td><input type="checkbox" name="inactPick" value="${esc(m.member_openid)}" style="width:auto"></td>
+        <td>${who(m.nickname, m.member_openid)}</td>
+        <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+        <td class="num">${m.msg_count}</td>
+        <td style="color:var(--muted);font-size:12px">${ago(m.last_seen)}</td>
+        <td class="num">${m.inactive_days} 天</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="row mt8" style="gap:8px;align-items:center">
+      <button class="btn bad" onclick="inactiveCleanup()">移出所选成员</button>
+      <span class="hint" style="color:var(--muted);font-size:12px">真实调用 QQ 平台移出接口，单次最多 200 人（每批 20 人）</span>
+    </div>` : empty("没有需要清理的不活跃成员", "本地成员都在时间窗内有发言记录");
+  const sk = skipped.length
+    ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">白名单豁免：${skipped.map(m => esc(m.nickname || m.member_openid)).join("、")}</div>`
+    : "";
+  box.innerHTML = head + body + sk;
+}
+
+export function toggleAllInactive(checked) {
+  $$('input[name="inactPick"]').forEach(el => { el.checked = !!checked; });
+}
+
+export async function inactiveCleanup() {
+  const g = state.group;
+  const members = $$('input[name="inactPick"]:checked').map(el => el.value);
+  if (!members.length) return toast("请先勾选要移出的成员", "bad");
+  const days = Math.max(1, Math.min(3650, parseInt(($("#inactiveDays") || {}).value, 10) || state.inactiveDays || 30));
+  const ok = await confirmBox("确认移出不活跃成员",
+    `将移出 ${members.length} 名超过 ${days} 天未发言的成员。\n此操作会真实发往 QQ 平台且不可撤销。`, true);
+  if (!ok) return;
+  const j = await api("/panel/api/groups/inactive/cleanup", { method: "POST",
+    body: JSON.stringify({ group: g, days, members }) });
+  if (j.ok) {
+    const d = j.data || {}, failed = d.failed || [], ignored = d.ignored || [];
+    toast(`已移出 ${(d.kicked || []).length} 人${failed.length ? `，失败 ${failed.length} 人` : ""}${ignored.length ? `，跳过 ${ignored.length} 人` : ""}`,
+      failed.length ? "bad" : "ok");
+    previewInactive();
+  } else toast("清理失败：" + j.error, "bad");
 }
 
 export async function groupAnnounces(g) {

@@ -890,6 +890,30 @@ class Store:
                 "GROUP BY mb.member_openid ORDER BY mb.last_seen DESC LIMIT ?",
                 (since, group_openid, since, limit)).fetchall()
 
+    def count_members(self, group_openid: str) -> int:
+        with self._conn() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM members WHERE group_openid=?",
+                (group_openid,)).fetchone()[0])
+
+    def inactive_members(self, group_openid: str, days: int = 30,
+                         limit: int = 500) -> list[sqlite3.Row]:
+        """超过 N 天未发言的本地成员（以 members.last_seen 为准，按最久未活跃升序）。"""
+        cutoff = int(time.time()) - days * 86400
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT member_openid, nickname, msg_count, first_seen, last_seen "
+                "FROM members WHERE group_openid=? AND last_seen<? "
+                "ORDER BY last_seen ASC LIMIT ?",
+                (group_openid, cutoff, limit)).fetchall()
+
+    def count_inactive_members(self, group_openid: str, days: int = 30) -> int:
+        cutoff = int(time.time()) - days * 86400
+        with self._conn() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM members WHERE group_openid=? AND last_seen<?",
+                (group_openid, cutoff)).fetchone()[0])
+
     def group_quota(self, group_openid: str, now: float | None = None) -> dict:
         """今日配额消耗（自然日，按本机时区）：@全体成功次数与面板/定时主动发送条数。
 

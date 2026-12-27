@@ -184,6 +184,10 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/platform-members"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.platform_members(g, qs.get("cursor", [""])[0])})
+            elif path.startswith("/panel/api/groups/") and path.endswith("/inactive"):
+                g = path.split("/")[4]
+                self._json({"ok": True, "data": p.inactive_members(
+                    g, int(qs.get("days", ["30"])[0]))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/announces"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_announces(
@@ -619,6 +623,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.cleanup_data(self._body())})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/groups/inactive/cleanup":
+            try:
+                self._json({"ok": True, "data": p.inactive_cleanup(self._body())})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
             return
 
         if path == "/panel/api/groups/policy/batch":

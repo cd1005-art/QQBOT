@@ -25,6 +25,7 @@ class FakeApi:
     def __init__(self):
         self.calls: list[tuple] = []
         self.fail_11253 = False
+        self.fail_openids: list[str] = []
 
     def _hit(self, name, *args):
         self.calls.append((name,) + args)
@@ -134,7 +135,7 @@ class FakeApi:
 
     def kick_members(self, g, members, blacklist=False):
         self._hit("kick_members", g, tuple(members), blacklist)
-        return 200, {"fail_openids": []}
+        return 200, {"fail_openids": list(self.fail_openids)}
 
 
 def main() -> int:
@@ -653,6 +654,56 @@ def main() -> int:
         assert st == 200 and j["data"].get("version"), (st, j)
         st, j, _ = call("GET", "/panel/api/settings", cookie=cookie)
         assert st == 200 and j["data"].get("version"), (st, j)
+
+        # 不活跃成员清理：预览按 last_seen 筛选、白名单跳过、执行分批移出并复核活跃时间
+        import time as _t
+        old_ts = int(_t.time()) - 40 * 86400
+        with store._conn() as conn:
+            for mid, ts_ in (("INACT1", old_ts), ("INACT2", old_ts), ("INACT3", int(_t.time()))):
+                conn.execute(
+                    "INSERT INTO members(group_openid, member_openid, nickname, first_seen, last_seen, msg_count) "
+                    "VALUES('G1', ?, ?, ?, ?, 5) ON CONFLICT(group_openid, member_openid) DO UPDATE SET last_seen=excluded.last_seen",
+                    (mid, "old_" + mid, old_ts, ts_))
+        store.add_shared_list("whitelist", "INACT2", "G1", "豁免", "test")
+        st, j, _ = call("GET", "/panel/api/groups/G1/inactive?days=30", cookie=cookie)
+        d = j.get("data") or {}
+        assert st == 200 and j["ok"], (st, j)
+        ids = {c["member_openid"] for c in d.get("candidates", [])}
+        assert "INACT1" in ids and "INACT2" not in ids and "INACT3" not in ids, d
+        assert any(s["member_openid"] == "INACT2" for s in d.get("skipped_whitelist", [])), d
+        st, j, _ = call("GET", "/panel/api/groups/G1/inactive?days=0", cookie=cookie)
+        assert st == 400, (st, j)
+        # 未勾选 / 不在不活跃名单（活跃成员、白名单）→ 400
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": []}, cookie=cookie)
+        assert st == 400 and "选择" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": ["INACT3"]}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": ["INACT2"]}, cookie=cookie)
+        assert st == 400, (st, j)
+        # dry_run → 403
+        httpd.panel.cfg.dry_run = True
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": ["INACT1"]}, cookie=cookie)
+        httpd.panel.cfg.dry_run = False
+        assert st == 403 and "dry_run" in j["error"], (st, j)
+        # 正常执行：移出 INACT1，平台返回失败成员记入 failed
+        fake.calls.clear()
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": ["INACT1", "WHITE-X"]}, cookie=cookie)
+        d = j.get("data") or {}
+        assert st == 200 and d["kicked"] == ["INACT1"] and "WHITE-X" in d["ignored"], (st, j)
+        assert ("kick_members", "G1", ("INACT1",), False) in fake.calls, fake.calls
+        # 平台返回 fail_openids 的成员计入 failed 而非 kicked
+        with store._conn() as conn:
+            conn.execute(
+                "INSERT INTO members(group_openid, member_openid, nickname, first_seen, last_seen, msg_count) "
+                "VALUES('G1', 'INACT-FAIL', 'fail', ?, ?, 3)", (old_ts, old_ts))
+        fake.calls.clear()
+        fake.fail_openids = ["INACT-FAIL"]
+        try:
+            st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", {"group": "G1", "days": 30, "members": ["INACT-FAIL"]}, cookie=cookie)
+            d = j.get("data") or {}
+            assert st == 200 and d["kicked"] == [] and d["failed"][0]["member"] == "INACT-FAIL", (st, j)
+        finally:
+            fake.fail_openids = []
 
         # 11253 → 友好提示
         fake.fail_11253 = True

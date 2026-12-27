@@ -713,6 +713,8 @@ class PanelService:
     def inactive_cleanup(self, body: dict) -> dict:
         """移出指定的不活跃成员：按 20 人分批走 actions 守卫（dry_run / 白名单 / 权限 / 审计）。"""
         from ..api import MAX_KICK_BATCH
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
         g = str(body.get("group") or "").strip()
         if not g:
             raise ValueError("缺少 group")
@@ -731,8 +733,11 @@ class PanelService:
             raise ValueError("请先预览并选择要移出的成员")
         if len(picked) > 200:
             raise ValueError("单次最多移出 200 个成员")
-        snap = self.inactive_members(g, days)
-        allowed = {c["member_openid"] for c in snap["candidates"]}
+        def _eligible() -> set[str]:
+            # 每批执行前重新核对候选资格，覆盖长批次执行期间成员重新发言或加入白名单的情况
+            return {c["member_openid"] for c in self.inactive_members(g, days)["candidates"]}
+
+        allowed = _eligible()
         targets = [m for m in picked if m in allowed]
         ignored = [m for m in picked if m not in allowed]
         if not targets:
@@ -741,6 +746,14 @@ class PanelService:
         failed: list[dict] = []
         for i in range(0, len(targets), MAX_KICK_BATCH):
             chunk = targets[i:i + MAX_KICK_BATCH]
+            if i:
+                still = _eligible()
+                dropped = [m for m in chunk if m not in still]
+                if dropped:
+                    ignored.extend(dropped)
+                    chunk = [m for m in chunk if m in still]
+                if not chunk:
+                    continue
             try:
                 res = run_group_action(self.cfg, self.store, self.api, "kick",
                                        {"group": g, "members": chunk})

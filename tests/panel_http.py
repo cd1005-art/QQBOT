@@ -691,6 +691,40 @@ def main() -> int:
         d = j.get("data") or {}
         assert st == 200 and d["kicked"] == ["INACT1"] and "WHITE-X" in d["ignored"], (st, j)
         assert ("kick_members", "G1", ("INACT1",), False) in fake.calls, fake.calls
+        # 非对象 JSON body → 400（R-20261227-01 R-01）
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup", [], cookie=cookie)
+        assert st == 400 and "对象" in j["error"], (st, j)
+        # 批次间成员重新活跃：第 2 批执行前重算资格，已重新发言者不再被移出（R-20261227-01 R-04）
+        batch_ids = [f"INACT-B{i:02d}" for i in range(1, 22)]
+        with store._conn() as conn:
+            for mid in batch_ids:
+                conn.execute(
+                    "INSERT INTO members(group_openid, member_openid, nickname, first_seen, last_seen, msg_count) "
+                    "VALUES('G1', ?, ?, ?, ?, 2) ON CONFLICT(group_openid, member_openid) DO UPDATE SET last_seen=excluded.last_seen",
+                    (mid, mid, old_ts, old_ts))
+        orig_kick = fake.kick_members
+        kicked_calls = []
+
+        def kick_then_promote(g, members, blacklist=False):
+            kicked_calls.append(tuple(members))
+            res = orig_kick(g, members, blacklist)
+            if len(kicked_calls) == 1:  # 第 1 批执行后把 INACT-B21 变成刚发言
+                with store._conn() as conn:
+                    conn.execute("UPDATE members SET last_seen=? WHERE group_openid='G1' AND member_openid='INACT-B21'",
+                                 (int(_t.time()),))
+            return res
+
+        fake.kick_members = kick_then_promote
+        fake.calls.clear()
+        try:
+            st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup",
+                            {"group": "G1", "days": 30, "members": batch_ids}, cookie=cookie)
+            d = j.get("data") or {}
+            assert st == 200 and len(d.get("kicked", [])) == 20, (st, j)
+            assert "INACT-B21" in d.get("ignored", []) and "INACT-B21" not in d["kicked"], d
+            assert len(kicked_calls) == 1, ("第 2 批已无合格成员，不应再调用平台", kicked_calls)
+        finally:
+            fake.kick_members = orig_kick
         # 平台返回 fail_openids 的成员计入 failed 而非 kicked
         with store._conn() as conn:
             conn.execute(

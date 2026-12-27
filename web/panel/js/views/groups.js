@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227e";
-import { groupJoins } from "./joins.js?v=20261227e";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227f";
+import { groupJoins } from "./joins.js?v=20261227f";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -223,7 +223,7 @@ export async function groupMembers(g) {
         <button class="btn sm" onclick="previewInactive()">预览不活跃成员</button>
       </div>
       <div class="hint mt8" style="color:var(--muted);font-size:12px">
-        按本地成员表的最近活跃时间筛选；平台完整成员列表受 11253 限制，只能覆盖曾在本群发言过的成员；白名单成员自动跳过。移出前需先在预览中勾选确认，执行时服务端会再次核对活跃时间。</div>
+        按机器人已记录的最近发言时间筛选；只能看到曾在本群发言过的成员，从未发言的成员不在列表中。白名单成员会自动跳过，移出前需先在预览中勾选确认。</div>
       <div id="inactbox"></div>
     </div>
     <div class="flush" id="mtab">${membersTable(rows)}</div>`;
@@ -308,7 +308,7 @@ export async function previewInactive() {
     </div>`;
   const body = cands.length ? `<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
       <th style="width:34px"><input type="checkbox" id="inactAll" style="width:auto" onchange="toggleAllInactive(this.checked)"></th>
-      <th style="width:200px">成员</th><th>member_openid</th><th style="width:70px">发言</th>
+      <th style="width:200px">成员</th><th>成员编号</th><th style="width:70px">发言</th>
       <th style="width:110px">最近活跃</th><th style="width:90px">未活跃</th></tr></thead><tbody>
       ${cands.map(m => `<tr>
         <td><input type="checkbox" name="inactPick" value="${esc(m.member_openid)}" style="width:auto"></td>
@@ -319,8 +319,8 @@ export async function previewInactive() {
         <td class="num">${m.inactive_days} 天</td></tr>`).join("")}
     </tbody></table></div>
     <div class="row mt8" style="gap:8px;align-items:center">
-      <button class="btn bad" onclick="inactiveCleanup()">移出所选成员</button>
-      <span class="hint" style="color:var(--muted);font-size:12px">真实调用 QQ 平台移出接口，单次最多 200 人（每批 20 人）</span>
+      <button class="btn bad" id="inactCleanupBtn" onclick="inactiveCleanup()">移出所选成员</button>
+      <span class="hint" style="color:var(--muted);font-size:12px">会给 QQ 群真正移出成员，单次最多 200 人，分批处理</span>
     </div>` : empty("没有需要清理的不活跃成员", "本地成员都在时间窗内有发言记录");
   const sk = skipped.length
     ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">白名单豁免：${skipped.map(m => esc(m.nickname || m.member_openid)).join("、")}</div>`
@@ -336,18 +336,26 @@ export async function inactiveCleanup() {
   const g = state.group;
   const members = $$('input[name="inactPick"]:checked').map(el => el.value);
   if (!members.length) return toast("请先勾选要移出的成员", "bad");
+  const btn = $("#inactCleanupBtn");
+  if (btn && btn.disabled) return;  // 防重复点击：上一次提交还在进行
   const days = Math.max(1, Math.min(3650, parseInt(($("#inactiveDays") || {}).value, 10) || state.inactiveDays || 30));
   const ok = await confirmBox("确认移出不活跃成员",
     `将移出 ${members.length} 名超过 ${days} 天未发言的成员。\n此操作会真实发往 QQ 平台且不可撤销。`, true);
   if (!ok) return;
-  const j = await api("/panel/api/groups/inactive/cleanup", { method: "POST",
-    body: JSON.stringify({ group: g, days, members }) });
-  if (j.ok) {
-    const d = j.data || {}, failed = d.failed || [], ignored = d.ignored || [];
-    toast(`已移出 ${(d.kicked || []).length} 人${failed.length ? `，失败 ${failed.length} 人` : ""}${ignored.length ? `，跳过 ${ignored.length} 人` : ""}`,
-      failed.length ? "bad" : "ok");
-    previewInactive();
-  } else toast("清理失败：" + j.error, "bad");
+  if (btn) { btn.disabled = true; btn.textContent = "正在移出…"; }
+  try {
+    const j = await api("/panel/api/groups/inactive/cleanup", { method: "POST",
+      body: JSON.stringify({ group: g, days, members }) });
+    if (j.ok) {
+      const d = j.data || {}, failed = d.failed || [], ignored = d.ignored || [];
+      const reasons = [...new Set(failed.map(x => x.error).filter(Boolean))].slice(0, 2).join("；");
+      toast(`已移出 ${(d.kicked || []).length} 人${failed.length ? `，失败 ${failed.length} 人${reasons ? "（" + reasons + "）" : ""}` : ""}${ignored.length ? `，跳过 ${ignored.length} 人` : ""}`,
+        failed.length ? "bad" : "ok");
+      previewInactive();
+    } else toast("清理失败：" + j.error, "bad");
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "移出所选成员"; }
+  }
 }
 
 export async function groupAnnounces(g) {

@@ -551,3 +551,23 @@ keep_local = false      # 是否同时落盘一份
 - ✅ ⑤ 入群申请群内按钮审批（2026-12-27，v1.27.0）：`store.py` 新增 `join_approvals` 表（token/group/member/join_request_id/risk_tips/is_bot/status/acted_by/created_at/done_at）与 `join_approve_notify`/`join_approve_text` 群策略键；`joinflow.py` JoinEngine 在 `join_approve_notify=1` 时为需人工处理的申请（manual 全部；auto 仅转人工的）发带「同意 / 拒绝」按钮的 Markdown 通知，按钮 `action.permission.type=1`（官方枚举：仅管理员可操作），data 为 `ja:<token>:approve|decline`；`handle_interaction` 校验 token 归属/有效期（24h）/点击者角色（`group_member` 可用时校验，接口 11253 不可用时 fail-open 依赖平台按钮权限），复用 `actions.run_group_action("approve")`（dry_run / allowed_groups / 审计一致），回应码 0/3（重复或过期）/5（非管理员）/1（失败），@点击管理员回执，写 `join-notify`/`join-approve`/`join-approve-denied` 审计；无按钮权限退回纯文本提示；事件重投按同群同申请人去重；`bootstrap.py` 把 INTERACTION_CREATE 同时派发 joinflow（`vf:`/`ja:` 前缀各自忽略）；策略页加入「群内按钮审批通知」开关与文案；`tests/smoke.py check_join_button`、`panel_http.py` 覆盖。
 
 - ✅ ⑧ 不活跃成员清理（2026-12-27，v1.31.0）：基于本地 `members.last_seen` 实现「预览 + 勾选执行」两段式清理。`store.py` 新增 `count_members/inactive_members/count_inactive_members`（按 `last_seen < now - days*86400` 升序）；`panel/service.py` 新增 `inactive_members(g, days)`（候选与白名单跳过分列，days 1~3650）与 `inactive_cleanup(body)`（服务端重新校验候选资格，按 `MAX_KICK_BATCH=20` 分批走 `actions.run_group_action("kick")` 复用 dry_run/allowed_groups/权限/审计，`fail_openids` 计入 failed，写 `inactive-cleanup` 审计）；`panel/http.py` 新增 `GET /panel/api/groups/{g}/inactive?days=` 与 `POST /panel/api/groups/inactive/cleanup`；`groups.js` 成员页签新增「不活跃成员清理」区块（天数输入、预览、全选/勾选、确认框二次确认并重新预览）；`tests/panel_http.py` 覆盖预览过滤/白名单/参数校验/dry_run 403/移出与平台失败成员，`panel_frontend.py` live 群接口 +1（共 11），`panel_browser.py` 群页探测 `#inactiveDays`。限制：平台完整成员列表受 11253 约束，仅覆盖曾在本群发言的本地成员。
+
+---
+
+## 14. 独立审核记录（2026-12-27 建立）
+
+机制：`docs/独立审核/README.md`（边界/模板/门禁）+ `tools/codex_review.py`（只读快照 → Codex CLI → 报告原样落档）。规则：中等及以上功能部署前送审；BLOCK 或含高危暂停部署，修复后送 `-r2` 复核，直到 0 阻断 / 0 高危；建议项记入本表或对应章节待办；纯文案/文档轮次可跳过并注明原因。用户已授权自动送审，无需逐次询问。
+
+| 轮次 | 日期 | 版本 / 主题 | 审核方 | 结论 | 摘要 |
+|---|---|---|---|---|---|
+| R-20261227-01 | 2026-12-27 | v1.31.0 不活跃成员清理（补审，已上线） | Codex CLI（0.179.0，只读快照，16 分钟） | **PASS WITH WARNINGS** | 0 阻断 / 0 高危 / 4 建议（R-01 执行接口未校验 body 必须为对象，非对象 JSON 会 AttributeError→500；R-02 面板写接口沿用 Cookie+SameSite=Lax，无显式 CSRF Token；R-03 清理按钮提交期间未禁用、无幂等键；R-04 候选资格只在批处理循环前重算一次，200 人分批期间成员状态变化不复查）；UX 中 1（清理区文案出现 member_openid / 11253 / dry_run 等术语）；UX 低 1（失败 toast 只有人数、无逐成员原因，接口已返回 failed 明细）；覆盖表 13 项全部「已实现」；审核方实跑 py_compile / panel_http / panel_frontend / layers / smoke / node --check 全通过；报告 `docs/独立审核/报告/R-20261227-01-codex.md` |
+
+**R-20261227-01 遗留建议（待随后续版本处理，不阻塞上线）**：
+- R-01：`POST /panel/api/groups/inactive/cleanup` 对非对象 JSON body（`[]`/`null`/字符串）应返回 400 而非 500；可在 `inactive_cleanup` 入口加 `isinstance(body, dict)` 校验（或 `_body()` 统一收敛）。
+- R-03：前端「移出所选成员」提交期间禁用按钮并防重复点击。
+- R-04：分批执行前逐批复核候选资格，或在接口层明示采用统一快照。
+- UX 中：新增面板区块文案避免暴露 `member_openid` / `11253` / `dry_run` 等术语（`web/panel/js/views/groups.js` 清理区与提示语）。
+- UX 低：失败 toast 补充逐成员原因（或提示到审计查看）。
+- R-02（面板全局写接口 CSRF 加固）为既有架构议题，单列评估，不随本轮处理。
+
+**R-20261227-01-r1 修复（v1.31.1）**：已修复 R-01（`inactive_cleanup` 入口 `isinstance(body, dict)` 校验 → 非对象 JSON 返回 400）、R-03（`#inactCleanupBtn` 提交期间禁用并改文案，防止重复点击）、R-04（每批执行前重新读取候选资格，批次间重新活跃/加白名单者转入 ignored 且不再调用平台）、UX 中（清理区文案改为面向使用者的叙述，表头「成员编号」替代 `member_openid`，去掉 11253/dry_run/接口说明）、UX 低（失败 toast 带原因摘要）；测试补非对象 body → 400 与 21 人两批中途重新活跃场景；静态版本 `20261227e → 20261227f`。R-02（面板全局 CSRF Token/Origin 校验）为既有架构议题，暂不随本轮处理。提交 `R-20261227-01-r2` 复核报告待补。

@@ -671,6 +671,120 @@ def check_p0_permissions_and_fallback(store: Store):
 
 
 
+def check_leave_notice(store: Store):
+    """退群播报：按群策略发播报 / 昵称取事件或本地表 / 兜底「某位成员」/ 机器人跳过 / dry_run 只审计 / 异步队列。"""
+    import time
+    from qqbot.welcome import WelcomeEngine
+
+    class LAPI:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, group, content, **kw):
+            self.sent.append((group, content))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = LAPI()
+    eng = WelcomeEngine(cfg, store, api)
+    g = "G-LV"
+    store.touch_group(g)
+    store.touch_member(g, "MLV1", nickname="本地昵称")
+
+    # 开关关闭：不播报
+    store.update_group_policy(g, {"leave_enabled": 0, "leave_text": "再见 {name}"})
+    eng.handle_member_remove({"group_openid": g, "member_openid": "MLV1", "username": "阿离"})
+    assert not api.sent, api.sent
+
+    # 开启：优先用事件内昵称，{name} 占位替换
+    store.update_group_policy(g, {"leave_enabled": 1, "leave_text": "感谢 {name} 的陪伴，江湖再见！"})
+    eng.handle_member_remove({"group_openid": g, "member_openid": "MLV1", "username": "阿离"})
+    assert api.sent and api.sent[-1] == (g, "感谢 阿离 的陪伴，江湖再见！"), api.sent
+
+    # 事件没有昵称：退回本地成员表记录
+    api.sent.clear()
+    eng.handle_member_remove({"group_openid": g, "member_openid": "MLV1"})
+    assert api.sent and api.sent[-1][1] == "感谢 本地昵称 的陪伴，江湖再见！", api.sent
+
+    # 本地也查不到：用「某位成员」，不能把 member_openid 发进群
+    api.sent.clear()
+    eng.handle_member_remove({"group_openid": g, "member_openid": "M-UNKNOWN-OPENID-123"})
+    assert api.sent and api.sent[-1][1] == "感谢 某位成员 的陪伴，江湖再见！", api.sent
+    assert "M-UNKNOWN-OPENID-123" not in api.sent[-1][1]
+
+    # 机器人退群 / 文案为空：不播报
+    api.sent.clear()
+    eng.handle_member_remove({"group_openid": g, "member_openid": "MLV1", "bot": True,
+                              "username": "机器人"})
+    store.update_group_policy(g, {"leave_text": "   "})
+    eng.handle_member_remove({"group_openid": g, "member_openid": "MLV1", "username": "阿离"})
+    assert not api.sent, api.sent
+    store.update_group_policy(g, {"leave_text": "感谢 {name}，江湖再见！"})
+
+    # 审计记录：成功发送写 leave 审计
+    audit = [dict(r) for r in store.recent_audit(200)]
+    assert any(a["action"] == "leave" and a["ok"] == 1 for a in audit), "缺少 leave 审计"
+
+    # dry_run：只记审计不发送
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api_dry = LAPI()
+    eng_dry = WelcomeEngine(cfg_dry, store, api_dry)
+    eng_dry.handle_member_remove({"group_openid": g, "member_openid": "MLV1", "username": "阿离"})
+    assert not api_dry.sent, api_dry.sent
+    audit = [dict(r) for r in store.recent_audit(200)]
+    assert any(a["action"] == "leave" and a["ok"] == 0 and "dry_run" in (a["result"] or "")
+               for a in audit), "dry_run 应写审计"
+
+    # 异步队列：submit_leave 入队后由后台线程处理
+    api.sent.clear()
+    eng.start()
+    try:
+        eng.submit_leave({"group_openid": g, "member_openid": "MLV1", "username": "阿离"})
+        deadline = time.time() + 3
+        while time.time() < deadline and not api.sent:
+            time.sleep(0.05)
+        assert api.sent and api.sent[0][1] == "感谢 阿离，江湖再见！", api.sent
+    finally:
+        eng.stop()
+        eng._thread.join(timeout=2)
+
+    # bootstrap 事件分发：GROUP_MEMBER_REMOVE 应交给 welcome.submit_leave
+    import qqbot.bootstrap as bs
+    from qqbot.api import QQOpenAPI
+    calls = []
+
+    class StubWelcome:
+        def submit(self, data):
+            calls.append(("add", data.get("member_openid")))
+
+        def submit_leave(self, data):
+            calls.append(("remove", data.get("member_openid")))
+
+    class StubOther:
+        def __getattr__(self, item):
+            return lambda *a, **k: None
+
+    # 用最小桩替换：只需验证 on_event 对事件的分派
+    orig = bs.WelcomeEngine
+    orig_verify = bs.VerifyEngine
+    orig_join = bs.JoinEngine
+    try:
+        bs.WelcomeEngine = lambda cfg, store, api: StubWelcome()
+        bs.VerifyEngine = lambda cfg, store, api: StubOther()
+        bs.JoinEngine = lambda cfg, store, api: StubOther()
+        res = bs.bind_engines(cfg, store, QQOpenAPI(cfg, None))
+        on_event = res[-1]
+        on_event("GROUP_MEMBER_REMOVE", {"group_openid": g, "member_openid": "MLV9"})
+        on_event("GROUP_MEMBER_ADD", {"group_openid": g, "member_openid": "MLV8"})
+        assert calls == [("remove", "MLV9"), ("add", "MLV8")], calls
+    finally:
+        bs.WelcomeEngine = orig
+        bs.VerifyEngine = orig_verify
+        bs.JoinEngine = orig_join
+
+    return "退群播报（策略开关 / {name} 昵称 / 本地表与兜底 / 机器人跳过 / dry_run / 异步 / 事件分发）通过"
+
+
 def check_p1_policy_flood_mute_welcome(store: Store):
     """P1：群级策略 / 刷屏复读 / 定时解禁 / 进群欢迎 / 误判回滚。"""
     from qqbot.config import Config
@@ -1994,6 +2108,7 @@ def main() -> int:
         msg13 = check_join_auto(store)
         msg14 = check_join_button(store)
         msg_sl = check_shared_lists(store)
+        msg_lv = check_leave_notice(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -2018,6 +2133,7 @@ def main() -> int:
     print(msg13)
     print(msg14)
     print(msg_sl)
+    print(msg_lv)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

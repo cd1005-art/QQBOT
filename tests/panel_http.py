@@ -321,6 +321,14 @@ def main() -> int:
         assert st == 200 and v["verify_mode"] == "code" and v["verify_timeout_sec"] == 90 \
             and v["verify_kick"] == 1 and v["verify_text"] == "验证码 {code}", (st, j)
         st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "leave_enabled": True,
+            "leave_text": "感谢 {name} 的陪伴"}, cookie=cookie)
+        assert st == 200 and j["data"]["leave_enabled"] == 1 \
+            and j["data"]["leave_text"] == "感谢 {name} 的陪伴", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "leave_text": "x" * 401}, cookie=cookie)
+        assert st == 400 and "400" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
             "group": "G1", "join_approve_notify": True,
             "join_approve_text": "申请 {name} 风险 {risk}"}, cookie=cookie)
         assert st == 200 and j["data"]["join_approve_notify"] == 1 \

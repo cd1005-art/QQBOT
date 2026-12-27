@@ -554,6 +554,8 @@ class Store:
         "vision_minutes": 0,         # 0 = 跟随全局
         "welcome_enabled": 0,        # 进群欢迎开关
         "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
+        "leave_enabled": 0,          # 退群播报开关
+        "leave_text": "",            # 退群播报文案（可用 {name} 占位）
         "join_approval": "manual",   # manual 人工审核 | auto 低风险自动通过（风险提示/机器人转人工）
         "join_approve_notify": 0,    # 1=入群申请在群内发带「同意/拒绝」按钮的审批通知（仅管理员可点）
         "join_approve_text": "",     # 审批通知文案（可用 {name} {risk}；留空用内置）

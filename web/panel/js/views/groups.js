@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227b";
-import { groupJoins } from "./joins.js?v=20261227b";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227c";
+import { groupJoins } from "./joins.js?v=20261227c";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -556,6 +556,16 @@ export async function groupPolicy(g) {
       <div class="hint mt8" style="color:var(--muted);font-size:12px">机器人不是群主/管理员时主动消息可能受限，发送失败会记审计。</div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
+      <b style="font-size:13px" id="pfLeaveTitle">退群播报</b>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+          <input type="checkbox" id="pfLeaveEn" style="width:auto" ${p.leave_enabled ? "checked" : ""}> 启用</label>
+        <label class="field grow" style="margin:0;min-width:300px"><span>退群播报文案（{name} 会替换成成员昵称）</span>
+          <input id="pfLeaveText" maxlength="400" value="${esc(p.leave_text || "")}" placeholder="感谢 {name} 的陪伴，江湖再见！"></label>
+      </div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">成员退群时在群内播报；昵称取群事件或本地记录，取不到时用「某位成员」，不会把 openid 发进群。</div>
+    </div>
+    <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">入群审批模式</b>
       <div class="row mt8">
         <label class="field" style="margin:0;width:280px"><span>入群申请处理方式</span>
@@ -623,6 +633,8 @@ export async function saveGroupPolicy() {
     vision_minutes: Number($("#pfVisionMin").value || 0),
     welcome_enabled: $("#pfWelEn").checked,
     welcome_text: ($("#pfWelText") || {}).value || "",
+    leave_enabled: $("#pfLeaveEn").checked,
+    leave_text: ($("#pfLeaveText") || {}).value || "",
     join_approval: $("#pfJoinApp").value,
     join_approve_notify: $("#pfJoinNotify").checked,
     join_approve_text: ($("#pfJoinNotifyText") || {}).value || "",
@@ -651,7 +663,7 @@ export async function saveGroupPolicy() {
 export const POLICY_GROUPS = [
   ["flood", "刷屏/复读检测", ["flood_enabled", "flood_window_sec", "flood_max_msgs", "flood_repeat", "flood_mute_minutes", "flood_action"]],
   ["vision", "图片审核覆盖", ["vision_enabled", "vision_action", "vision_minutes"]],
-  ["welcome", "进群欢迎", ["welcome_enabled", "welcome_text"]],
+  ["welcome", "进退群播报", ["welcome_enabled", "welcome_text", "leave_enabled", "leave_text"]],
   ["join", "入群审批模式", ["join_approval", "join_approve_notify", "join_approve_text"]],
 ];
 

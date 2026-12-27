@@ -76,6 +76,9 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
         if event == "GROUP_MEMBER_ADD":
             welcome.submit(data)
             verify.submit_member_add(data)
+        elif event == "GROUP_MEMBER_REMOVE":
+            # 退群播报：与入群欢迎共用 welcome 引擎队列（异步，不阻塞 webhook）
+            welcome.submit_leave(data)
         elif event == "GROUP_JOIN_REQUEST":
             joinflow.submit(data)
         elif event == "INTERACTION_CREATE":

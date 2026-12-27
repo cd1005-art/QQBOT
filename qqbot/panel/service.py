@@ -852,7 +852,7 @@ class PanelService:
         ints = {"flood_window_sec": (3, 600), "flood_max_msgs": (0, 100),
                 "flood_repeat": (0, 50), "flood_mute_minutes": (1, 43200),
                 "vision_minutes": (0, 43200)}
-        bools = {"flood_enabled", "welcome_enabled"}
+        bools = {"flood_enabled", "welcome_enabled", "leave_enabled"}
         for k in bools:
             if k in body:
                 patch[k] = 1 if body[k] else 0
@@ -880,6 +880,11 @@ class PanelService:
             if len(txt) > 400:
                 raise ValueError("欢迎文案不超过 400 字")
             patch["welcome_text"] = txt
+        if "leave_text" in body:
+            ltxt = str(body["leave_text"] or "").strip()
+            if len(ltxt) > 400:
+                raise ValueError("退群播报文案不超过 400 字")
+            patch["leave_text"] = ltxt
         if "join_approval" in body:
             if body["join_approval"] not in ("manual", "auto"):
                 raise ValueError("join_approval 只能是 manual 或 auto")

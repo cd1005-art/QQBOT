@@ -823,6 +823,178 @@ app_secret = "s"
 
 
 
+def check_join_button(store: Store):
+    """入群申请群内按钮审批：发通知（仅管理员按钮）→ 管理员点击审批 → 重复点/非管理员/过期/dry_run 兜底。"""
+    import time
+    from qqbot.joinflow import JoinEngine
+
+    class JAPI:
+        def __init__(self, role="admin", fail_buttons=False):
+            self.calls = []
+            self.role = role
+            self.fail_buttons = fail_buttons
+
+        def approval_join(self, group, member, action="approve", join_request_id=None, **kw):
+            self.calls.append(("approval_join", group, member, action, join_request_id))
+            return 200, {}
+
+        def send_buttons(self, group, md, buttons, msg_id=None, event_id=None, msg_seq=1):
+            from qqbot.api import ApiError
+            if self.fail_buttons:
+                raise ApiError(400, 304036, "无 Markdown 模板权限")
+            self.calls.append(("buttons", group, md, buttons))
+            return 200, {}
+
+        def group_member(self, group, member):
+            return 200, {"member_role": self.role}
+
+        def respond_interaction(self, iid, code=0):
+            self.calls.append(("respond", iid, code))
+            return 200, {}
+
+        def send_message_at(self, group, content, member, **kw):
+            self.calls.append(("send_at", group, content, member))
+            return 200, {}
+
+        def send_message(self, group, content, **kw):
+            self.calls.append(("send", group, content))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = JAPI()
+    eng = JoinEngine(cfg, store, api)
+    g = "G-JB"
+
+    # 开关关闭 + manual：不通知
+    store.update_group_policy(g, {"join_approval": "manual", "join_approve_notify": 0})
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB1", "join_request_id": "JR-JB1"})
+    assert not api.calls, api.calls
+
+    # 开启按钮通知（manual）：发通知，按钮权限为官方「仅管理员可操作」(type=1)，data 带 ja: 前缀
+    store.update_group_policy(g, {"join_approve_notify": 1})
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB1",
+                             "join_request_id": "JR-JB1", "username": "小明"})
+    btn = [c for c in api.calls if c[0] == "buttons"]
+    assert btn, api.calls
+    buttons = btn[0][3]
+    assert len(buttons) == 2 and buttons[0]["render_data"]["label"] == "同意" \
+        and buttons[1]["render_data"]["label"] == "拒绝", buttons
+    assert buttons[0]["action"]["permission"]["type"] == 1, buttons[0]
+    assert buttons[0]["action"]["data"].startswith("ja:") and "小明" in btn[0][2], btn
+    token = buttons[0]["action"]["data"].split(":")[1]
+
+    # 事件重投去重：同群同申请人不重复发通知
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB1", "join_request_id": "JR-JB1"})
+    assert not [c for c in api.calls if c[0] == "buttons"], api.calls
+
+    # 非管理员点击（服务端角色校验）：回应 5（仅管理员），不调审批
+    api.role = "member"
+    eng.handle_interaction({"id": "INT-N", "type": 11, "group_openid": g, "group_member_openid": "U-N",
+                            "data": {"type": 11, "resolved": {"button_data": f"ja:{token}:approve"}}})
+    assert ("respond", "INT-N", 5) in api.calls, api.calls
+    assert not [c for c in api.calls if c[0] == "approval_join"], api.calls
+    # 待审批仍在，可被管理员处理
+    assert store.pending_join_approval(token) is not None
+
+    # 管理员点击「同意」：调用审批接口（带 join_request_id）+ 回应 0 + @点击者回执
+    api.role = "admin"
+    api.calls.clear()
+    eng.handle_interaction({"id": "INT-A", "type": 11, "group_openid": g, "group_member_openid": "U-A",
+                            "data": {"type": 11, "resolved": {"button_data": f"ja:{token}:approve"}}})
+    assert ("approval_join", g, "JB1", "approve", "JR-JB1") in api.calls, api.calls
+    assert ("respond", "INT-A", 0) in api.calls, api.calls
+    assert any(c[0] == "send_at" and "已同意" in c[2] and c[3] == "U-A" for c in api.calls), api.calls
+    assert store.pending_join_approval(token) is None
+
+    # 重复点击同一按钮：回应 3（重复操作），不再调审批
+    api.calls.clear()
+    eng.handle_interaction({"id": "INT-A2", "type": 11, "group_openid": g, "group_member_openid": "U-A",
+                            "data": {"type": 11, "resolved": {"button_data": f"ja:{token}:approve"}}})
+    assert ("respond", "INT-A2", 3) in api.calls, api.calls
+    assert not [c for c in api.calls if c[0] == "approval_join"], api.calls
+
+    # 其他 token（非 ja: 前缀）不归入群审批处理：不应答
+    api.calls.clear()
+    eng.handle_interaction({"id": "INT-X", "type": 11, "group_openid": g, "group_member_openid": "U-A",
+                            "data": {"type": 11, "resolved": {"button_data": "vf:abc"}}})
+    assert not api.calls, api.calls
+
+    # auto + 通知：低风险仍自动通过、不发按钮通知；带风险提示的转人工并群内发按钮通知
+    store.update_group_policy(g, {"join_approval": "auto", "join_approve_notify": 1})
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB2", "join_request_id": "JR-JB2"})
+    assert any(c[0] == "approval_join" and c[2] == "JB2" for c in api.calls), api.calls
+    assert not [c for c in api.calls if c[0] == "buttons"], api.calls
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB3", "join_request_id": "JR-JB3",
+                             "risk_tips": "疑似营销号"})
+    assert not [c for c in api.calls if c[0] == "approval_join"], api.calls
+    assert [c for c in api.calls if c[0] == "buttons"], api.calls
+    assert any(r["action"] == "join-review" for r in store.recent_audit(10))
+
+    # 过期按钮：标记 expired，回应 3，不审批
+    store.update_group_policy(g, {"join_approval": "manual"})
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB4", "join_request_id": "JR-JB4"})
+    tok4 = [c for c in api.calls if c[0] == "buttons"][0][3][0]["action"]["data"].split(":")[1]
+    with store._conn() as conn:
+        conn.execute("UPDATE join_approvals SET created_at=1 WHERE token=?", (tok4,))
+    api.calls.clear()
+    eng.handle_interaction({"id": "INT-E", "type": 11, "group_openid": g, "group_member_openid": "U-A",
+                            "data": {"type": 11, "resolved": {"button_data": f"ja:{tok4}:decline"}}})
+    assert ("respond", "INT-E", 3) in api.calls, api.calls
+    assert not [c for c in api.calls if c[0] == "approval_join"], api.calls
+
+    # 拒绝分支：点击「拒绝」→ op=decline
+    api.calls.clear()
+    eng.handle_join_request({"group_openid": g, "member_openid": "JB5", "join_request_id": "JR-JB5"})
+    tok5 = [c for c in api.calls if c[0] == "buttons"][0][3][1]["action"]["data"].split(":")[1]
+    api.calls.clear()
+    eng.handle_interaction({"id": "INT-D", "type": 11, "group_openid": g, "group_member_openid": "U-B",
+                            "data": {"type": 11, "resolved": {"button_data": f"ja:{tok5}:decline"}}})
+    assert ("approval_join", g, "JB5", "decline", "JR-JB5") in api.calls, api.calls
+    assert any(c[0] == "send_at" and "已拒绝" in c[2] for c in api.calls), api.calls
+
+    # 无按钮权限：退回纯文本通知，按钮记录作废，不抛异常
+    api_fail = JAPI(fail_buttons=True)
+    eng_fail = JoinEngine(cfg, store, api_fail)
+    eng_fail.handle_join_request({"group_openid": g, "member_openid": "JB6",
+                                  "join_request_id": "JR-JB6"})
+    assert any(c[0] == "send" and "入群申请" in c[2] for c in api_fail.calls), api_fail.calls
+    assert any(r["action"] == "join-notify" and r["ok"] == 0 for r in store.recent_audit(6))
+
+    # dry_run：只记审计，不发通知；点击也只记审计并回应 0
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api_dry = JAPI()
+    eng_dry = JoinEngine(cfg_dry, store, api_dry)
+    eng_dry.handle_join_request({"group_openid": g, "member_openid": "JB7",
+                                 "join_request_id": "JR-JB7"})
+    assert not api_dry.calls, api_dry.calls
+    assert any(r["action"] == "join-notify" and "dry_run" in (r["result"] or "")
+               for r in store.recent_audit(5))
+
+    # 异步队列：submit_interaction 入队后由后台线程处理
+    api2 = JAPI()
+    eng2 = JoinEngine(cfg, store, api2)
+    store.update_group_policy(g, {"join_approval": "manual", "join_approve_notify": 1})
+    eng2.handle_join_request({"group_openid": g, "member_openid": "JB8", "join_request_id": "JR-JB8"})
+    tok8 = [c for c in api2.calls if c[0] == "buttons"][0][3][0]["action"]["data"].split(":")[1]
+    api2.calls.clear()
+    eng2.start()
+    try:
+        eng2.submit_interaction({"id": "INT-Q", "type": 11, "group_openid": g, "group_member_openid": "U-Q",
+                                 "data": {"type": 11, "resolved": {"button_data": f"ja:{tok8}:approve"}}})
+        deadline = time.time() + 3
+        while time.time() < deadline and not any(c[0] == "respond" for c in api2.calls):
+            time.sleep(0.05)
+        assert ("approval_join", g, "JB8", "approve", "JR-JB8") in api2.calls, api2.calls
+    finally:
+        eng2.stop()
+        eng2._thread.join(timeout=2)
+    return "入群申请按钮审批（仅管理员按钮 / 管理员点击通过·拒绝 / 重复点 / 过期 / 去重 / 降级 / dry_run / 异步）通过"
+
+
 def check_join_auto(store: Store):
     """群策略 join_approval=auto：低风险自动通过、风险提示/机器人转人工、dry_run 拦截。"""
     import time
@@ -1697,6 +1869,7 @@ def main() -> int:
         msg11 = check_p2_plugins(store)
         msg12 = check_multi_bot_config()
         msg13 = check_join_auto(store)
+        msg14 = check_join_button(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -1719,6 +1892,7 @@ def main() -> int:
     print(msg11)
     print(msg12)
     print(msg13)
+    print(msg14)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

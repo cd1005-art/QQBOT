@@ -163,6 +163,21 @@ CREATE TABLE IF NOT EXISTS verifications (
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_due ON verifications(status, expires_at);
 
+CREATE TABLE IF NOT EXISTS join_approvals (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    token            TEXT NOT NULL,               -- 按钮 data：ja:<hex>
+    group_openid     TEXT NOT NULL,
+    member_openid    TEXT NOT NULL,               -- 申请人
+    join_request_id  TEXT,
+    risk_tips        TEXT,
+    is_bot           INTEGER NOT NULL DEFAULT 0,
+    status           TEXT NOT NULL DEFAULT 'pending', -- pending/approved/declined/expired/superseded/dry_run
+    acted_by         TEXT,                        -- 点击按钮的管理员
+    created_at       INTEGER NOT NULL,
+    done_at          INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_join_approvals_token ON join_approvals(token, status);
+
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT,
@@ -527,6 +542,8 @@ class Store:
         "welcome_enabled": 0,        # 进群欢迎开关
         "welcome_text": "",          # 欢迎文案（可用 {name} 占位）
         "join_approval": "manual",   # manual 人工审核 | auto 低风险自动通过（风险提示/机器人转人工）
+        "join_approve_notify": 0,    # 1=入群申请在群内发带「同意/拒绝」按钮的审批通知（仅管理员可点）
+        "join_approve_text": "",     # 审批通知文案（可用 {name} {risk}；留空用内置）
         "verify_mode": "none",       # none 关闭 | code 数字验证码 | math 算式验证 | button 按钮验证
         "verify_timeout_sec": 120,   # 验证时限（秒）
         "verify_kick": 1,            # 超时未验证是否移出群（1 是 / 0 否）
@@ -991,6 +1008,55 @@ class Store:
                 "SELECT id, reason, source, message_id, created_by, created_at FROM warnings "
                 "WHERE group_openid=? AND member_openid=? ORDER BY id DESC LIMIT ?",
                 (group_openid, member_openid, limit)).fetchall()
+
+    # ---------------- 入群申请群内按钮审批 ----------------
+
+    def add_join_approval(self, token: str, group_openid: str, member_openid: str,
+                          join_request_id: str | None, risk_tips: str = "",
+                          is_bot: bool = False) -> int:
+        """登记一条待审批的入群申请；同群同申请人旧的 pending 自动作废（避免多个按钮同时生效）。"""
+        now = int(time.time())
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE join_approvals SET status='superseded', done_at=? "
+                "WHERE group_openid=? AND member_openid=? AND status='pending'",
+                (now, group_openid, member_openid))
+            cur = conn.execute(
+                "INSERT INTO join_approvals(token, group_openid, member_openid, join_request_id, "
+                "risk_tips, is_bot, status, created_at) VALUES(?,?,?,?,?,?,'pending',?)",
+                (token, group_openid, member_openid, join_request_id or None,
+                 risk_tips or "", int(bool(is_bot)), now))
+            return int(cur.lastrowid)
+
+    def pending_join_approval(self, token: str) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM join_approvals WHERE token=? AND status='pending' "
+                "ORDER BY id DESC LIMIT 1", (token,)).fetchone()
+
+    def join_approval_exists(self, group_openid: str, member_openid: str,
+                             join_request_id: str | None = None) -> bool:
+        """同一申请已有 pending 记录 → 不重复发通知（事件重投/重复推送时去重）。"""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM join_approvals WHERE group_openid=? AND member_openid=? "
+                "AND status='pending' AND COALESCE(join_request_id,'')=COALESCE(?,'') LIMIT 1",
+                (group_openid, member_openid, join_request_id or "")).fetchone()
+        return row is not None
+
+    def mark_join_approval(self, ja_id: int, status: str, acted_by: str | None = None):
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE join_approvals SET status=?, acted_by=COALESCE(?, acted_by), done_at=? "
+                "WHERE id=?", (status, acted_by, int(time.time()), ja_id))
+
+    def expire_join_approvals(self, before_ts: int) -> int:
+        """把早于 before_ts 仍未处理的按钮审批标记为 expired（超时后按钮点不动，避免陈旧申请被误批）。"""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE join_approvals SET status='expired', done_at=? "
+                "WHERE status='pending' AND created_at<?", (int(time.time()), int(before_ts)))
+            return int(cur.rowcount or 0)
 
     # ---------------- 入群验证 ----------------
 

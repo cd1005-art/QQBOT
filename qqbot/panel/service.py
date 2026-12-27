@@ -884,6 +884,13 @@ class PanelService:
             if body["join_approval"] not in ("manual", "auto"):
                 raise ValueError("join_approval 只能是 manual 或 auto")
             patch["join_approval"] = body["join_approval"]
+        if "join_approve_notify" in body and body["join_approve_notify"] not in (None, ""):
+            patch["join_approve_notify"] = 1 if body["join_approve_notify"] else 0
+        if "join_approve_text" in body:
+            jt = str(body["join_approve_text"] or "").strip()
+            if len(jt) > 300:
+                raise ValueError("入群审批通知文案不超过 300 字")
+            patch["join_approve_text"] = jt
         if "verify_mode" in body:
             if body["verify_mode"] not in ("none", "code", "math", "button"):
                 raise ValueError("verify_mode 只能是 none / code / math / button")

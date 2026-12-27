@@ -79,7 +79,9 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
         elif event == "GROUP_JOIN_REQUEST":
             joinflow.submit(data)
         elif event == "INTERACTION_CREATE":
+            # 按钮 token 前缀区分归属：vf:=入群验证、ja:=入群申请审批；两边收到非本类 token 会自行忽略
             verify.submit_interaction(data)
+            joinflow.submit_interaction(data)
         plugins.dispatch(event, data)
 
     return (engine, chat, vision, textaudit, batchaudit, flood, welcome, joinflow, verify, plugins,

@@ -320,6 +320,14 @@ def main() -> int:
         v = j.get("data") or {}
         assert st == 200 and v["verify_mode"] == "code" and v["verify_timeout_sec"] == 90 \
             and v["verify_kick"] == 1 and v["verify_text"] == "验证码 {code}", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "join_approve_notify": True,
+            "join_approve_text": "申请 {name} 风险 {risk}"}, cookie=cookie)
+        assert st == 200 and j["data"]["join_approve_notify"] == 1 \
+            and j["data"]["join_approve_text"] == "申请 {name} 风险 {risk}", (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/policy", {
+            "group": "G1", "join_approve_text": "x" * 301}, cookie=cookie)
+        assert st == 400 and "300" in j["error"], (st, j)
         st, j, _ = call("POST", "/panel/api/groups/policy", {"group": "G1", "verify_mode": "x"},
                         cookie=cookie)
         assert st == 400, (st, j)

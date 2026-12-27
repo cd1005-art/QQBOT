@@ -22,7 +22,7 @@ L3 业务           rules.py            关键词自动处置（支持按成员�
                   permissions.py      管理员权限前置校验（TTL 缓存，fail-open）
                   flood.py            刷屏 / 复读检测
                   welcome.py          进群欢迎
-                  joinflow.py         入群低风险自动审批
+                  joinflow.py         入群低风险自动审批 + 群内按钮审批通知/点击处理
                   verify.py           入群验证（数字验证码 / 按钮 / 超时移出）
                   plugins.py          插件事件管线
                   ingest.py           事件归一 + 落库 + 权限快照
@@ -32,7 +32,7 @@ L2 平台适配       api.py              QQ OpenAPI 客户端（错误码语义
                       │
 L1 基础设施       config.py · store.py · auth.py
                       │
-L0 纯函数 / 叶子  matching · textutil · llm · vision · imagegen · imagepick · imagesink · sign · cfgedit
+L0 纯函数 / 叶子  matching · textutil · llm · vision · imagegen · imagepick · imagesink · sign · cfgedit · linkpeek
 ```
 
 规则：**只能向下依赖**。L0/L1 不得知道平台与业务；引擎不得反向依赖入口或面板。
@@ -50,26 +50,30 @@ L0 纯函数 / 叶子  matching · textutil · llm · vision · imagegen · imag
 ## 3. 依赖方向（契约测试输出）
 
 ```
-L0: cfgedit imagegen imagepick imagesink llm matching sign textutil vision
+L0: __init__ cfgedit imagegen imagepick imagesink linkpeek llm matching sign textutil vision
 L1: auth config store
 L2: api        → auth config
 L3: actions    → api config ingest permissions store
-    chat       → api config imagegen imagesink llm store vision
+    batchaudit → api config llm store
+    chat       → api config group_tools imagegen imagesink llm store vision
     flood      → api config store
+    group_tools→ actions api config store warnings
     ingest     → store textutil
-    joinflow   → api config store
+    joinflow   → actions api config store
     moderation → api config imagesink llm store vision
     permissions→ api
     plugins    → api config ingest store
-    rules      → api config store
+    report     → api config store
+    rules      → api config store warnings
     scheduler  → api config store
     star       → config store
     verify     → api config store
+    warnings   → api config store
     welcome    → api config store
 L4: panel.http    → api auth config imagegen llm matching panel.service scheduler store
     panel.service → actions api auth config imagegen imagepick ingest llm scheduler star store
     webhook       → config ingest sign store
-L5: bootstrap  → api auth chat config flood joinflow moderation panel plugins rules scheduler sign store verify webhook welcome
+L5: bootstrap  → api auth batchaudit chat config flood joinflow moderation panel plugins report rules scheduler sign store verify webhook welcome
 L6: cli        → api auth bootstrap config ingest sign store webhook | __main__ → cli
 ```
 （以上来自 `python tests/layers.py` 实际输出，修改模块依赖后请同步本表。）

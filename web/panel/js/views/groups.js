@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261226v";
-import { groupJoins } from "./joins.js?v=20261226v";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227a";
+import { groupJoins } from "./joins.js?v=20261227a";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -551,6 +551,14 @@ export async function groupPolicy(g) {
       </div>
       <div class="hint mt8" style="color:var(--muted);font-size:12px">
         自动通过只针对平台无风险提示、非机器人账号的入群申请；带风险提示或机器人账号会记审计「转人工」并留在入群申请列表。</div>
+      <div class="row mt8" style="gap:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:2px">
+          <input type="checkbox" id="pfJoinNotify" style="width:auto" ${p.join_approve_notify ? "checked" : ""}> 群内发带「同意 / 拒绝」按钮的审批通知（仅管理员可点）</label>
+      </div>
+      <label class="field grow" style="margin:8px 0 0"><span>审批通知文案（留空用内置；可用 {name} {risk}）</span>
+        <input id="pfJoinNotifyText" maxlength="300" value="${esc(p.join_approve_text || "")}" placeholder="留空使用内置模板"></label>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">
+        开启后，需要人工处理的入群申请会在群内发一条按钮通知，管理员点击即调用审批接口（24 小时有效，处理过的按钮再点为「重复操作」）；按钮按平台「仅管理员可操作」下发，服务端再校验点击者角色。dry_run 锁定期间只记审计不发送。</div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">入群验证</b>
@@ -604,6 +612,8 @@ export async function saveGroupPolicy() {
     welcome_enabled: $("#pfWelEn").checked,
     welcome_text: ($("#pfWelText") || {}).value || "",
     join_approval: $("#pfJoinApp").value,
+    join_approve_notify: $("#pfJoinNotify").checked,
+    join_approve_text: ($("#pfJoinNotifyText") || {}).value || "",
     verify_mode: $("#pfVerifyMode").value,
     verify_timeout_sec: Number($("#pfVerifyTimeout").value || 120),
     verify_max_attempts: Number($("#pfVerifyMaxAtt").value ?? 3),
@@ -630,7 +640,7 @@ export const POLICY_GROUPS = [
   ["flood", "刷屏/复读检测", ["flood_enabled", "flood_window_sec", "flood_max_msgs", "flood_repeat", "flood_mute_minutes", "flood_action"]],
   ["vision", "图片审核覆盖", ["vision_enabled", "vision_action", "vision_minutes"]],
   ["welcome", "进群欢迎", ["welcome_enabled", "welcome_text"]],
-  ["join", "入群审批模式", ["join_approval"]],
+  ["join", "入群审批模式", ["join_approval", "join_approve_notify", "join_approve_text"]],
 ];
 
 export function policyCopyDialog() {

@@ -598,4 +598,14 @@ keep_local = false      # 是否同时落盘一份
 
 **R-20261227-01-r5 复核（v1.31.4，Codex CLI 只读快照，24.8 分钟）→ PASS WITH WARNINGS**（0 阻断 / 0 高危 / 7 建议；UX 中 3 低 2）：R4-01 初始化接管高危已闭环，R4-02/R4-03/R4-04/R4-05 已实现，R4-06/R4-07 部分实现；残余建议：R5-01（加载下一页时 `box.querySelector("button.btn")` 命中首行「画像」按钮而非分页按钮，且可连点重复追加）、R5-02（加载后重渲染未重新应用搜索过滤）、R5-03（「解除全员」确认标题仍为全员禁言、禁言无时长、所有确认都带不可撤销）、R5-04（空状态/群主信息等仍有 group_openid/union/USER_OPENID 字样，setup 页写「三项信息」实为四项）、R5-05（`/star/check` 阻塞锁等待可堆积线程）、R5-06（令牌文件先写后 chmod、失败静默，/setup 未捕获 OSError）、R5-07（缺冷却/文件权限/前端 DOM 自动化测试）；报告 `docs/独立审核/报告/R-20261227-01-r5-codex.md`。**门禁通过，v1.31.4 已部署上线**（容器 healthy、静态 21/21 一致、缓存 no-cache、`panel_frontend --live` 24+11 通过、`panel_browser` 13 页 + 主题切换通过，静态 v=20261227i）。
 
-**R-20261227-01 遗留待办（不阻塞上线，可并入下一轮送审）**：R5-01 分页按钮精确定位 + 防重入 + 按 member_openid 去重；R5-02 重渲染后恢复搜索过滤；R5-03 按 action/参数生成确认标题与后果说明（解除全员、禁言时长）；R5-04 清除 group_openid/USER_OPENID/union 等界面术语并修正 setup 文案；R5-05 `/star/check` 改非阻塞/共享进行中结果；R5-06 令牌文件安全创建（0600）+ 落盘状态如实返回 + `/setup` 捕获 OSError 返回可读错误；R5-07 补冷却/权限/前端 DOM 测试。
+**R-20261227-01-r6 修复（v1.31.5，待复核）**：
+- R5-01：平台成员分页按钮固定 `id="platMoreBtn"`，`loadPlatMembers` 精确选择该按钮；新增 `_platLoading` 重入闸门（连点/并发直接返回）；合并结果按 `member_openid` 去重；
+- R5-02：`renderPlatMembers()` 重渲染后调用 `filterMembers()`，加载成功/失败/重渲染均保持当前搜索过滤；
+- R5-03：`act()` 按动作与参数生成确认标题与后果——`mute-all` 依 `params.enable` 显示「全员禁言 / 解除全员禁言」，`mute` 附「禁言时长：N 分钟」，仅移出/拉黑/移出黑名单提示不可撤销，其余操作不再误带；
+- R5-04：清除成员页 `group_openid`/`union：`/「平台成员接口」「平台黑名单接口」等措辞，指令面板占位符改「输入用户编号 / 输入群编号」，初始化页说明改为「初始化令牌与三项配置信息」；
+- R5-05：`StarService.cached_status()` 返回缓存或不触发网络检查的占位状态；`/star/check` 改为 `star_lock.acquire(blocking=False)` 非阻塞单飞，已有检测进行中立即返回 `checking` 占位，冷却内不重复检测；
+- R5-06：初始化令牌文件改用 `tempfile.mkstemp`（POSIX 0600）写入后 `os.replace` 原子替换，失败记录 `setup_token_written()` 并在启动日志如实说明；`/panel/api/setup` 捕获 `OSError` 返回 500「无法保存配置…」且保留令牌供重试；
+- R5-07：`tests/panel_http.py` 新增守卫用例——POSIX 令牌文件 0600、令牌落盘失败不崩溃且标记未落盘、配置 OSError→500 保留令牌后重试成功、`/star/check` 冷却与并发单飞（并发只触发一次真实检测且另一请求立即返回 checking）；`tests/panel_frontend.py` 新增 R5-01~R5-04 静态契约断言。静态版本 `20261227i → 20261227j`。
+- 送 `R-20261227-01-r6` 复核。
+
+**R-20261227-01 遗留待办（r5，已在 v1.31.5 处理并送 r6）**：R5-01 分页按钮精确定位 + 防重入 + 按 member_openid 去重；R5-02 重渲染后恢复搜索过滤；R5-03 按 action/参数生成确认标题与后果说明（解除全员、禁言时长）；R5-04 清除 group_openid/USER_OPENID/union 等界面术语并修正 setup 文案；R5-05 `/star/check` 改非阻塞/共享进行中结果；R5-06 令牌文件安全创建（0600）+ 落盘状态如实返回 + `/setup` 捕获 OSError 返回可读错误；R5-07 补冷却/权限/前端 DOM 测试。

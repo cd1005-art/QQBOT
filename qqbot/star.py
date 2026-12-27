@@ -70,6 +70,20 @@ class StarService:
         self._cache = {"at": now, "data": out}
         return out
 
+    def cached_status(self) -> dict:
+        """返回缓存结果；无缓存时返回不触发网络检查的占位状态（并发强制检测期间使用）。"""
+        c = self.cfg
+        if not c.require_star:
+            return {"required": False, "repo": c.repo, "user": c.star_user,
+                    "starred": True, "error": None, "checked_at": 0}
+        if self._cache:
+            return self._cache["data"]
+        if not c.star_user:
+            return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
+                    "error": "未配置 GitHub 用户名（[about] star_user）", "checked_at": 0}
+        return {"required": True, "repo": c.repo, "user": c.star_user, "starred": True,
+                "error": "检测进行中，请稍后重试", "checked_at": 0, "checking": True}
+
     def is_author(self) -> bool:
         """仓库所有者本人使用本实例：GitHub 不允许自赞，用账号是否等于仓库 owner 判断。"""
         owner = (self.cfg.repo or "").split("/")[0].strip().lower()

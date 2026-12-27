@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/panels（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20261227i";
+import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20261227j";
 
 export const PANEL_SCOPES = [["group", "群聊"], ["c2c", "单聊"], ["channel", "文字子频道"], ["dm", "频道私信"]];
 
@@ -128,7 +128,7 @@ export function panelTargetDrawer(panelId, scope) {
   const key = scope === "c2c" ? "user_openids" : "group_openids";
   drawer(`关联对象 · ${panelId}`, `
     <p style="color:var(--sub);font-size:13px">仅 specific 模式可用。${scope === "c2c" ? "填用户编号" : "填群编号"}，多个用逗号或换行分隔，单次最多 20 个。</p>
-    <textarea id="ptList" rows="4" style="width:100%" placeholder="${scope === "c2c" ? "USER_OPENID" : "GROUP_OPENID"}"></textarea>
+    <textarea id="ptList" rows="4" style="width:100%" placeholder="${scope === "c2c" ? "输入用户编号" : "输入群编号"}"></textarea>
     <div class="row mt8">
       <button class="btn pri" onclick="panelTargetApply('${esc(panelId)}','add','${key}')">添加</button>
       <button class="btn bad" onclick="panelTargetApply('${esc(panelId)}','del','${key}')">移除</button>

@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tempfile
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -883,6 +886,9 @@ def main() -> int:
         tok3 = httpd3.panel.setup_token()
         assert len(tok3) >= 20, tok3
         assert httpd3.panel.setup_token_path().read_text(encoding="utf-8").strip() == tok3
+        assert httpd3.panel.setup_token_written() is True
+        if os.name != "nt":  # POSIX 下令牌文件必须是 0600（R5-07）
+            assert stat.S_IMODE(httpd3.panel.setup_token_path().stat().st_mode) == 0o600
         base3 = f"http://127.0.0.1:{port3}"
 
         def call3(path, body, extra=None):
@@ -916,6 +922,111 @@ def main() -> int:
         st, j = call3("/panel/api/setup", good3, {"Origin": f"http://127.0.0.1:{port3}"})
         assert st == 403 and "已完成初始化" in j["error"], (st, j)
         httpd3.shutdown()
+
+        # 0c) R5-06：令牌文件落盘失败不崩溃、如实标记未落盘
+        blocked = Path(tmp) / "blocked"
+        blocked.write_text("x", encoding="utf-8")
+        cfg4_file = Path(tmp) / "config4.toml"
+        cfg4_file.write_text("", encoding="utf-8")
+        cfg4 = Config(app_id="", app_secret="", dry_run=True, panel_password="",
+                      panel_host="127.0.0.1", panel_port=0, db_path=blocked / "t4.db",
+                      source_path=cfg4_file)
+        httpd4 = build_server(cfg4, Store(Path(tmp) / "t4store.db"), _TokStub(), fake)
+        assert len(httpd4.panel.setup_token()) >= 20 and httpd4.panel.setup_token_written() is False
+        httpd4.server_close()
+
+        # 0d) R5-06：配置写入 OSError → 返回可读错误且保留令牌供重试
+        import qqbot.panel.service as svc_mod
+        cfg5_file = Path(tmp) / "config5.toml"
+        cfg5_file.write_text("", encoding="utf-8")
+        cfg5 = Config(app_id="", app_secret="", dry_run=True, panel_password="",
+                      panel_host="127.0.0.1", panel_port=0, db_path=Path(tmp) / "t5.db",
+                      source_path=cfg5_file)
+        httpd5 = build_server(cfg5, Store(Path(tmp) / "t5store.db"), _TokStub(), fake)
+        port5 = httpd5.server_address[1]
+        threading.Thread(target=httpd5.serve_forever, daemon=True).start()
+        tok5 = httpd5.panel.setup_token()
+        base5 = f"http://127.0.0.1:{port5}"
+
+        def call5(body):
+            op5 = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(base5 + "/panel/api/setup", data=json.dumps(body).encode(),
+                                         method="POST", headers={"Content-Type": "application/json"})
+            try:
+                with op5.open(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode())
+
+        good5 = {"setup_token": tok5, "app_id": "app5", "app_secret": "sec5", "panel_password": "pw5abc"}
+        orig_patch = svc_mod.cfgedit.patch_many
+        def _boom(*a, **k):
+            raise OSError("disk full")
+        svc_mod.cfgedit.patch_many = _boom
+        try:
+            st, j = call5(good5)
+            assert st == 500 and "无法保存配置" in j["error"], (st, j)
+            assert httpd5.panel.setup_token() == tok5 and httpd5.panel.setup_status()["needed"], "失败后应保留令牌待重试"
+        finally:
+            svc_mod.cfgedit.patch_many = orig_patch
+        st, j = call5(good5)
+        assert st == 200 and j["ok"] and httpd5.panel.setup_token() == "", (st, j)
+        httpd5.shutdown()
+
+        # 0e) R5-05：/star/check 5 秒冷却 + 非阻塞单飞（并发只触发一次真正检测）
+        cfg_s_file = Path(tmp) / "config_star.toml"
+        cfg_s_file.write_text("", encoding="utf-8")
+        cfg_star = Config(app_id="a", app_secret="s", dry_run=True, panel_password="pw",
+                          panel_host="127.0.0.1", panel_port=0, db_path=Path(tmp) / "tstar.db",
+                          source_path=cfg_s_file, require_star=True, star_user="tester", repo="o/r")
+        httpd_s = build_server(cfg_star, Store(Path(tmp) / "tstar.db"), None, fake)
+        port_s = httpd_s.server_address[1]
+        threading.Thread(target=httpd_s.serve_forever, daemon=True).start()
+        base_s = f"http://127.0.0.1:{port_s}"
+        star_calls: list[float] = []
+        star_started = threading.Event()
+        star_delay = {"s": 0.0}
+
+        def fake_star_check(repo, user, token=""):
+            star_calls.append(time.time())
+            star_started.set()
+            if star_delay["s"]:
+                time.sleep(star_delay["s"])
+            return True, None
+
+        httpd_s.panel.star.check = fake_star_check
+
+        def star_post():
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(base_s + "/panel/api/star/check", data=b"{}", method="POST",
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with op.open(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode())
+
+        st, j = star_post()
+        assert st == 200 and j["ok"] and len(star_calls) == 1, (st, j, star_calls)
+        st, j = star_post()
+        assert st == 200 and len(star_calls) == 1, (st, j, star_calls)  # 冷却内不重复检测
+        httpd_s.panel.star._cache = None
+        httpd_s.star_check_at = 0.0
+        star_delay["s"] = 0.6
+        star_started.clear()
+        star_res: list[tuple[int, dict]] = []
+
+        def _sp():
+            star_res.append(star_post())
+
+        th1 = threading.Thread(target=_sp); th1.start()
+        assert star_started.wait(5), "首个星标检测未开始"
+        th2 = threading.Thread(target=_sp); th2.start()  # 检测进行中到达：应立即返回而非排队
+        th1.join(10); th2.join(10)
+        assert len(star_calls) == 2 and len(star_res) == 2, (star_calls, star_res)
+        assert all(code == 200 for code, _ in star_res), star_res
+        assert any((j.get("data") or {}).get("checking") for _, j in star_res), star_res
+        httpd_s.shutdown()
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

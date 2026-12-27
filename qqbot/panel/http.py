@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -363,14 +364,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/panel/api/star/check":
-            # 强制检测有全局 5 秒冷却 + 单飞锁：防止无来源客户端反复触发 GitHub 分页请求
-            with self.server.star_lock:
-                now = time.time()
-                if now - self.server.star_check_at >= 5:
-                    self.server.star_check_at = now
-                    data = p.star_status(force=True)
-                else:
-                    data = p.star_status(force=False)
+            # 5 秒冷却 + 非阻塞单飞：已有检测在进行时立即返回缓存/占位，不排队占用线程（R5-05）
+            data = None
+            if self.server.star_lock.acquire(blocking=False):
+                try:
+                    now = time.time()
+                    if now - self.server.star_check_at >= 5:
+                        self.server.star_check_at = now
+                        data = p.star_status(force=True)
+                    else:
+                        data = p.star_status(force=False)
+                finally:
+                    self.server.star_lock.release()
+            if data is None:
+                data = p.star.cached_status()
             self._json({"ok": True, "data": data})
             return
 
@@ -381,6 +388,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 403)
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
+            except OSError:
+                # 配置写入失败（只读/磁盘满）时保留初始化令牌，返回可读错误供重试
+                self._json({"ok": False, "error": "无法保存配置，请检查配置文件写权限后重试"}, 500)
             return
 
         if path == "/panel/api/login":
@@ -798,15 +808,24 @@ def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI
     if not cfg.panel_password:
         print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)
     if panel.setup_token():
-        # 首次初始化令牌落盘到数据目录（0600），仅本机可读，初始化成功后由 do_setup 删除
+        # 首次初始化令牌：mkstemp 直接以 0600 创建临时文件再原子替换（避免默认权限窗口），
+        # 失败时如实记录状态，由启动日志兜底展示（R5-06）
+        tf = panel.setup_token_path()
         try:
-            tf = panel.setup_token_path()
             tf.parent.mkdir(parents=True, exist_ok=True)
-            tf.write_text(panel.setup_token() + "\n", encoding="utf-8")
+            fd, tmp_name = tempfile.mkstemp(prefix=".panel_setup_", dir=str(tf.parent))
             try:
-                os.chmod(tf, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(panel.setup_token() + "\n")
+                os.replace(tmp_name, tf)
             except OSError:
-                pass
-        except OSError:
-            pass
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            panel._setup_token_written = True
+        except OSError as exc:
+            print(f"[panel] 警告：初始化令牌文件写入 {tf} 失败（{type(exc).__name__}），"
+                  f"请从启动日志获取令牌", flush=True)
     return httpd

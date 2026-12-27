@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227i";
-import { groupJoins } from "./joins.js?v=20261227i";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227j";
+import { groupJoins } from "./joins.js?v=20261227j";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -8,7 +8,7 @@ export async function viewGroups() {
   state.groups = j.ok ? j.data : [];
   if (!state.groups.length) {
     $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>
-      <div class="panel">${empty("还没有群记录", "机器人加入群后，群里任意一条消息即可采集 group_openid")}</div>`;
+      <div class="panel">${empty("还没有群记录", "机器人加入群后，群里任意一条消息即可自动记录该群")}</div>`;
     return;
   }
   if (!state.group || !state.groups.some(g => g.group_openid === state.group)) state.group = state.groups[0].group_openid;
@@ -161,7 +161,7 @@ export async function groupOverview(g) {
         <div class="mono" style="color:var(--muted);font-size:11.5px;max-width:320px;text-align:right">${esc(g)}</div>
       </div>
       ${d.error ? `<div class="mt12 badge warn">${esc(d.error)}</div>` : ""}
-      ${info.owner_openid ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">群主编号：<span class="mono">${esc(info.owner_openid)}</span>${info.owner_union_openid ? ` · union：<span class="mono">${esc(info.owner_union_openid)}</span>` : ""}</div>` : ""}
+      ${info.owner_openid ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">群主编号：<span class="mono">${esc(info.owner_openid)}</span>${info.owner_union_openid ? ` · 统一编号：<span class="mono">${esc(info.owner_union_openid)}</span>` : ""}</div>` : ""}
       <div class="mt12 row" style="border-top:1px solid var(--line);padding-top:12px">
         <span style="font-size:12.5px;color:var(--sub)">自动处置规则</span>
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px">
@@ -234,9 +234,9 @@ export async function groupMembers(g) {
 export function platTable(d) {
   const rows = (d && d.members) || [];
   const fb = d && d.fallback
-    ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">${esc(d.reason || "平台成员接口未开通，已降级为本地活跃成员")}</div>`
+    ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">${esc(d.reason || "平台成员名单权限未开放，已改为显示本地活跃成员")}</div>`
     : "";
-  if (!rows.length) return `<div class="hint mt8" style="color:var(--muted);font-size:12px">${d && d.fallback ? esc(d.reason || "无活跃成员") : "平台返回 0 个成员"}</div>`;
+  if (!rows.length) return `<div class="hint mt8" style="color:var(--muted);font-size:12px">${d && d.fallback ? esc(d.reason || "无活跃成员") : "平台未返回成员数据"}</div>`;
   if (d && d.fallback) {
     return `${fb}<div class="flush mt8" style="border-top:1px solid var(--line)"><table><thead><tr>
         <th style="width:200px">活跃成员</th><th>成员编号</th><th style="width:70px">发言</th>
@@ -266,44 +266,62 @@ export function platTable(d) {
             <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
             <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
-    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" onclick="loadPlatMembers('${esc(d.next_cursor)}')">加载下一页</button></div>` : ""}`;
+    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" id="platMoreBtn" onclick="loadPlatMembers('${esc(d.next_cursor)}')">加载下一页</button></div>` : ""}`;
 }
+
+// 平台成员请求重入闸门：防止连点同一游标并发拉取导致重复追加（R5-01）
+let _platLoading = false;
 
 export function renderPlatMembers(d) {
   const box = $("#platbox");
-  if (box) box.innerHTML = platTable(d);
+  if (box) {
+    box.innerHTML = platTable(d);
+    filterMembers();  // 重渲染后恢复当前搜索条件（R5-02）
+  }
 }
 
 export async function loadPlatMembers(cursor = "") {
   const g = state.group;
   const box = $("#platbox");
-  if (!box) return;
+  if (!box || _platLoading) return;
+  const btn = cursor ? $("#platMoreBtn") : null;
+  _platLoading = true;
   if (!cursor) {
     box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">拉取中…</div>`;
-  } else {
-    const b = box.querySelector("button.btn");
-    if (b) { b.disabled = true; b.textContent = "加载中…"; }
+  } else if (btn) {
+    btn.disabled = true;
+    btn.textContent = "加载中…";
   }
-  const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-  const j = await api(`/panel/api/groups/${g}/platform-members${q}`);
-  if (!box.isConnected) return;
-  if (!j.ok) {
-    if (cursor && state.plat && state.plat.g === g) {
-      toast("加载下一页失败：" + j.error, "bad");
-      renderPlatMembers(state.plat.data);  // 恢复原按钮状态
-    } else {
-      box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`;
+  try {
+    const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    const j = await api(`/panel/api/groups/${g}/platform-members${q}`);
+    if (!box.isConnected) return;
+    if (!j.ok) {
+      if (cursor && state.plat && state.plat.g === g) {
+        toast("加载下一页失败：" + j.error, "bad");
+        renderPlatMembers(state.plat.data);  // 恢复原按钮状态并保持过滤
+      } else {
+        box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`;
+      }
+      return;
     }
-    return;
+    const d = j.data || {};
+    if (cursor && state.plat && state.plat.g === g) {
+      const prev = state.plat.data || {};
+      // 按成员编号去重合并，避免平台游标边界返回重复成员
+      const seen = new Map();
+      [...(prev.members || []), ...(d.members || [])].forEach(m => {
+        const k = m.member_openid || JSON.stringify(m);
+        if (!seen.has(k)) seen.set(k, m);
+      });
+      state.plat = { g, data: { ...d, members: [...seen.values()] } };
+    } else {
+      state.plat = { g, data: d };
+    }
+    renderPlatMembers(state.plat.data);
+  } finally {
+    _platLoading = false;
   }
-  const d = j.data || {};
-  if (cursor && state.plat && state.plat.g === g) {
-    const prev = state.plat.data || {};
-    state.plat = { g, data: { ...d, members: [...(prev.members || []), ...(d.members || [])] } };
-  } else {
-    state.plat = { g, data: d };
-  }
-  renderPlatMembers(state.plat.data);
 }
 
 /* ---------------- 不活跃成员清理 ---------------- */
@@ -420,7 +438,7 @@ export async function groupBlacklist(g) {
   const head = `<div class="panel-b">
       <div class="row"><input id="blInput" class="grow" placeholder="待拉黑的成员编号（多个用空格/逗号分隔）">
         <button class="btn bad" onclick="act('blacklist-add',{member:($('#blInput')||{}).value||''})">拉黑</button></div>
-      <div class="hint mt8" style="color:var(--muted);font-size:12px">目标须不在群中才能拉黑；平台黑名单接口权限未开放。</div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">目标须不在群中才能拉黑；平台黑名单权限暂未开放。</div>
     </div>`;
   if (!j.ok) { $("#gbody").innerHTML = head + `<div class="panel-b"><div class="badge warn">${esc(j.error)}</div></div>`; return; }
   const d = j.data || {}, users = d.users || [];
@@ -1065,21 +1083,27 @@ export async function toggleGroupRules(enabled) {
 
 export async function act(action, params = {}) {
   if (!state.group) return toast("请先选择群", "bad");
-  const label = { send: "发送消息", "at-all": "发 @全体", recall: "撤回", mute: "禁言", unmute: "解禁",
+  let label = { send: "发送消息", "at-all": "发 @全体", recall: "撤回", mute: "禁言", unmute: "解禁",
     "mute-all": "全员禁言", kick: "移出成员", approve: "审批",
     "blacklist-add": "拉黑", "blacklist-del": "移出黑名单" }[action] || action;
+  if (action === "mute-all") label = params.enable ? "全员禁言" : "解除全员禁言";  // 解除时标题不能写成禁言
   const targetLabel = { kick: "将移出成员", mute: "将禁言成员", "blacklist-add": "将拉黑成员",
     "blacklist-del": "将移出黑名单" }[action];
   const raw = params.members ?? params.member;
   const targets = Array.isArray(raw) ? raw.flatMap(x => splitList(x))
     : (typeof raw === "string" ? splitList(raw) : []);
   if (targetLabel && !targets.length) return toast("请填写成员编号", "bad");  // 先校验再弹确认，避免空提交
+  const irreversible = ["kick", "blacklist-add", "blacklist-del"].includes(action);
   if (action !== "send" && action !== "unmute") {
-    const detail = targetLabel
-      ? `${targetLabel}（${targets.length} 人）：${targets.slice(0, 5).join("、")}${targets.length > 5 ? " 等" : ""}\n`
-      : "";
-    const ok = await confirmBox(`确认${label}`, `目标群：${state.group}\n${detail}此操作会真实发往 QQ 平台，移出/拉黑后不可撤销。`,
-      ["recall", "mute", "mute-all", "kick", "blacklist-add", "blacklist-del"].includes(action));
+    const lines = [`目标群：${state.group}`];
+    if (targetLabel) {
+      lines.push(`${targetLabel}（${targets.length} 人）：${targets.slice(0, 5).join("、")}${targets.length > 5 ? " 等" : ""}`);
+    }
+    if (action === "mute" && params.minutes) lines.push(`禁言时长：${params.minutes} 分钟`);
+    lines.push(irreversible ? "此操作会真实发往 QQ 平台，移出/拉黑后不可撤销。" : "此操作会真实发往 QQ 平台。");
+    const danger = ["recall", "mute", "kick", "blacklist-add", "blacklist-del"].includes(action)
+      || (action === "mute-all" && !!params.enable);
+    const ok = await confirmBox(`确认${label}`, lines.join("\n"), danger);
     if (!ok) return;
   }
   const j = await api("/panel/api/action", { method: "POST", body: JSON.stringify({ action, group: state.group, ...params }) });

@@ -45,6 +45,7 @@ class PanelService:
         # 首次初始化（未配置 AppID/AppSecret/面板密码）需要一次性引导令牌，防止远程抢注接管
         self._setup_lock = threading.Lock()
         self._setup_token = secrets.token_urlsafe(18) if self.setup_status()["needed"] else ""
+        self._setup_token_written = False
         self.star = StarService(cfg, store)
 
     def _session_key(self) -> bytes:
@@ -366,6 +367,9 @@ class PanelService:
 
     def setup_token(self) -> str:
         return self._setup_token
+
+    def setup_token_written(self) -> bool:
+        return self._setup_token_written
 
     def do_setup(self, body: dict) -> dict:
         """首次初始化：校验一次性引导令牌，整段在锁内执行，成功后令牌永久作废。"""

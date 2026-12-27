@@ -138,6 +138,32 @@ def check_static() -> list[str]:
                     continue
                 errs.append(f"{rel}: 内联处理器调用未定义函数 {name}() → {attr[:80]}")
 
+    # 4) 关键交互/文案契约（R5-01~R5-04 修复防回归）
+    groups_src = rel_map["js/views/groups.js"].read_text(encoding="utf-8")
+    panels_src = rel_map["js/views/panels.js"].read_text(encoding="utf-8")
+    setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
+    contracts = [
+        ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
+        ("js/views/groups.js", 'querySelector("button.btn")' not in groups_src,
+         "仍用宽泛选择器定位分页按钮（会命中首行操作按钮）"),
+        ("js/views/groups.js", "_platLoading" in groups_src, "缺少平台成员请求重入闸门"),
+        ("js/views/groups.js", "filterMembers();" in groups_src.split("export function renderPlatMembers")[-1][:400],
+         "平台成员重渲染后未恢复搜索过滤"),
+        ("js/views/groups.js", "params.enable ? \"全员禁言\" : \"解除全员禁言\"" in groups_src,
+         "解除全员禁言的确认标题未按参数区分"),
+        ("js/views/groups.js", "禁言时长：${params.minutes} 分钟" in groups_src, "禁言确认未显示时长"),
+        ("js/views/groups.js", "采集 group_openid" not in groups_src and " · union：" not in groups_src
+         and "平台成员接口未开通" not in groups_src and "平台黑名单接口权限未开放" not in groups_src,
+         "成员页仍残留内部术语文案"),
+        ("js/views/panels.js", "USER_OPENID" not in panels_src and "GROUP_OPENID" not in panels_src,
+         "指令面板仍显示 USER_OPENID/GROUP_OPENID 占位符"),
+        ("setup.html", "需要三项信息" not in setup_src and "初始化令牌与三项配置信息" in setup_src,
+         "初始化页说明与实际输入项数不一致"),
+    ]
+    for rel, ok, msg in contracts:
+        if not ok:
+            errs.append(f"{rel}: {msg}")
+
     return errs
 
 

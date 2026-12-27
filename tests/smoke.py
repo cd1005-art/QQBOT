@@ -577,7 +577,7 @@ def check_new_apis(store: Store):
         raise AssertionError("dry_run 未拦截策略写操作")
     except PermissionError:
         pass
-    assert "11253" in friendly_error(ApiError(403, 11253, "无权限"))
+    assert "权限" in friendly_error(ApiError(403, 11253, "无权限")) and "11253" not in friendly_error(ApiError(403, 11253, "无权限"))
     return "2026-12 新接口与权限事件（快照/黑名单/审批策略/dry_run）通过"
 
 

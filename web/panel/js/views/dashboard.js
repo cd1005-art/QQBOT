@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/dashboard（ES module，无构建） */
-import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261227h";
+import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20261227i";
 
 export async function viewDashboard() {
   $("#main").innerHTML = `<div class="topbar"><h1>总览</h1></div>${skeleton(6)}`;
@@ -19,7 +19,7 @@ export async function viewDashboard() {
     </div>
 
     <div class="cards">
-      ${card("群", st.groups, "已采集 openid")}
+      ${card("群", st.groups, "已采集群编号")}
       ${card("成员索引", st.members, "来自消息事件")}
       ${card("消息", st.messages, "含已撤回")}
       ${card("今日事件", st.today_events, "自然日累计")}

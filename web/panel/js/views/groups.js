@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227h";
-import { groupJoins } from "./joins.js?v=20261227h";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227i";
+import { groupJoins } from "./joins.js?v=20261227i";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -161,7 +161,7 @@ export async function groupOverview(g) {
         <div class="mono" style="color:var(--muted);font-size:11.5px;max-width:320px;text-align:right">${esc(g)}</div>
       </div>
       ${d.error ? `<div class="mt12 badge warn">${esc(d.error)}</div>` : ""}
-      ${info.owner_openid ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">群主 openid：<span class="mono">${esc(info.owner_openid)}</span>${info.owner_union_openid ? ` · union：<span class="mono">${esc(info.owner_union_openid)}</span>` : ""}</div>` : ""}
+      ${info.owner_openid ? `<div class="hint mt8" style="color:var(--muted);font-size:11.5px">群主编号：<span class="mono">${esc(info.owner_openid)}</span>${info.owner_union_openid ? ` · union：<span class="mono">${esc(info.owner_union_openid)}</span>` : ""}</div>` : ""}
       <div class="mt12 row" style="border-top:1px solid var(--line);padding-top:12px">
         <span style="font-size:12.5px;color:var(--sub)">自动处置规则</span>
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px">
@@ -266,7 +266,7 @@ export function platTable(d) {
             <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
             <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
-    ${d.next_cursor ? `<div class="hint mt8" style="color:var(--muted);font-size:12px">还有下一页成员未显示</div>` : ""}`;
+    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" onclick="loadPlatMembers('${esc(d.next_cursor)}')">加载下一页</button></div>` : ""}`;
 }
 
 export function renderPlatMembers(d) {
@@ -274,14 +274,35 @@ export function renderPlatMembers(d) {
   if (box) box.innerHTML = platTable(d);
 }
 
-export async function loadPlatMembers() {
+export async function loadPlatMembers(cursor = "") {
   const g = state.group;
   const box = $("#platbox");
-  if (box) box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">拉取中…</div>`;
-  const j = await api(`/panel/api/groups/${g}/platform-members`);
   if (!box) return;
-  if (!j.ok) { box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`; return; }
-  state.plat = { g, data: j.data || {} };
+  if (!cursor) {
+    box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">拉取中…</div>`;
+  } else {
+    const b = box.querySelector("button.btn");
+    if (b) { b.disabled = true; b.textContent = "加载中…"; }
+  }
+  const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const j = await api(`/panel/api/groups/${g}/platform-members${q}`);
+  if (!box.isConnected) return;
+  if (!j.ok) {
+    if (cursor && state.plat && state.plat.g === g) {
+      toast("加载下一页失败：" + j.error, "bad");
+      renderPlatMembers(state.plat.data);  // 恢复原按钮状态
+    } else {
+      box.innerHTML = `<div class="mt8 badge warn">${esc(j.error)}</div>`;
+    }
+    return;
+  }
+  const d = j.data || {};
+  if (cursor && state.plat && state.plat.g === g) {
+    const prev = state.plat.data || {};
+    state.plat = { g, data: { ...d, members: [...(prev.members || []), ...(d.members || [])] } };
+  } else {
+    state.plat = { g, data: d };
+  }
   renderPlatMembers(state.plat.data);
 }
 
@@ -390,7 +411,7 @@ export async function groupAnnounces(g) {
       <td style="color:var(--muted);font-size:12px">${esc(a.publish_time || "-")}</td>
       <td class="num">${a.read_count ?? 0}</td></tr>`).join("")}
   </tbody></table></div>
-  ${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多公告（next_cursor=${esc(d.next_cursor)}）</span></div>` : ""}`;
+  ${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多公告未显示</span></div>` : ""}`;
 }
 
 export async function groupBlacklist(g) {
@@ -411,7 +432,7 @@ export async function groupBlacklist(g) {
           <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
           <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button>
             <button class="btn sm" onclick="shareBlacklist('${esc(u.member_openid)}')">加入共享黑名单</button></td></tr>`).join("")}
-      </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多（next_cursor=${esc(d.next_cursor)}）</span></div>` : ""}`
+      </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多成员未显示</span></div>` : ""}`
     : `<div class="panel-b" style="border-top:1px solid var(--line)">${empty("黑名单为空")}</div>`);
 }
 
@@ -446,7 +467,11 @@ export function membersTable(rows) {
 
 export function filterMembers() {
   const q = ($("#msearch")?.value || "").trim().toLowerCase();
-  $$("#mtab tbody tr").forEach(tr => { tr.style.display = !q || tr.dataset.k.includes(q) ? "" : "none"; });
+  // 本地成员表与平台成员表一起过滤，避免“从平台拉取成员”后搜索失效
+  $$("#mtab tbody tr, #platbox tbody tr").forEach(tr => {
+    const hay = (tr.dataset.k || tr.textContent || "").toLowerCase();
+    tr.style.display = !q || hay.includes(q) ? "" : "none";
+  });
 }
 
 export const MUTE_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [43200, "30 天"]];
@@ -728,7 +753,7 @@ export async function groupPolicy(g) {
         <label class="field grow" style="margin:0;min-width:300px"><span>退群播报文案（{name} 会替换成成员昵称）</span>
           <input id="pfLeaveText" maxlength="400" value="${esc(p.leave_text || "")}" placeholder="感谢 {name} 的陪伴，江湖再见！"></label>
       </div>
-      <div class="hint mt8" style="color:var(--muted);font-size:12px">成员退群时在群内播报；昵称取群事件或本地记录，取不到时用「某位成员」，不会把 openid 发进群。</div>
+      <div class="hint mt8" style="color:var(--muted);font-size:12px">成员退群时在群内播报；昵称取群事件或本地记录，取不到时用「某位成员」，不会把成员编号发进群。</div>
     </div>
     <div class="panel-b" style="border-top:1px solid var(--line)">
       <b style="font-size:13px">入群审批模式</b>
@@ -1038,13 +1063,23 @@ export async function toggleGroupRules(enabled) {
 
 /* ---------------- 对话 ---------------- */
 
-export async function act(action, params) {
+export async function act(action, params = {}) {
   if (!state.group) return toast("请先选择群", "bad");
   const label = { send: "发送消息", "at-all": "发 @全体", recall: "撤回", mute: "禁言", unmute: "解禁",
     "mute-all": "全员禁言", kick: "移出成员", approve: "审批",
     "blacklist-add": "拉黑", "blacklist-del": "移出黑名单" }[action] || action;
+  const targetLabel = { kick: "将移出成员", mute: "将禁言成员", "blacklist-add": "将拉黑成员",
+    "blacklist-del": "将移出黑名单" }[action];
+  const raw = params.members ?? params.member;
+  const targets = Array.isArray(raw) ? raw.flatMap(x => splitList(x))
+    : (typeof raw === "string" ? splitList(raw) : []);
+  if (targetLabel && !targets.length) return toast("请填写成员编号", "bad");  // 先校验再弹确认，避免空提交
   if (action !== "send" && action !== "unmute") {
-    const ok = await confirmBox(`确认${label}`, `目标群：${state.group}\n此操作会真实发往 QQ 平台。`, ["recall", "mute", "mute-all", "kick", "blacklist-add", "blacklist-del"].includes(action));
+    const detail = targetLabel
+      ? `${targetLabel}（${targets.length} 人）：${targets.slice(0, 5).join("、")}${targets.length > 5 ? " 等" : ""}\n`
+      : "";
+    const ok = await confirmBox(`确认${label}`, `目标群：${state.group}\n${detail}此操作会真实发往 QQ 平台，移出/拉黑后不可撤销。`,
+      ["recall", "mute", "mute-all", "kick", "blacklist-add", "blacklist-del"].includes(action));
     if (!ok) return;
   }
   const j = await api("/panel/api/action", { method: "POST", body: JSON.stringify({ action, group: state.group, ...params }) });

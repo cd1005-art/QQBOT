@@ -151,6 +151,9 @@ class BotRuntime:
                              daemon=True).start()
             print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/"
                   + (f"（实例 {cfg.bot_key}）" if cfg.bot_key else ""), flush=True)
+            if self.panel_httpd.panel.setup_token():
+                print(f"[panel] 首次初始化令牌：{self.panel_httpd.panel.setup_token()}"
+                      f"（已写入 {self.panel_httpd.panel.setup_token_path()}）", flush=True)
 
     def stop(self):
         self.chat.stop()

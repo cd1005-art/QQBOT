@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import threading
 import time
 import urllib.parse
@@ -72,24 +73,37 @@ class _Handler(BaseHTTPRequestHandler):
         return self.panel.valid(self._cookie_token())
 
     def _origin_ok(self) -> bool:
-        """写请求来源校验：拒绝跨站 Origin/Referer/Sec-Fetch-Site。
+        """写请求来源校验：按同源定义比较 主机 + 生效端口 + 协议（经代理时用 X-Forwarded-Proto）。
 
-        非浏览器客户端（无这些头）放行，由后续 CSRF Token 兜底；login/setup 无 Token 时靠这里拦截跨站表单。
+        非浏览器客户端（无 Origin/Referer/Sec-Fetch-Site）放行，由 CSRF Token/初始化令牌兜底；
+        login/setup/star-check 无 Token 时靠这里拦截跨站浏览器请求。
         """
         if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
             return False
         host = (self.headers.get("Host") or "").strip().lower()
         if not host:
             return False
-        h = urllib.parse.urlsplit("//" + host)
         raw = (self.headers.get("Origin") or self.headers.get("Referer") or "").strip()
         if not raw:
             return True
-        o = urllib.parse.urlsplit(raw)
-        if not h.hostname or not o.hostname or h.hostname.lower() != o.hostname.lower():
+        try:
+            h = urllib.parse.urlsplit("//" + host)
+            o = urllib.parse.urlsplit(raw)
+            h_host = (h.hostname or "").lower()
+            o_host = (o.hostname or "").lower()
+            o_scheme = (o.scheme or "").lower()
+            if not h_host or not o_host or h_host != o_host or o_scheme not in ("http", "https"):
+                return False
+            # 期望协议：反代透传 X-Forwarded-Proto，直连面板默认 http
+            fwd = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            scheme = fwd if fwd in ("http", "https") else "http"
+            if o_scheme != scheme:
+                return False
+            h_port = h.port or (443 if scheme == "https" else 80)
+            o_port = o.port or (443 if o_scheme == "https" else 80)
+            return o_port == h_port
+        except ValueError:
             return False
-        # Host 带端口（直连面板）时端口必须一致；nginx 用 $host 转发会去掉端口，此时只比主机名
-        return not h.port or o.port == h.port
 
     def _csrf_ok(self) -> bool:
         """已登录写请求必须带与会话绑定的 X-CSRF-Token（调用前需已通过 _authed）。"""
@@ -349,7 +363,15 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/panel/api/star/check":
-            self._json({"ok": True, "data": p.star_status(force=True)})
+            # 强制检测有全局 5 秒冷却 + 单飞锁：防止无来源客户端反复触发 GitHub 分页请求
+            with self.server.star_lock:
+                now = time.time()
+                if now - self.server.star_check_at >= 5:
+                    self.server.star_check_at = now
+                    data = p.star_status(force=True)
+                else:
+                    data = p.star_status(force=False)
+            self._json({"ok": True, "data": data})
             return
 
         if path == "/panel/api/setup":
@@ -763,6 +785,9 @@ class _Server(ThreadingHTTPServer):
         # 登录防爆破状态：{ip: [最近失败时间戳]}，受 login_lock 保护
         self.login_lock = threading.Lock()
         self.login_fails: dict[str, list[float]] = {}
+        # /star/check 强制检测冷却与单飞锁
+        self.star_lock = threading.Lock()
+        self.star_check_at = 0.0
 
 
 def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
@@ -772,4 +797,16 @@ def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI
     httpd = _Server((cfg.panel_host, cfg.panel_port), _Handler, panel)
     if not cfg.panel_password:
         print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)
+    if panel.setup_token():
+        # 首次初始化令牌落盘到数据目录（0600），仅本机可读，初始化成功后由 do_setup 删除
+        try:
+            tf = panel.setup_token_path()
+            tf.parent.mkdir(parents=True, exist_ok=True)
+            tf.write_text(panel.setup_token() + "\n", encoding="utf-8")
+            try:
+                os.chmod(tf, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
     return httpd

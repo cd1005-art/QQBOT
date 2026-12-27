@@ -798,7 +798,7 @@ def main() -> int:
         # 11253 → 友好提示
         fake.fail_11253 = True
         st, j, _ = call("GET", "/panel/api/groups/G1/announces", cookie=cookie)
-        assert st == 400 and "11253" in j["error"], (st, j)
+        assert st == 400 and "权限" in j["error"] and "11253" not in j["error"], (st, j)
 
         # 策略校验：缺 strategy_id
         st, j, _ = call("POST", "/panel/api/join-strategies/execute", {}, cookie=cookie)
@@ -831,6 +831,91 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/login", {"password": "pw"},
                         extra_headers={"Origin": "http://evil.example"})
         assert st == 403 and "跨站" in j["error"], (st, j)
+
+        # 协议/端口不匹配、Origin: null、非法 Host 端口均拒绝（R4-02）
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Origin": f"http://127.0.0.1:{port + 1}"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Origin": f"https://127.0.0.1:{port}"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"},
+                        cookie=cookie, extra_headers={"Origin": "null"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        # 反代场景：Host 去端口后按 X-Forwarded-Proto 决定协议与生效端口
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"}, cookie=cookie,
+                        extra_headers={"Host": "panel.example.com", "X-Forwarded-Proto": "https",
+                                       "Origin": "https://panel.example.com"})
+        assert st == 200 and j["ok"], (st, j)
+        st, j, _ = call("POST", "/panel/api/groups/note", {"group": "G1", "note": "x"}, cookie=cookie,
+                        extra_headers={"Host": "panel.example.com", "X-Forwarded-Proto": "https",
+                                       "Origin": "https://panel.example.com:8443"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        # 非法 Host 端口不得抛异常（应正常返回 403）
+        conn_bad = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn_bad.putrequest("POST", "/panel/api/login", skip_host=True)
+        conn_bad.putheader("Host", "127.0.0.1:99999")
+        conn_bad.putheader("Origin", "http://127.0.0.1:99999")
+        conn_bad.putheader("Content-Type", "application/json")
+        body_bad = json.dumps({"password": "pw"}).encode()
+        conn_bad.putheader("Content-Length", str(len(body_bad)))
+        conn_bad.endheaders(body_bad)
+        resp_bad = conn_bad.getresponse(); resp_bad.read()
+        assert resp_bad.status == 403, resp_bad.status
+        conn_bad.close()
+
+        # 0b) 首次初始化：无令牌/错令牌不可初始化，令牌一次性且并发只成功一次（R4-01）
+        cfg3_file = Path(tmp) / "config3.toml"
+        cfg3_file.write_text("", encoding="utf-8")
+        cfg3 = Config(app_id="", app_secret="", dry_run=True, panel_password="",
+                      panel_host="127.0.0.1", panel_port=0, db_path=Path(tmp) / "t3.db",
+                      source_path=cfg3_file)
+        store3 = Store(Path(tmp) / "t3.db")
+
+        class _TokStub:
+            app_id = ""
+            app_secret = ""
+            _token = None
+
+        httpd3 = build_server(cfg3, store3, _TokStub(), fake)
+        port3 = httpd3.server_address[1]
+        threading.Thread(target=httpd3.serve_forever, daemon=True).start()
+        tok3 = httpd3.panel.setup_token()
+        assert len(tok3) >= 20, tok3
+        assert httpd3.panel.setup_token_path().read_text(encoding="utf-8").strip() == tok3
+        base3 = f"http://127.0.0.1:{port3}"
+
+        def call3(path, body, extra=None):
+            op3 = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(base3 + path, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json", **(extra or {})})
+            try:
+                with op3.open(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode())
+
+        good3 = {"setup_token": tok3, "app_id": "app3", "app_secret": "sec3", "panel_password": "pw3abc"}
+        st, j = call3("/panel/api/setup", {"app_id": "x", "app_secret": "y", "panel_password": "zzzzzz"})
+        assert st == 403 and "令牌" in j["error"], (st, j)
+        st, j = call3("/panel/api/setup", {**good3, "setup_token": "wrong-token"})
+        assert st == 403 and "令牌" in j["error"], (st, j)
+        st, j = call3("/panel/api/setup", good3, {"Origin": "http://evil.example"})
+        assert st == 403 and "跨站" in j["error"], (st, j)
+        results3: list[int] = []
+
+        def _setup_worker():
+            code, _jj = call3("/panel/api/setup", good3, {"Origin": f"http://127.0.0.1:{port3}"})
+            results3.append(code)
+
+        t1 = threading.Thread(target=_setup_worker); t2 = threading.Thread(target=_setup_worker)
+        t1.start(); t2.start(); t1.join(15); t2.join(15)
+        assert sorted(results3) == [200, 403], results3
+        assert cfg3.app_id == "app3" and cfg3.panel_password == "pw3abc", (cfg3.app_id, cfg3.panel_password)
+        assert not httpd3.panel.setup_token_path().exists()
+        st, j = call3("/panel/api/setup", good3, {"Origin": f"http://127.0.0.1:{port3}"})
+        assert st == 403 and "已完成初始化" in j["error"], (st, j)
+        httpd3.shutdown()
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

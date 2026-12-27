@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -41,6 +42,9 @@ class PanelService:
         # 不活跃清理按群互斥：面板是多线程 HTTP，两个并发请求可能对同一批成员重复移出
         self._inactive_busy: set[str] = set()
         self._inactive_lock = threading.Lock()
+        # 首次初始化（未配置 AppID/AppSecret/面板密码）需要一次性引导令牌，防止远程抢注接管
+        self._setup_lock = threading.Lock()
+        self._setup_token = secrets.token_urlsafe(18) if self.setup_status()["needed"] else ""
         self.star = StarService(cfg, store)
 
     def _session_key(self) -> bytes:
@@ -357,30 +361,51 @@ class PanelService:
         return {"needed": bool(missing), "missing": missing,
                 "sandbox": self.cfg.sandbox, "config": str(self.cfg.source_path)}
 
+    def setup_token_path(self) -> Path:
+        return Path(self.cfg.db_path).parent / "panel_setup_token.txt"
+
+    def setup_token(self) -> str:
+        return self._setup_token
+
     def do_setup(self, body: dict) -> dict:
-        if not self.setup_status()["needed"]:
-            raise PermissionError("已完成初始化，如需修改请直接编辑 config.toml")
-        app_id = (body.get("app_id") or "").strip()
-        secret = (body.get("app_secret") or "").strip()
-        password = body.get("panel_password") or ""
-        if not app_id or not secret:
-            raise ValueError("AppID 与 AppSecret 必填")
-        if len(password) < 6:
-            raise ValueError("面板密码至少 6 位")
+        """首次初始化：校验一次性引导令牌，整段在锁内执行，成功后令牌永久作废。"""
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        with self._setup_lock:
+            if not self.setup_status()["needed"]:
+                raise PermissionError("已完成初始化，如需修改请直接编辑 config.toml")
+            given = str(body.get("setup_token") or "").strip()
+            expected = self._setup_token
+            if not expected or not given or not hmac.compare_digest(given, expected):
+                raise PermissionError(
+                    "初始化令牌不正确：请查看服务端启动日志，或读取 data/panel_setup_token.txt")
+            app_id = (body.get("app_id") or "").strip()
+            secret = (body.get("app_secret") or "").strip()
+            password = body.get("panel_password") or ""
+            if not app_id or not secret:
+                raise ValueError("AppID 与 AppSecret 必填")
+            if len(password) < 6:
+                raise ValueError("面板密码至少 6 位")
 
-        cfgedit.patch_many(self.cfg.source_path, "bot",
-                           {"app_id": app_id, "app_secret": secret})
-        cfgedit.patch_many(self.cfg.source_path, "panel", {"password": password})
+            cfgedit.patch_many(self.cfg.source_path, "bot",
+                               {"app_id": app_id, "app_secret": secret})
+            cfgedit.patch_many(self.cfg.source_path, "panel", {"password": password})
 
-        # 热生效：cfg 与 token 缓存都是同一批对象，改完不用重启
-        self.cfg.app_id = app_id
-        self.cfg.app_secret = secret
-        self.cfg.panel_password = password
-        self.tokens.app_id = app_id
-        self.tokens.app_secret = secret
-        self.tokens._token = None
-        self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
-        return {"ok": True}
+            # 热生效：cfg 与 token 缓存都是同一批对象，改完不用重启
+            self.cfg.app_id = app_id
+            self.cfg.app_secret = secret
+            self.cfg.panel_password = password
+            self.tokens.app_id = app_id
+            self.tokens.app_secret = secret
+            self.tokens._token = None
+            # 令牌消费后立即失效，并删除落盘文件
+            self._setup_token = ""
+            try:
+                self.setup_token_path().unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
+            return {"ok": True}
 
     def create_rule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()

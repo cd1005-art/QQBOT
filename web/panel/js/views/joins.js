@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/joins（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20261227h";
+import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20261227i";
 
 export const SRC_LABEL = { self_apply: "主动申请", invited: "被邀请" };
 
@@ -82,7 +82,7 @@ export async function groupJoins(g, cursor = "", append = false) {
   $("#gbody").innerHTML = `
     <div class="panel-b" style="padding-bottom:0">
       <div class="row">
-        <input id="joinSearch" class="grow" placeholder="按昵称 / member_openid / 申请信息过滤" oninput="filterJoins()">
+        <input id="joinSearch" class="grow" placeholder="按昵称 / 成员编号 / 申请信息过滤" oninput="filterJoins()">
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="joinRiskOnly" style="width:auto" onchange="filterJoins()"> 只看可疑</label>
         <span class="hint" id="joinCountHint" style="color:var(--muted);font-size:12px"></span>

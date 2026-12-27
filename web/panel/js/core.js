@@ -166,7 +166,7 @@ export function who(nick, openid, fallback = "未知") {
 }
 
 export function copyText(t) {
-  navigator.clipboard?.writeText(t).then(() => toast("已复制 openid", "ok")).catch(() => {});
+  navigator.clipboard?.writeText(t).then(() => toast("已复制成员编号", "ok")).catch(() => {});
 }
 
 export function groupLabel(g) {

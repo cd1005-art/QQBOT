@@ -583,3 +583,15 @@ keep_local = false      # 是否同时落盘一份
 - R3-02：`tests/panel_http.py` 并发互斥测试新增 `lock_calls` 计数并断言 `lock_calls == [("INACT-LOCK",)]`（被拒的第二个请求不触达平台）。
 - R-02（面板全局写接口 CSRF）：`PanelService.csrf_for(token)` 由会话 Cookie 派生 `HMAC-SHA256(key, b"csrf|" + token)[:32]`（无状态，随会话过期/改密码失效）；`GET /panel/api/me` 与登录响应下发 `csrf`；`http.py` 新增 `_origin_ok()`（所有 POST 入口先校验：`Sec-Fetch-Site: cross-site` 拒绝；`Origin`/`Referer` 主机名须与 `Host` 一致，`Host` 带端口时端口也须一致；`Origin: null`/缺 Host 拒绝）与 `_csrf_ok()`（已登录 POST 必须带 `X-CSRF-Token`，常量时间比较，失败 403「CSRF 校验失败，请刷新页面后重试」）；`/panel/api/prompt/star/dismiss` 从鉴权前移到鉴权+CSRF 之后；`web/panel/js/core.js` 的 `api()` 对非 GET 请求附带 `X-CSRF-Token`，从成功响应 `data.csrf` 更新，`showLogin()` 清空。测试：`call()` 自动附带 Token；新增无 Token/错 Token/跨站 Origin/`Sec-Fetch-Site: cross-site` 均 403、`/me` 返回 Token 一致、同源+正确 Token 200、login 跨站 Origin 403。
 - 送 `R-20261227-01-r4` 复核。
+
+**R-20261227-01-r4 复核（v1.31.3，Codex CLI 只读快照，22 分钟）→ BLOCK**（0 阻断 / 1 高危 / 6 建议；UX 中 3 低 1）：R3-01 部分、R3-02 与 R-02 登录后 CSRF 主链路已实现；高危 R4-01（未初始化实例的 `/panel/api/setup` 仅靠 Origin 校验，远程普通 HTTP 客户端可抢先初始化接管，且检查与写入无互斥）；建议 R4-02（Origin 仅比主机名、未比协议/端口，非法端口抛异常）、R4-03（`/star/check` 强制检测无冷却）、R4-04（黑名单等报错仍暴露 11253）、R4-05（拉黑/移出确认框不含成员编号、空输入先弹确认）、R4-06（平台成员表不参与搜索且无下一页入口）、R4-07（黑名单分页仍显示 next_cursor、复制提示仍写 openid）；报告 `docs/独立审核/报告/R-20261227-01-r4-codex.md`。按门禁暂停部署，修复后送 r5。
+
+**R-20261227-01-r4 修复（v1.31.4，待复核）**：
+- R4-01（高危）：`PanelService` 在未初始化时生成一次性引导令牌（`secrets.token_urlsafe(18)`），落盘 `data/panel_setup_token.txt`（0600）并在启动日志打印；`do_setup()` 校验令牌（`hmac.compare_digest`）且整段在 `_setup_lock` 内执行，成功后令牌清空并删除令牌文件；`setup.html` 增加「初始化令牌」输入框；测试补：无 Origin 无令牌 403、错令牌 403、跨站 403、并发两请求持同一令牌仅一个 200 一个 403、成功后令牌文件删除且再调 403「已完成初始化」。
+- R4-02：`_origin_ok()` 改为按同源定义比较协议+主机+端口（`X-Forwarded-Proto` 决定代理后协议与默认端口），`urlsplit/port` 异常兜底返回 False；测试补异端口、异协议、`Origin: null`、代理 Host 去端口 + X-Forwarded-Proto、非法 Host 端口返回 403 不抛异常。
+- R4-03：`/star/check` 加全局 5 秒冷却 + `star_lock` 单飞锁，冷却内降级为非强制读取。
+- R4-04：`friendly_error()` 对 11253 改为「当前机器人暂未获得该功能的平台权限，请联系管理员在 QQ 开放平台开通后重试」，界面不再出现 11253；`tests/panel_http.py` 与 `tests/smoke.py` 断言同步为含「权限」且不含「11253」。
+- R4-05：`act()` 对移出/禁言/拉黑/移出黑名单先 `splitList` 校验成员编号非空（空则 toast「请填写成员编号」不再弹确认），确认框列出操作人数与前 5 个编号并注明不可撤销；`actions.py` 缺参提示改为「请填写成员编号」。
+- R4-06：`filterMembers()` 同时过滤本地成员表与平台成员表；`platTable` 下一页改为「加载下一页」按钮，`loadPlatMembers(cursor)` 携带 `cursor` 请求并合并结果，加载中禁用按钮、失败恢复并 toast。
+- R4-07：黑名单/公告分页文案去 `next_cursor`；`copyText` 提示改为「已复制成员编号」；其余页面（总览/审批策略/指令面板/共享名单/群信息）面向用户的 `openid` 字样统一改为「成员编号 / 群编号」。静态版本 `20261227h → 20261227i`。
+- 送 `R-20261227-01-r5` 复核。

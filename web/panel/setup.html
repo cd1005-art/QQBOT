@@ -51,6 +51,7 @@ html[data-theme="light"] .err{color:#b22a2a}
   <h1>初始化 QQBOT</h1>
   <p class="sub">首次启动需要三项信息，保存后立即生效，无需重启</p>
 
+  <label><span>初始化令牌（见服务端启动日志，或读取 <code>data/panel_setup_token.txt</code>）</span><input id="setupToken" placeholder="一次性令牌，初始化成功后作废" autocomplete="off"></label>
   <label><span>AppID</span><input id="appid" placeholder="开放平台 → 开发设置"></label>
   <label><span>AppSecret</span><input id="secret" type="password" placeholder="仅保存在本机 config.toml"></label>
   <label><span>面板登录密码（≥6 位）</span><input id="pwd" type="password" placeholder="用于登录本控制台"></label>
@@ -70,7 +71,8 @@ html[data-theme="light"] .err{color:#b22a2a}
 <script>
 const $ = s => document.querySelector(s);
 async function submitSetup() {
-  const body = { app_id: $("#appid").value.trim(), app_secret: $("#secret").value.trim(),
+  const body = { setup_token: $("#setupToken").value.trim(),
+                 app_id: $("#appid").value.trim(), app_secret: $("#secret").value.trim(),
                  panel_password: $("#pwd").value };
   $("#btn").disabled = true; $("#err").textContent = "";
   try {

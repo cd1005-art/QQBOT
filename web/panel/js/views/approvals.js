@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/approvals（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20261227h";
+import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20261227i";
 
 export async function viewApprovals() {
   $("#main").innerHTML = `<div class="topbar"><h1>审批策略</h1></div>${skeleton(4)}`;
@@ -15,8 +15,8 @@ export async function viewApprovals() {
     <div class="panel"><div class="panel-h">新建策略<span class="hint">白名单号码的入群申请自动审批通过；机器人需为群管理员</span></div>
       <div class="panel-b">
         <div class="row" style="flex-wrap:wrap;gap:10px">
-          <label class="field grow" style="margin:0;min-width:280px"><span>关联群 openid（多个用逗号/空格分隔）</span>
-            <input id="stGroups" placeholder="可选当前群：${esc(state.group || "先从群管理复制 openid")}"></label>
+          <label class="field grow" style="margin:0;min-width:280px"><span>关联群编号（多个用逗号/空格分隔）</span>
+            <input id="stGroups" placeholder="可选当前群：${esc(state.group || "先从群管理复制群编号")}"></label>
           <label class="field" style="margin:0;min-width:180px"><span>备注</span><input id="stRemark" placeholder="例如：老成员拉群"></label>
           <label class="field" style="margin:0;min-width:190px"><span>过期时间（可选，RFC3339）</span><input id="stExpire" placeholder="留空 = 一年后过期"></label>
           <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:18px">
@@ -28,8 +28,8 @@ export async function viewApprovals() {
             ${groups.map(x => `<option value="${esc(x.group_openid)}"${x.group_openid === state.group ? " selected" : ""}>${esc(groupLabel(x))}</option>`).join("")}
           </select>
           <button class="btn sm" onclick="pickStrategyGroup()">+ 加入关联群</button>
-          <span class="hint" style="color:var(--muted);font-size:12px">可多次点选，openid 会追加到上面的输入框</span>
-        </div>` : `<div class="hint mt8" style="color:var(--muted);font-size:12px">还没有群数据，可先从「群管理」复制 openid 粘贴到上方</div>`}
+          <span class="hint" style="color:var(--muted);font-size:12px">可多次点选，群编号会追加到上面的输入框</span>
+        </div>` : `<div class="hint mt8" style="color:var(--muted);font-size:12px">还没有群数据，可先从「群管理」复制群编号粘贴到上方</div>`}
         <div class="hint mt8" style="color:var(--muted);font-size:12px">策略为全局配置（一个机器人最多 20 个），写操作受 dry_run 硬锁约束。</div>
       </div>
     </div>
@@ -79,7 +79,7 @@ export function pickStrategyGroup() {
 
 export async function createStrategy() {
   const groups = splitList($("#stGroups").value);
-  if (!groups.length) return toast("请至少填写一个群 openid", "bad");
+  if (!groups.length) return toast("请至少填写一个群编号", "bad");
   const payload = { group_openids: groups, remark: $("#stRemark").value.trim(),
     is_enable: $("#stEnable").checked };
   const expire = $("#stExpire").value.trim();

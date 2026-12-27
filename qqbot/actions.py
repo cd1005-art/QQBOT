@@ -74,7 +74,7 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
     if name in ("mute", "unmute"):
         m = p.get("member") or ""
         if not m:
-            raise ValueError("缺少 member")
+            raise ValueError("请填写成员编号")
         if name == "mute":
             minutes = int(p.get("minutes") or 60)
             if not 1 <= minutes <= MAX_MUTE_MINUTES:
@@ -132,7 +132,7 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
         m = p.get("member") or ""
         act = p.get("op") or "approve"
         if not m:
-            raise ValueError("缺少 member")
+            raise ValueError("请填写成员编号")
         if act not in ("approve", "decline"):
             raise ValueError("op 只能是 approve 或 decline")
         join_request_id = p.get("join_request_id") or None
@@ -150,7 +150,7 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
         members = p.get("members") or ([p["member"]] if p.get("member") else [])
         members = [str(x).strip() for x in members if str(x).strip()]
         if not members:
-            raise ValueError("缺少 member 或 members")
+            raise ValueError("请填写成员编号")
         st, data = api.kick_members(g, members, bool(p.get("blacklist")))
         store.log_action("kick", g, ",".join(members),
                          json.dumps({"blacklist": bool(p.get("blacklist"))}),
@@ -163,7 +163,7 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
             raw = re.split(r"[\s,，;；]+", raw)
         members = [str(m).strip() for m in raw if str(m).strip()]
         if not members:
-            raise ValueError("缺少 member 或 members")
+            raise ValueError("请填写成员编号")
         if len(members) > 20:
             raise ValueError("单次最多 20 个成员")
         op = "add" if name == "blacklist-add" else "del"

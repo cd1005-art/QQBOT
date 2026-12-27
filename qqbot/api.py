@@ -365,7 +365,7 @@ ERR_NO_PERMISSION = 11253
 
 
 def friendly_error(exc: ApiError) -> str:
-    """11253 是平台白名单灰度，给出可操作的提示而不是裸 HTTP 码。"""
+    """11253 是平台白名单灰度：转成面向管理员的说明，不向界面暴露内部错误码。"""
     if exc.code == ERR_NO_PERMISSION:
-        return f"接口需平台开通权限（11253，仅白名单机器人可用）：{exc.message}"
+        return "当前机器人暂未获得该功能的平台权限，请联系管理员在 QQ 开放平台开通后重试"
     return str(exc)

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/sharedlists（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261227h";
+import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261227i";
 
 export async function viewSharedLists() {
   $("#main").innerHTML = `<div class="topbar"><h1>共享名单</h1><span class="sp"></span>
@@ -12,13 +12,13 @@ export async function viewSharedLists() {
             <option value="blacklist">共享黑名单</option>
             <option value="whitelist">白名单豁免</option></select>
           <select id="slGroup" class="grow"><option value="">全部群（所有群生效）</option></select>
-          <input id="slMember" class="grow" placeholder="member_openid">
+          <input id="slMember" class="grow" placeholder="成员编号">
           <input id="slNote" style="width:180px" placeholder="备注（可选）">
           <button class="btn pri" onclick="addSharedList()">添加</button>
         </div>
         <div class="hint mt8" style="color:var(--muted);font-size:12px">
           共享黑名单：命中成员的入群申请自动拒绝，若已在群内则进群即移出，且跳过规则与欢迎。
-          白名单豁免：跳过入群验证、规则处置与入群审批（直接通过）。留空群 openid 表示对所有群生效。</div>
+          白名单豁免：跳过入群验证、规则处置与入群审批（直接通过）。留空群编号表示对所有群生效。</div>
       </div>
       <div class="panel-b" id="slBox" style="border-top:1px solid var(--line)">${skeleton(3)}</div>
     </div>`;
@@ -45,7 +45,7 @@ export async function loadSharedLists() {
   if (!rows.length) { box.innerHTML = empty("暂无共享名单", "可在上方添加成员，或从群黑名单页一键加入"); return; }
   box.innerHTML = `<table><thead><tr>
       <th style="width:110px">类型</th><th style="width:180px">生效范围</th>
-      <th>member_openid</th><th>备注</th><th style="width:150px">添加时间</th><th style="width:80px">操作</th>
+      <th>成员编号</th><th>备注</th><th style="width:150px">添加时间</th><th style="width:80px">操作</th>
     </tr></thead><tbody>
     ${rows.map(r => `<tr>
       <td><span class="badge ${r.kind === "blacklist" ? "bad" : "ok"}">${r.kind === "blacklist" ? "黑名单" : "白名单"}</span></td>
@@ -62,7 +62,7 @@ export async function addSharedList() {
   const group = (($("#slGroup") || {}).value || "").trim();
   const member = (($("#slMember") || {}).value || "").trim();
   const note = (($("#slNote") || {}).value || "").trim();
-  if (!member) { toast("请填写 member_openid", "warn"); return; }
+  if (!member) { toast("请填写成员编号", "warn"); return; }
   const j = await api("/panel/api/shared-lists/add", {
     method: "POST", body: JSON.stringify({ kind, group, member, note }),
   });

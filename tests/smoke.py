@@ -76,6 +76,14 @@ def check_cron():
     assert not match("*/30 * * * *", datetime(2026, 11, 8, 10, 31))
     nxt = next_after("0 9 * * *", datetime(2026, 11, 8, 10, 0))
     assert nxt is not None and datetime.fromtimestamp(nxt).hour == 9
+    # 周日写 7（文档说接受）：单值、区间都要能解析，5-7 = 周五/六/日
+    assert parse("0 9 * * 7")[4] == {0}
+    assert parse("0 9 * * 5-7")[4] == {5, 6, 0}
+    assert match("0 9 * * 7", datetime(2026, 11, 8, 9, 0))       # 周日
+    assert match("0 9 * * 5-7", datetime(2026, 11, 8, 9, 0))
+    # 闰日任务：下一次约 4 年后也要算得出
+    leap = next_after("0 0 29 2 *", datetime(2028, 3, 1))
+    assert leap is not None and datetime.fromtimestamp(leap) == datetime(2032, 2, 29), leap
     try:
         parse("bad")
         raise AssertionError("非法 cron 应当抛错")
@@ -189,7 +197,40 @@ def check_schedules(store: Store):
     store.set_schedule_enabled(sid, False)
     assert not [r for r in store.due_schedules(10) if r["id"] == sid], "停用后不应到期"
     store.aggregate_hours(48)
-    return "定时任务存取 / 到期判定 / 指标聚合 通过"
+
+    # 毒记录隔离：某群抛非 ApiError 时，后面的群照发、任务照常收尾不重跑
+    from qqbot.scheduler import Scheduler
+    sent = []
+
+    class FAPI:
+        def send_message(self, group, text):
+            if group == "BAD":
+                raise RuntimeError("boom")
+            sent.append(group)
+            return 200, {}
+
+        def unmute_member(self, group, member):
+            if group == "BAD":
+                raise RuntimeError("boom")
+            sent.append(("unmute", group))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False)
+    sched = Scheduler(cfg, store, FAPI())
+    sid2 = store.add_schedule("毒记录测试", "0 9 * * *", "hi", groups='["G1","BAD","G2"]')
+    row = [dict(r) for r in store.list_schedules() if r["id"] == sid2][0]
+    sched._execute(row)
+    assert sent == ["G1", "G2"], sent
+    row2 = [dict(r) for r in store.list_schedules() if r["id"] == sid2][0]
+    assert row2["next_run"] and "成功 2 / 失败 1" in (row2["last_result"] or ""), row2
+
+    # 解禁同理：一条毒记录不堵后面的
+    import time as _time
+    store.add_mute("BAD", "M1", 1, source="test")
+    store.add_mute("G9", "M2", 1, source="test")
+    sched._release_mutes(int(_time.time()) + 3600)
+    assert ("unmute", "G9") in sent, sent
+    return "定时任务存取 / 到期判定 / 指标聚合 / 毒记录隔离 通过"
 
 
 def check_chat(store: Store):

@@ -25,7 +25,7 @@ from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
 
-RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
+RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]  # 周字段接受 7=周日，parse 里归一为 0
 
 
 class CronError(ValueError):
@@ -66,13 +66,12 @@ def parse(expr: str) -> list[set[int]]:
     if len(fields) != 5:
         raise CronError(f"cron 需要 5 段，收到 {len(fields)} 段")
     sets = []
-    for text, (lo, hi) in zip(fields, RANGES):
+    for i, (text, (lo, hi)) in enumerate(zip(fields, RANGES)):
         s = _parse_field(text, lo, hi)
-        if hi == 6:
-            # 周日既写 0 也写 7
-            if 7 in s:
-                s.discard(7)
-                s.add(0)
+        if i == 4 and 7 in s:
+            # 周日既写 0 也写 7（5-7 即周五、周六、周日）
+            s.discard(7)
+            s.add(0)
         sets.append(s)
     return sets
 
@@ -86,8 +85,12 @@ def match(expr: str, dt: datetime) -> bool:
             and dt.month in mon and (dt.weekday() + 1) % 7 in dow)
 
 
-def next_after(expr: str, base: datetime | None = None, limit_days: int = 400) -> int | None:
-    """返回下一次执行的时间戳；解析失败或无解返回 None。"""
+def next_after(expr: str, base: datetime | None = None, limit_days: int = 1830) -> int | None:
+    """返回下一次执行的时间戳；解析失败或无解返回 None。
+
+    上限 5 年：闰日任务（0 0 29 2 *）下一次最远约 4 年后，
+    400 天会算不出、任务建好就永不执行。按天跳步避免逐分钟扫 5 年。
+    """
     try:
         m, h, dom, mon, dow = parse(expr)
     except CronError:
@@ -95,8 +98,10 @@ def next_after(expr: str, base: datetime | None = None, limit_days: int = 400) -
     cur = (base or datetime.now()).replace(second=0, microsecond=0) + timedelta(minutes=1)
     end = cur + timedelta(days=limit_days)
     while cur < end:
-        if (cur.minute in m and cur.hour in h and cur.day in dom
-                and cur.month in mon and (cur.weekday() + 1) % 7 in dow):
+        if cur.month not in mon or cur.day not in dom or (cur.weekday() + 1) % 7 not in dow:
+            cur = (cur + timedelta(days=1)).replace(hour=0, minute=0)
+            continue
+        if cur.minute in m and cur.hour in h:
             return int(cur.timestamp())
         cur += timedelta(minutes=1)
     return None
@@ -142,7 +147,10 @@ class Scheduler:
             self.store.aggregate_hours(48)
 
         for row in self.store.due_schedules(int(now)):
-            self._execute(dict(row))
+            try:
+                self._execute(dict(row))
+            except Exception as exc:  # 单个任务失败不能堵住后面的任务和解禁
+                print(f"[sched] 任务「{row['name']}」执行失败: {type(exc).__name__}: {exc}", flush=True)
         self._release_mutes(int(now))
         self._auto_cleanup(now)
 
@@ -182,11 +190,13 @@ class Scheduler:
                                       True, f"HTTP {st}")
                 print(f"[sched] 自动解禁 群={m['group_openid'][:8]}… 成员={m['member_openid'][:8]}… HTTP {st}",
                       flush=True)
-            except ApiError as exc:
-                # 失败保留 done=0，下一轮 tick 重试
+            except Exception as exc:
+                # 失败保留 done=0，下一轮 tick 重试；逐条捕获，
+                # 一条毒记录不能堵住后面所有到期解禁
+                detail = f"{exc.code} {exc.message}" if isinstance(exc, ApiError) else f"{type(exc).__name__}: {exc}"
                 self.store.log_action("auto-unmute", m["group_openid"], m["member_openid"],
                                       json.dumps({"minutes": m["minutes"], "source": m["source"]}),
-                                      False, f"{exc.code} {exc.message}")
+                                      False, detail)
                 print(f"[sched] 自动解禁失败 群={m['group_openid'][:8]}…: {exc}", flush=True)
 
     def _execute(self, row: dict):
@@ -212,10 +222,13 @@ class Scheduler:
                 self.store.log_action("schedule", g, None,
                                       json.dumps({"name": row["name"]}, ensure_ascii=False),
                                       True, "HTTP 200")
-            except ApiError as exc:
+            except Exception as exc:
+                # 逐群捕获：只抓 ApiError 时，某群抛其他异常会让后面群不发、
+                # finish_schedule 不执行，任务每 20 秒重跑、已发群被重复群发
                 fail += 1
+                detail = f"{exc.code} {exc.message}" if isinstance(exc, ApiError) else f"{type(exc).__name__}: {exc}"
                 self.store.log_action("schedule", g, None,
                                       json.dumps({"name": row["name"]}, ensure_ascii=False),
-                                      False, f"{exc.code} {exc.message}")
+                                      False, detail)
         self.store.finish_schedule(row["id"], nxt, f"成功 {ok} / 失败 {fail}")
         print(f"[sched] 「{row['name']}」执行完成 成功{ok} 失败{fail}", flush=True)

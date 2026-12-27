@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227a";
-import { groupJoins } from "./joins.js?v=20261227a";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, state, toast, ts, who, $, $$ } from "../core.js?v=20261227b";
+import { groupJoins } from "./joins.js?v=20261227b";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -240,13 +240,25 @@ export async function groupBlacklist(g) {
   const d = j.data || {}, users = d.users || [];
   $("#gbody").innerHTML = head + (users.length
     ? `<div class="flush" style="border-top:1px solid var(--line)"><table><thead><tr>
-        <th style="width:200px">成员</th><th>member_openid</th><th style="width:170px">拉黑时间</th><th style="width:110px">操作</th></tr></thead><tbody>
+        <th style="width:200px">成员</th><th>member_openid</th><th style="width:170px">拉黑时间</th><th style="width:230px">操作</th></tr></thead><tbody>
         ${users.map(u => `<tr><td>${who(u.username, u.member_openid)}${u.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(u.member_openid)}</td>
           <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
-          <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button></td></tr>`).join("")}
+          <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button>
+            <button class="btn sm" onclick="shareBlacklist('${esc(u.member_openid)}')">加入共享黑名单</button></td></tr>`).join("")}
       </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多（next_cursor=${esc(d.next_cursor)}）</span></div>` : ""}`
     : `<div class="panel-b" style="border-top:1px solid var(--line)">${empty("黑名单为空")}</div>`);
+}
+
+/* 把群黑名单成员加入「共享黑名单」（接口层只增不调平台，dry_run 无关） */
+export async function shareBlacklist(member) {
+  if (!member) return;
+  const j = await api("/panel/api/shared-lists/add", {
+    method: "POST",
+    body: JSON.stringify({ kind: "blacklist", group: state.group, member, note: "来自群黑名单" }),
+  });
+  if (j.ok) toast("已加入共享黑名单", "ok");
+  else toast(`加入失败：${j.error}`, "bad");
 }
 
 export function membersTable(rows) {

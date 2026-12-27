@@ -1,39 +1,42 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261227a";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227a";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261227a";
-import { viewGroups } from "./js/views/groups.js?v=20261227a";
-import { viewChat } from "./js/views/chat.js?v=20261227a";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227a";
-import { viewSettings } from "./js/views/settings.js?v=20261227a";
-import { viewRules } from "./js/views/rules.js?v=20261227a";
-import { viewSchedules } from "./js/views/schedules.js?v=20261227a";
-import { viewPanels } from "./js/views/panels.js?v=20261227a";
-import { viewApprovals } from "./js/views/approvals.js?v=20261227a";
-import { viewReviews } from "./js/views/reviews.js?v=20261227a";
-import { viewGallery } from "./js/views/gallery.js?v=20261227a";
-import * as dashboard from "./js/views/dashboard.js?v=20261227a";
-import * as groups from "./js/views/groups.js?v=20261227a";
-import * as joins from "./js/views/joins.js?v=20261227a";
-import * as chat from "./js/views/chat.js?v=20261227a";
-import * as events from "./js/views/events.js?v=20261227a";
-import * as settings from "./js/views/settings.js?v=20261227a";
-import * as rules from "./js/views/rules.js?v=20261227a";
-import * as schedules from "./js/views/schedules.js?v=20261227a";
-import * as panels from "./js/views/panels.js?v=20261227a";
-import * as approvals from "./js/views/approvals.js?v=20261227a";
-import * as reviews from "./js/views/reviews.js?v=20261227a";
-import * as gallery from "./js/views/gallery.js?v=20261227a";
+import * as core from "./js/core.js?v=20261227b";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227b";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261227b";
+import { viewGroups } from "./js/views/groups.js?v=20261227b";
+import { viewChat } from "./js/views/chat.js?v=20261227b";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227b";
+import { viewSettings } from "./js/views/settings.js?v=20261227b";
+import { viewRules } from "./js/views/rules.js?v=20261227b";
+import { viewSchedules } from "./js/views/schedules.js?v=20261227b";
+import { viewPanels } from "./js/views/panels.js?v=20261227b";
+import { viewApprovals } from "./js/views/approvals.js?v=20261227b";
+import { viewReviews } from "./js/views/reviews.js?v=20261227b";
+import { viewGallery } from "./js/views/gallery.js?v=20261227b";
+import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227b";
+import * as dashboard from "./js/views/dashboard.js?v=20261227b";
+import * as groups from "./js/views/groups.js?v=20261227b";
+import * as joins from "./js/views/joins.js?v=20261227b";
+import * as chat from "./js/views/chat.js?v=20261227b";
+import * as events from "./js/views/events.js?v=20261227b";
+import * as settings from "./js/views/settings.js?v=20261227b";
+import * as rules from "./js/views/rules.js?v=20261227b";
+import * as schedules from "./js/views/schedules.js?v=20261227b";
+import * as panels from "./js/views/panels.js?v=20261227b";
+import * as approvals from "./js/views/approvals.js?v=20261227b";
+import * as reviews from "./js/views/reviews.js?v=20261227b";
+import * as gallery from "./js/views/gallery.js?v=20261227b";
+import * as sharedlists from "./js/views/sharedlists.js?v=20261227b";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
-Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery);
+Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
 
 export const ROUTES = [
   { id: "dashboard", name: "总览", ico: "▦" },
   { id: "groups", name: "群管理", ico: "◉" },
   { id: "reviews", name: "待复核", ico: "⚖" },
   { id: "gallery", name: "图片归档", ico: "▧" },
+  { id: "sharedlists", name: "共享名单", ico: "⛨" },
   { id: "approvals", name: "审批策略", ico: "☑" },
   { id: "panels", name: "指令面板", ico: "▤" },
   { id: "rules", name: "规则", ico: "⚑" },
@@ -54,7 +57,7 @@ export async function route() {
   $$("#nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === `#/${id}`));
   if (state.timer) { clearInterval(state.timer); state.timer = null; }
   const fn = { dashboard: viewDashboard, groups: viewGroups, reviews: viewReviews,
-    gallery: viewGallery, approvals: viewApprovals, panels: viewPanels, rules: viewRules,
+    gallery: viewGallery, sharedlists: viewSharedLists, approvals: viewApprovals, panels: viewPanels, rules: viewRules,
     schedules: viewSchedules, chat: viewChat, events: viewEvents,
     audit: viewAudit, settings: viewSettings }[id];
   await (fn || viewDashboard)();

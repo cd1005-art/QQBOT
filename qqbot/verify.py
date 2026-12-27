@@ -22,6 +22,7 @@ import secrets
 import threading
 import time
 
+from .actions import run_group_action
 from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
@@ -115,10 +116,37 @@ class VerifyEngine:
             st, _ = self.api.send_message(group, "【新成员验证】" + text)
             return st
 
+    def _kick_blacklisted(self, group: str, member: str):
+        """共享黑名单成员入群：立即移出。
+
+        走 actions.run_group_action("kick") 而不是直调 API：dry_run 硬锁、allowed_groups、
+        权限前置校验与审计口径都与面板/规则处置一致，避免出现绕过护栏的第二条写路径。
+        """
+        payload = json.dumps({"members": [member], "source": "shared-blacklist"},
+                             ensure_ascii=False)
+        try:
+            run_group_action(self.cfg, self.store, self.api, "kick",
+                             {"group": group, "members": [member], "blacklist": False})
+            self.store.log_action("blacklist-kick", group, member, payload, True, "已移出（共享黑名单）")
+            print(f"[verify] 黑名单移出 群={group[:8]}… 成员={member[:8]}…", flush=True)
+        except (ApiError, PermissionError, ValueError) as exc:
+            self.store.log_action("blacklist-kick", group, member, payload, False,
+                                  f"{type(exc).__name__}: {exc}")
+            print(f"[verify] 黑名单移出失败 群={group[:8]}…: {exc}", flush=True)
+
     def _handle_add(self, data: dict):
         group = data.get("group_openid") or ""
         member = self._member_of(data)
         if not group or not member or data.get("bot") is True:
+            return
+        # 共享黑名单：进群即移出（不进入验证流程）
+        if self.store.is_blacklisted(group, member):
+            self._kick_blacklisted(group, member)
+            return
+        # 白名单豁免：跳过入群验证
+        if self.store.is_whitelisted(group, member):
+            self.store.log_action("verify-exempt", group, member, "{}", True, "白名单豁免验证")
+            print(f"[verify] 白名单豁免 群={group[:8]}… 成员={member[:8]}…", flush=True)
             return
         policy = self.store.get_group_policy(group)
         mode = policy.get("verify_mode") or "none"

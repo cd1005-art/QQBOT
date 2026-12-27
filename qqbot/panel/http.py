@@ -235,6 +235,8 @@ class _Handler(BaseHTTPRequestHandler):
                     int(qs.get("limit", ["100"])[0]))})
             elif path == "/panel/api/batchaudit":
                 self._json({"ok": True, "data": p.batchaudit_settings()})
+            elif path == "/panel/api/shared-lists":
+                self._json({"ok": True, "data": p.shared_lists()})
             elif path == "/panel/api/textmod":
                 self._json({"ok": True, "data": p.textmod_settings()})
             elif path == "/panel/api/vision":
@@ -463,6 +465,20 @@ class _Handler(BaseHTTPRequestHandler):
             p.store.delete_schedule(int(body.get("id") or 0))
             p.store.log_action("schedule-del", None, str(body.get("id")), "{}", True, "deleted")
             self._json({"ok": True})
+            return
+
+        if path == "/panel/api/shared-lists/add":
+            try:
+                self._json({"ok": True, "data": p.shared_list_add(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/shared-lists/del":
+            try:
+                self._json({"ok": True, "data": p.shared_list_del(self._body())})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/groups/auto-rules/batch":

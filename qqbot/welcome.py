@@ -63,6 +63,9 @@ class WelcomeEngine:
             return
         if data.get("bot") is True:
             return
+        # 共享黑名单成员会被立即移出，不发欢迎（避免刚欢迎就踢的割裂）
+        if self.store.is_blacklisted(group, member):
+            return
         policy = self.store.get_group_policy(group)
         if not policy.get("welcome_enabled"):
             return

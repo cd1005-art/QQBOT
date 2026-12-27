@@ -531,7 +531,7 @@ keep_local = false      # 是否同时落盘一份
 | **警告（warn）与阶梯处罚**：累计违规次数 1 次提醒 → 2 次禁言 → 3 次踢出，理由存档、成员画像可查历史警告 | 中高 | 高：新增 warnings 表 + 规则/审核引擎接入 | 处置记录有，但无累计次数/阶梯策略 | groupmaster、group_guard |
 | **LLM 自然语言群管工具**：@机器人说「把 xxx 禁言 10 分钟 / 撤回刚才」，模型调用受控工具（仅管理员可用、dry_run、白名单、审计） | 中高 | 中：OpenAI tools/function calling + 现有 actions 守卫 | 对话仅问答，不执行群管动作 | CyreneLian、groupmaster、group_guard |
 | **入群申请按钮/引用审批**：审批通知带「同意/拒绝（可填理由）」按钮或引用回复审批，管理员点按钮即处理 | 中 | 中高：已有 INTERACTION_CREATE / 引用解析 | ✅ 已做（2026-12-27，v1.27.0：群内按钮审批通知，同意/拒绝） | yun474 |
-| **多群共享黑名单 / 白名单豁免**：黑名单用户跨群自动拒绝/进群即踢；白名单成员豁免规则与验证 | 中 | 中：本地表 + joinflow/verify/rules 联动；平台黑名单 API 仍 11253 | 仅平台入群黑名单（受白名单限制）与白名单 allowed_groups | CyreneLian、yenai |
+| **多群共享黑名单 / 白名单豁免**：黑名单用户跨群自动拒绝/进群即踢；白名单成员豁免规则与验证 | 中 | 中：本地表 + joinflow/verify/rules 联动；平台黑名单 API 仍 11253 | ✅ 已做（2026-12-27，v1.28.0：`shared_lists` 表 + 面板「共享名单」） | CyreneLian、yenai |
 | **退群播报 / 进退群通知** | 低中 | 高：已有 GROUP_MEMBER_REMOVE 事件 | 只有入群欢迎 | yun474、groupmaster |
 | **不活跃成员清理** | 低中 | 低：完整成员列表需 11253，只能基于本地活跃成员 | 未做 | CyreneLian、yenai |
 | **词云 / 发言榜 / 签到打卡** | 低 | 高（本地消息聚合） | 已有 TOP5 活跃成员，无词云/签到 | zhenxun_bot 生态 |

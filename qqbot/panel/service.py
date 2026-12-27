@@ -964,6 +964,48 @@ class PanelService:
                               json.dumps(patch, ensure_ascii=False), True, "saved")
         return self.group_policy(g)
 
+    # ---------------- 多群共享黑名单 / 白名单豁免 ----------------
+
+    def shared_lists(self) -> list[dict]:
+        rows = [dict(r) for r in self.store.list_shared_lists()]
+        groups = {r["group_openid"]: dict(r) for r in self.store.list_groups()}
+        for r in rows:
+            g = groups.get(r.get("group_openid") or "")
+            r["group_name"] = (g or {}).get("title") or ""
+        return rows
+
+    def shared_list_add(self, body: dict) -> dict:
+        """新增名单项：kind=blacklist|whitelist，group 为空表示全部群。"""
+        kind = str(body.get("kind") or "")
+        if kind not in ("blacklist", "whitelist"):
+            raise ValueError("kind 只能是 blacklist 或 whitelist")
+        member = str(body.get("member") or "").strip()
+        if not member:
+            raise ValueError("请填写 member_openid")
+        if len(member) > 128:
+            raise ValueError("member_openid 过长")
+        group = str(body.get("group") or "").strip()
+        note = str(body.get("note") or "").strip()[:200]
+        self.store.add_shared_list(kind, member, group, note, "panel")
+        self.store.log_action("shared-list-add", group or None, member,
+                              json.dumps({"kind": kind, "group": group, "note": note},
+                                         ensure_ascii=False), True, "added")
+        return {"kind": kind, "member": member, "group": group}
+
+    def shared_list_del(self, body: dict) -> dict:
+        kind = str(body.get("kind") or "")
+        if kind not in ("blacklist", "whitelist"):
+            raise ValueError("kind 只能是 blacklist 或 whitelist")
+        member = str(body.get("member") or "").strip()
+        if not member:
+            raise ValueError("请填写 member_openid")
+        group = str(body.get("group") or "").strip()
+        n = self.store.remove_shared_list(kind, member, group)
+        self.store.log_action("shared-list-del", group or None, member,
+                              json.dumps({"kind": kind, "group": group}, ensure_ascii=False),
+                              n > 0, f"removed={n}")
+        return {"removed": n}
+
     def batch_auto_rules(self, body: dict) -> dict:
         """多群批量开启/关闭自动处置（group_settings.auto_rules）。"""
         raw = body.get("groups") or []

@@ -395,6 +395,33 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/batchaudit", {"interval": 5}, cookie=cookie)
         assert st == 400, (st, j)
 
+        # 共享名单：增删查、范围区分（全部群 / 指定群）、参数校验
+        st, j, _ = call("GET", "/panel/api/shared-lists", cookie=cookie)
+        assert st == 200 and j["data"] == [], (st, j)
+        st, j, _ = call("POST", "/panel/api/shared-lists/add", {
+            "kind": "blacklist", "group": "", "member": "SL-1", "note": "全群"}, cookie=cookie)
+        assert st == 200 and j["data"]["member"] == "SL-1", (st, j)
+        st, j, _ = call("POST", "/panel/api/shared-lists/add", {
+            "kind": "whitelist", "group": "G1", "member": "SL-2", "note": "仅 G1"}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("POST", "/panel/api/shared-lists/add", {
+            "kind": "bogus", "member": "SL-3"}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/shared-lists/add", {
+            "kind": "blacklist", "member": ""}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("GET", "/panel/api/shared-lists", cookie=cookie)
+        items = j.get("data") or []
+        assert st == 200 and len(items) == 2, (st, j)
+        assert any(i["member_openid"] == "SL-1" and i["group_openid"] == "" for i in items), items
+        assert any(i["member_openid"] == "SL-2" and i["group_openid"] == "G1" for i in items), items
+        assert store.is_blacklisted("G1", "SL-1") and store.is_whitelisted("G1", "SL-2")
+        st, j, _ = call("POST", "/panel/api/shared-lists/del", {
+            "kind": "whitelist", "group": "G1", "member": "SL-2"}, cookie=cookie)
+        assert st == 200 and j["data"]["removed"] == 1, (st, j)
+        st, j, _ = call("GET", "/panel/api/shared-lists", cookie=cookie)
+        assert len(j["data"]) == 1, j
+
         # 多群批量自动处置开关：去重生效、状态写入 group_settings
         st, j, _ = call("POST", "/panel/api/groups/auto-rules/batch", {
             "groups": ["G1", "G2", "G1"], "enabled": False}, cookie=cookie)

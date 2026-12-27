@@ -102,13 +102,25 @@ class JoinEngine:
         member = data.get("member_openid") or ""
         if not group or not member:
             return
+        jr = data.get("join_request_id") or ""
+
+        # 共享黑名单优先于任何群策略：命中直接拒绝申请（白名单豁免则不在此列）
+        if self.store.is_blacklisted(group, member):
+            self._auto_act(group, member, jr, "decline", "共享黑名单",
+                           "blacklist-join", "已自动拒绝（共享黑名单）", reject_reason="黑名单")
+            return
+        # 白名单豁免：跳过人工审批/风险提示，直接通过
+        if self.store.is_whitelisted(group, member):
+            self._auto_act(group, member, jr, "approve", "白名单豁免",
+                           "join-whitelist", "白名单豁免，自动通过")
+            return
+
         policy = self.store.get_group_policy(group)
         approval = policy.get("join_approval") or "manual"
         notify = bool(int(policy.get("join_approve_notify") or 0))
         if approval != "auto" and not notify:
             return
 
-        jr = data.get("join_request_id") or ""
         risk = (str(data.get("risk_tips") or "")).strip()
         is_bot = bool(data.get("bot"))
         payload = json.dumps({"join_request_id": jr, "risk_tips": risk, "bot": is_bot},
@@ -139,6 +151,28 @@ class JoinEngine:
         if notify:
             self._send_notice(group, member, jr, risk, is_bot,
                               name=str(data.get("username") or "").strip(), policy=policy)
+
+    def _auto_act(self, group: str, member: str, jr: str, op: str, reason: str,
+                  audit_action: str, note: str, reject_reason: str | None = None):
+        """按名单自动审批（approve/decline）：复用 actions 守卫（dry_run / allowed_groups / 审计）。"""
+        payload = json.dumps({"join_request_id": jr, "op": op, "reason": reason},
+                             ensure_ascii=False)
+        if self.cfg.dry_run:
+            self.store.log_action(audit_action, group, member, payload, False,
+                                  "dry_run 锁定，未自动处理")
+            return
+        params: dict = {"group": group, "member": member, "op": op,
+                        "join_request_id": jr or None}
+        if reject_reason:
+            params["reject_reason"] = reject_reason
+        try:
+            run_group_action(self.cfg, self.store, self.api, "approve", params)
+            self.store.log_action(audit_action, group, member, payload, True, note)
+            print(f"[join] {note} 群={group[:8]}… 成员={member[:8]}…", flush=True)
+        except (ApiError, PermissionError, ValueError) as exc:
+            self.store.log_action(audit_action, group, member, payload, False,
+                                  f"{type(exc).__name__}: {exc}")
+            print(f"[join] {note}失败 群={group[:8]}…: {exc}", flush=True)
 
     def _send_notice(self, group: str, member: str, jr: str, risk: str, is_bot: bool,
                      name: str, policy: dict):

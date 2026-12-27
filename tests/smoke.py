@@ -365,6 +365,129 @@ def check_send_at():
     return "@ 回复使用 markdown + qqbot-at-user 通过"
 
 
+def check_shared_lists(store: Store):
+    """多群共享黑名单与白名单豁免：存储 / 入群拒绝 / 审批豁免 / 验证豁免 / 进群即踢 / 规则豁免 / 欢迎跳过 / dry_run。"""
+    from qqbot.joinflow import JoinEngine
+    from qqbot.verify import VerifyEngine
+    from qqbot.welcome import WelcomeEngine
+
+    class SAPI:
+        def __init__(self):
+            self.calls = []
+
+        def approval_join(self, group, member, action="approve", join_request_id=None, **kw):
+            self.calls.append(("approval", group, member, action, join_request_id, kw.get("reject_reason")))
+            return 200, {}
+
+        def kick_members(self, group, members, blacklist=False):
+            self.calls.append(("kick", group, tuple(members), blacklist))
+            return 200, {}
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1):
+            self.calls.append(("send", group, text))
+            return 200, {}
+
+        def send_buttons(self, group, md, buttons, msg_id=None, event_id=None, msg_seq=1):
+            self.calls.append(("buttons", group))
+            return 200, {}
+
+        def send_message_at(self, group, content, member, **kw):
+            self.calls.append(("send_at", group, member))
+            return 200, {}
+
+        def respond_interaction(self, iid, code=0):
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = SAPI()
+
+    # --- 存储层：同 kind+群+成员 幂等更新；群范围过滤（全部群 + 本群）---
+    store.add_shared_list("blacklist", "SB1", "", "全群拉黑", "test")
+    store.add_shared_list("blacklist", "SB1", "", "更新备注", "test")
+    assert len(store.list_shared_lists("blacklist", "G-SL")) == 1, "重复写入应更新而非新增"
+    assert store.list_shared_lists("blacklist", "G-SL")[0]["note"] == "更新备注"
+    store.add_shared_list("blacklist", "SB2", "G-SL", "仅本群", "test")
+    assert store.is_blacklisted("G-SL", "SB1") and store.is_blacklisted("G-OTHER", "SB1")
+    assert store.is_blacklisted("G-SL", "SB2") and not store.is_blacklisted("G-OTHER", "SB2")
+    assert not store.is_blacklisted("G-SL", "NOBODY")
+    assert len(store.list_shared_lists("blacklist", "G-SL")) == 2
+    assert len(store.list_shared_lists("blacklist", "G-OTHER")) == 1
+
+    # --- 入群申请：黑名单直接拒绝（不进入人工通知）---
+    je = JoinEngine(cfg, store, api)
+    store.update_group_policy("G-SL", {"join_approval": "manual", "join_approve_notify": 1})
+    api.calls.clear()
+    je.handle_join_request({"group_openid": "G-SL", "member_openid": "SB1",
+                            "join_request_id": "JR-B1"})
+    assert ("approval", "G-SL", "SB1", "decline", "JR-B1", "黑名单") in api.calls, api.calls
+    assert not [c for c in api.calls if c[0] == "buttons"], "黑名单不应再发审批按钮"
+
+    # --- 白名单豁免：跳过人工审批，直接通过 ---
+    store.add_shared_list("whitelist", "SW1", "G-SL", "VVIP", "test")
+    api.calls.clear()
+    je.handle_join_request({"group_openid": "G-SL", "member_openid": "SW1",
+                            "join_request_id": "JR-W1"})
+    assert ("approval", "G-SL", "SW1", "approve", "JR-W1", None) in api.calls, api.calls
+
+    # --- 入群验证：黑名单进群即移出；白名单跳过验证 ---
+    ve = VerifyEngine(cfg, store, api)
+    store.update_group_policy("G-SL", {"verify_mode": "code", "verify_timeout_sec": 60})
+    api.calls.clear()
+    ve._handle_add({"group_openid": "G-SL", "member_openid": "SB1"})
+    assert ("kick", "G-SL", ("SB1",), False) in api.calls, api.calls
+    assert store.pending_verification("G-SL", "SB1") is None, "黑名单不应进入验证流程"
+    api.calls.clear()
+    ve._handle_add({"group_openid": "G-SL", "member_openid": "SW1"})
+    assert not api.calls and store.pending_verification("G-SL", "SW1") is None, "白名单应跳过验证"
+    # 普通成员仍需验证（对照组）
+    api.calls.clear()
+    ve._handle_add({"group_openid": "G-SL", "member_openid": "SN1"})
+    assert store.pending_verification("G-SL", "SN1") is not None, "普通成员仍应进入验证"
+
+    # --- 欢迎：黑名单不发欢迎，白名单正常欢迎 ---
+    we = WelcomeEngine(cfg, store, api)
+    store.update_group_policy("G-SL", {"welcome_enabled": 1, "welcome_text": "欢迎 {name}"})
+    api.calls.clear()
+    we.handle_member_add({"group_openid": "G-SL", "member_openid": "SB1", "username": "坏人"})
+    assert not api.calls, api.calls
+    we.handle_member_add({"group_openid": "G-SL", "member_openid": "SW1", "username": "大佬"})
+    assert any(c[0] == "send" and "大佬" in c[2] for c in api.calls), api.calls
+
+    # --- 规则引擎：白名单豁免全部规则；黑名单仍走规则但入群已被拦截 ---
+    api2 = FakeAPI()
+    eng = Engine(cfg, store, api=api2)
+    store.add_rule("白名单豁免测试", "contains", "广告词", "recall", "{}", "[]")
+    eng.invalidate()
+    before = len(store.recent_disposals(200))
+    eng._evaluate("G-SL", "SW1", "MSG-SL-W", "这是广告词", "member")
+    assert len(store.recent_disposals(200)) == before and not api2.calls, "白名单应跳过规则"
+    eng._evaluate("G-SL", "SN2", "MSG-SL-N", "这是广告词", "member")
+    rows = [dict(r) for r in store.recent_disposals(200)]
+    assert any(r["member_openid"] == "SN2" and r["message_id"] == "MSG-SL-N" for r in rows), \
+        "普通成员应命中规则"
+    assert not any(r["member_openid"] == "SW1" and r["message_id"] == "MSG-SL-W" for r in rows), \
+        "白名单不应留下处置记录"
+
+    # --- 移除名单后不再生效 ---
+    assert store.remove_shared_list("whitelist", "SW1", "G-SL") == 1
+    assert not store.is_whitelisted("G-SL", "SW1")
+
+    # --- dry_run：黑名单拒绝/白名单通过/进群移出均不调平台接口，只记审计 ---
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api3 = SAPI()
+    je_dry = JoinEngine(cfg_dry, store, api3)
+    store.add_shared_list("blacklist", "SBD", "G-SL", "", "test")
+    je_dry.handle_join_request({"group_openid": "G-SL", "member_openid": "SBD"})
+    assert not api3.calls, api3.calls
+    ve_dry = VerifyEngine(cfg_dry, store, api3)
+    ve_dry._handle_add({"group_openid": "G-SL", "member_openid": "SBD"})
+    assert not api3.calls, api3.calls
+    audits = [dict(r) for r in store.recent_audit(200)]
+    assert any(a["action"] == "blacklist-join" and a["ok"] == 0 for a in audits), "应记 dry_run 审计"
+    assert any(a["action"] == "blacklist-kick" and a["ok"] == 0 for a in audits), "应记 dry_run 审计"
+
+    return "多群共享黑名单与白名单豁免（入群拒绝 / 审批与验证豁免 / 进群即踢 / 规则与欢迎 / dry_run）通过"
+
 def check_new_apis(store: Store):
     """2026-12 能力：权限事件快照 + 公告/成员/黑名单/审批策略的状态机与 payload。"""
     # 1) 权限/状态事件 → kv 快照（GROUP_BOT_PERMISSION_CHANGE 是增量合并）
@@ -1870,6 +1993,7 @@ def main() -> int:
         msg12 = check_multi_bot_config()
         msg13 = check_join_auto(store)
         msg14 = check_join_button(store)
+        msg_sl = check_shared_lists(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -1893,6 +2017,7 @@ def main() -> int:
     print(msg12)
     print(msg13)
     print(msg14)
+    print(msg_sl)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

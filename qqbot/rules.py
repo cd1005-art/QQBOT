@@ -119,6 +119,9 @@ class Engine:
     def _evaluate(self, group: str, member: str, message_id: str, content: str, role: str = ""):
         if self.store.get_group_setting(group).get("auto_rules", 1) == 0:
             return
+        # 白名单豁免：跳过全部规则（撤回 / 禁言 / 警告 / 回复）
+        if self.store.is_whitelisted(group, member):
+            return
         for rule in self._load_rules():
             scope = rule.get("groups_obj") or []
             if scope and group not in scope:

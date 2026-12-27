@@ -178,6 +178,19 @@ CREATE TABLE IF NOT EXISTS join_approvals (
 );
 CREATE INDEX IF NOT EXISTS idx_join_approvals_token ON join_approvals(token, status);
 
+CREATE TABLE IF NOT EXISTS shared_lists (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL,               -- blacklist 共享黑名单 | whitelist 白名单豁免
+    group_openid  TEXT NOT NULL DEFAULT '',    -- '' = 全部群
+    member_openid TEXT NOT NULL,
+    note          TEXT,
+    created_by    TEXT,
+    created_at    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_lists_uniq
+    ON shared_lists(kind, group_openid, member_openid);
+CREATE INDEX IF NOT EXISTS idx_shared_lists_lookup ON shared_lists(kind, member_openid);
+
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT,
@@ -1008,6 +1021,60 @@ class Store:
                 "SELECT id, reason, source, message_id, created_by, created_at FROM warnings "
                 "WHERE group_openid=? AND member_openid=? ORDER BY id DESC LIMIT ?",
                 (group_openid, member_openid, limit)).fetchall()
+
+    # ---------------- 本地共享名单（多群共享黑名单 / 白名单豁免） ----------------
+
+    def add_shared_list(self, kind: str, member_openid: str, group_openid: str = "",
+                        note: str = "", created_by: str = ""):
+        """写入名单项（同 kind+群+成员 重复写入则更新备注与时间）。"""
+        now = int(time.time())
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO shared_lists(kind, group_openid, member_openid, note, created_by, created_at) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(kind, group_openid, member_openid) DO UPDATE SET "
+                "note=excluded.note, created_by=excluded.created_by, created_at=excluded.created_at",
+                (kind, group_openid or "", member_openid, note or "", created_by or "", now))
+
+    def remove_shared_list(self, kind: str, member_openid: str, group_openid: str = "") -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM shared_lists WHERE kind=? AND group_openid=? AND member_openid=?",
+                (kind, group_openid or "", member_openid))
+        return int(cur.rowcount or 0)
+
+    def list_shared_lists(self, kind: str | None = None, group_openid: str | None = None,
+                          limit: int = 500) -> list[sqlite3.Row]:
+        """group_openid 为 None 时列全部；给出时只列「全部群 + 该群」的条目。"""
+        sql = "SELECT * FROM shared_lists WHERE 1=1"
+        args: list = []
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        if group_openid is not None:
+            sql += " AND group_openid IN ('', ?)"
+            args.append(group_openid)
+        sql += " ORDER BY kind, group_openid, id DESC LIMIT ?"
+        args.append(limit)
+        with self._conn() as conn:
+            return conn.execute(sql, args).fetchall()
+
+    def _in_shared_list(self, kind: str, group_openid: str, member_openid: str) -> bool:
+        if not group_openid or not member_openid:
+            return False
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM shared_lists WHERE kind=? AND member_openid=? "
+                "AND group_openid IN ('', ?) LIMIT 1",
+                (kind, member_openid, group_openid)).fetchone()
+        return row is not None
+
+    def is_blacklisted(self, group_openid: str, member_openid: str) -> bool:
+        """命中共享黑名单（本群条目或全部群条目）。"""
+        return self._in_shared_list("blacklist", group_openid, member_openid)
+
+    def is_whitelisted(self, group_openid: str, member_openid: str) -> bool:
+        """命中白名单豁免（本群条目或全部群条目）。"""
+        return self._in_shared_list("whitelist", group_openid, member_openid)
 
     # ---------------- 入群申请群内按钮审批 ----------------
 

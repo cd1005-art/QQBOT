@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 import urllib.error
 import urllib.parse
@@ -22,13 +23,33 @@ MAX_RETRIES = 2
 PANEL_SCOPES = ("c2c", "group", "channel", "dm")
 
 
+ERR_TOKEN_INVALID = 40011027
+
+
 class ApiError(RuntimeError):
-    def __init__(self, status: int, code, message: str, body: str = ""):
+    """平台错误。code 是旧错误码（如 11253），err_code 是官方现行错误码。
+
+    两个字段可能同时出现且取值不同（例如 code=11241、err_code=40011005），
+    因此都保留；判断某个错误时用 has_code() 同时匹配，避免只看一边漏判。
+    """
+
+    def __init__(self, status: int, code, message: str, body: str = "",
+                 err_code=None, trace_id: str = ""):
         self.status = status
         self.code = code
+        self.err_code = err_code
+        self.trace_id = trace_id or ""
         self.message = message
         self.body = body
-        super().__init__(f"HTTP {status} code={code} msg={message}")
+        text = f"HTTP {status} code={code} msg={message}"
+        if err_code is not None:
+            text += f" err_code={err_code}"
+        if self.trace_id:
+            text += f" trace_id={self.trace_id}"
+        super().__init__(text)
+
+    def has_code(self, *codes) -> bool:
+        return self.code in codes or self.err_code in codes
 
 
 def rfc3339(dt: datetime) -> str:
@@ -54,14 +75,33 @@ class QQOpenAPI:
         try:
             with urllib.request.urlopen(req, timeout=self.cfg.timeout) as resp:
                 raw = resp.read().decode("utf-8", "replace")
-                return resp.status, (json.loads(raw) if raw.strip() else {})
+                parsed = json.loads(raw) if raw.strip() else {}
+                # 官方指南：失败看 err_code（成功为 0），不能只看 HTTP 状态。
+                # HTTP 200 带非零 err_code/code 是失败，不能当成功落审计/计配额。
+                # 201/202 是异步成功且可能带 error body，保持原样返回不误杀。
+                if resp.status == 200 and isinstance(parsed, dict):
+                    err_code = parsed.get("err_code")
+                    code = parsed.get("code")
+                    bad = (isinstance(err_code, int) and err_code != 0) or (
+                        err_code is None and isinstance(code, int) and code != 0)
+                    if bad:
+                        raise ApiError(resp.status, code,
+                                       parsed.get("message") or "平台返回错误", raw,
+                                       err_code=err_code,
+                                       trace_id=str(parsed.get("trace_id") or ""))
+                return resp.status, parsed
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", "replace")
             try:
                 parsed = json.loads(raw) if raw.strip() else {}
             except json.JSONDecodeError:
                 parsed = {}
-            raise ApiError(exc.code, parsed.get("code"), parsed.get("message", exc.reason), raw) from None
+            if not isinstance(parsed, dict):
+                parsed = {}
+            raise ApiError(exc.code, parsed.get("code"),
+                           parsed.get("message", exc.reason), raw,
+                           err_code=parsed.get("err_code"),
+                           trace_id=str(parsed.get("trace_id") or "")) from None
         except urllib.error.URLError as exc:
             raise ApiError(0, None, f"网络错误: {exc.reason}") from None
 
@@ -70,10 +110,13 @@ class QQOpenAPI:
                 _backoff: float | None = None):
         """带凭证刷新与指数退避重试的请求入口。
 
-        重试策略对齐官方《API 调用指南》：
-        - 401/403：强制刷新 access_token 后重试一次；
-        - HTTP 5xx / code 5xxxxxxx（服务端内部错误）：最多重试 2 次，0.5s、1s 退避；
-        - 网络层错误（status=0）：仅对幂等方法（GET/DELETE）重试，避免重复发送消息。
+        重试策略对齐官方《API 调用指南》「错误处理与重试策略」：
+        只有 err_code 50000000~59999999（服务端内部错误）与 40011027
+        （AccessToken 无效或过期）可以重试，其它错误不能重试；
+        异常重试可能被平台暂停接口能力。无 err_code 时才用旧口径兜底：
+        HTTP 401 刷新凭证一次、HTTP 5xx 退避重试。403 是权限类错误，
+        刷新凭证解决不了，不再重试。网络层错误（status=0）仅对幂等
+        方法（GET/DELETE）重试，避免重复发送消息。
         """
         token = self.tokens.get()
         delay = 0.5 if _backoff is None else _backoff
@@ -82,17 +125,23 @@ class QQOpenAPI:
             try:
                 return self._send(method, path, body, params, token)
             except ApiError as exc:
-                if exc.status in (401, 403) and _retry:
+                token_err = exc.has_code(ERR_TOKEN_INVALID) or (
+                    exc.err_code is None and exc.status == 401)
+                if token_err and _retry:
                     self.tokens.get(force=True)
                     return self.request(method, path, body, params,
                                         _retry=False, _backoff=_backoff)
-                server_err = (exc.status >= 500 or (isinstance(exc.code, int)
-                                                    and 50000000 <= exc.code <= 59999999))
+                if isinstance(exc.err_code, int):
+                    server_err = 50000000 <= exc.err_code <= 59999999
+                else:
+                    server_err = (exc.status >= 500 or (isinstance(exc.code, int)
+                                                        and 50000000 <= exc.code <= 59999999))
                 net_err = exc.status == 0 and method.upper() in ("GET", "DELETE")
                 if (server_err or net_err) and attempts < MAX_RETRIES:
                     attempts += 1
                     if delay > 0:
-                        time.sleep(delay * (2 ** (attempts - 1)))
+                        backoff = delay * (2 ** (attempts - 1))
+                        time.sleep(backoff + random.uniform(0, backoff * 0.25))
                     token = self.tokens.get()
                     continue
                 raise
@@ -366,6 +415,6 @@ ERR_NO_PERMISSION = 11253
 
 def friendly_error(exc: ApiError) -> str:
     """11253 是平台白名单灰度：转成面向管理员的说明，不向界面暴露内部错误码。"""
-    if exc.code == ERR_NO_PERMISSION:
+    if exc.has_code(ERR_NO_PERMISSION):
         return "当前机器人暂未获得该功能的平台权限，请联系管理员在 QQ 开放平台开通后重试"
     return str(exc)

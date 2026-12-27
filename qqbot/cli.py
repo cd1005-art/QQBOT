@@ -169,7 +169,7 @@ def run_write(cfg, args, store, action, method, path, call, body, group, target=
     except ApiError as exc:
         store.log_action(action, group, target, json.dumps(body, ensure_ascii=False), False, str(exc))
         print(f"[失败] {exc}")
-        if exc.code == 11253:
+        if exc.has_code(11253):
             print("提示：该接口仅白名单机器人可用，需在开放平台申请权限")
         return 1
     store.log_action(action, group, target, json.dumps(body, ensure_ascii=False), True, f"HTTP {status}")

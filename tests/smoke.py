@@ -2233,6 +2233,92 @@ def check_report(store: Store):
     return "群内举报（引用/@ 解析、进入待复核、去重、自举报拦截、回执、dry_run）通过"
 
 
+def check_api_err_code() -> str:
+    """官方 err_code 口径：200 带非零 err_code 是失败；只有 5xxxxxxx 与
+    40011027 可重试，403 权限错误不刷新凭证重试。"""
+    import io
+    import urllib.error
+
+    from qqbot import api as api_mod
+    from qqbot.api import ApiError, QQOpenAPI
+
+    class Tokens:
+        def __init__(self):
+            self.force_calls = 0
+
+        def get(self, force=False):
+            if force:
+                self.force_calls += 1
+            return "tk"
+
+    class Resp:
+        def __init__(self, status, payload):
+            self.status = status
+            self._body = json.dumps(payload).encode()
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def run(outcomes):
+        tokens = Tokens()
+        api = QQOpenAPI(Config(app_id="a", app_secret="s"), tokens)
+        seq = list(outcomes)
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=None):
+            calls["n"] += 1
+            status, payload = seq.pop(0) if len(seq) > 1 else seq[0]
+            if status >= 400:
+                raise urllib.error.HTTPError(
+                    req.full_url, status, "err", {},
+                    io.BytesIO(json.dumps(payload).encode()))
+            return Resp(status, payload)
+
+        orig = api_mod.urllib.request.urlopen
+        api_mod.urllib.request.urlopen = fake_urlopen
+        try:
+            try:
+                result = api.request("POST", "/v2/groups/G/messages",
+                                     {"content": "x"}, _backoff=0)
+                return result, None, calls["n"], tokens.force_calls
+            except ApiError as exc:
+                return None, exc, calls["n"], tokens.force_calls
+        finally:
+            api_mod.urllib.request.urlopen = orig
+
+    # HTTP 200 + 非零 err_code：失败而非成功，且保留 err_code/trace_id
+    _, exc, n, force = run([(200, {"err_code": 40034105, "message": "开关未开",
+                                    "trace_id": "t1"})])
+    assert exc is not None and exc.has_code(40034105) and exc.trace_id == "t1", exc
+    assert n == 1 and force == 0, (n, force)
+    # err_code=0 的 200 仍是成功
+    result, exc, _, _ = run([(200, {"err_code": 0, "id": "m0"})])
+    assert exc is None and result[1]["id"] == "m0", result
+    # 403 权限错误：不刷新凭证、不重试，旧 code 与 err_code 都保留
+    _, exc, n, force = run([(403, {"code": 11253, "err_code": 40011030,
+                                    "message": "无权限"})])
+    assert exc is not None and exc.has_code(11253) and exc.err_code == 40011030, exc
+    assert n == 1 and force == 0, (n, force)
+    # 40011027 凭证失效：刷新一次后重试成功（与 HTTP 状态无关）
+    result, exc, n, force = run([(400, {"err_code": 40011027, "message": "凭证过期"}),
+                                 (200, {"id": "m1"})])
+    assert exc is None and result[1]["id"] == "m1" and n == 2 and force == 1, (result, n, force)
+    # HTTP 500 但 err_code 不可重试：只调一次
+    _, exc, n, _ = run([(500, {"err_code": 40034105, "message": "开关未开"})])
+    assert exc is not None and n == 1, (exc, n)
+    # err_code 5xxxxxxx 可重试（即使 HTTP 不是 5xx）
+    result, exc, n, _ = run([(400, {"err_code": 50000001, "message": "内部错误"}),
+                             (200, {"id": "m2"})])
+    assert exc is None and result[1]["id"] == "m2" and n == 2, (result, n)
+    return "官方 err_code 解析与重试口径（200 非零失败/403 不重试/40011027 刷新/5xxxxxxx 重试）通过"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -2296,6 +2382,7 @@ def main() -> int:
     print(check_imagegen_intent())
     print(check_gen_size())
     print(check_http_retry())
+    print(check_api_err_code())
     print("smoke ok")
     return 0
 

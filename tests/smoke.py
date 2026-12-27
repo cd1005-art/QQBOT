@@ -36,7 +36,21 @@ def check_signature():
     assert len(derive_seed(VECTOR_SECRET)) == 32
     sig = Signer(VECTOR_SECRET).sign_validation(VECTOR_TOKEN, VECTOR_TS)
     assert sig == VECTOR_SIG, f"签名与官方向量不一致: {sig}"
-    return "签名与官方向量一致"
+    # op=13 签名预言机防护：plain_token 只允许官方样例那种字母数字串，
+    # 塞事件 JSON 全文必须被拒；时间戳只接受新鲜的，防重放
+    from qqbot.webhook import fresh_timestamp, valid_plain_token
+    assert valid_plain_token(VECTOR_TOKEN)
+    assert not valid_plain_token('{"op":0,"t":"GROUP_MEMBER_ADD","d":{}}')
+    assert not valid_plain_token("")
+    assert not valid_plain_token("a" * 129)
+    assert not valid_plain_token(123)
+    now = 1_800_000_000
+    assert fresh_timestamp(str(now), now)
+    assert fresh_timestamp(str(now - 300), now)
+    assert not fresh_timestamp(str(now - 301), now)
+    assert not fresh_timestamp("1000000000", now)
+    assert not fresh_timestamp("abc", now)
+    return "签名与官方向量一致，op=13 plain_token 格式与时间戳新鲜度校验通过"
 
 
 def check_ingest(store: Store):

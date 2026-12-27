@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,25 @@ from .config import Config
 from .ingest import MESSAGE_EVENTS, ingest
 from .sign import Signer
 from .store import Store
+
+# op=13 签的是 event_ts + plain_token，事件验签签的是 timestamp + body，
+# 两边构造相同：plain_token 不限格式时，任何人把伪造事件全文塞进
+# plain_token 就能拿到它的合法签名（签名预言机）。官方样例的
+# plain_token 是纯字母数字串，事件 body 必然含 { 和 "，限制字符集即可堵死。
+_PLAIN_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+MAX_CLOCK_SKEW = 300  # 签名时间戳与本机时间允许的最大偏差（秒）
+
+
+def valid_plain_token(value) -> bool:
+    return isinstance(value, str) and bool(_PLAIN_TOKEN_RE.match(value))
+
+
+def fresh_timestamp(value, now: float | None = None) -> bool:
+    try:
+        ts = int(str(value))
+    except (TypeError, ValueError):
+        return False
+    return abs((time.time() if now is None else now) - ts) <= MAX_CLOCK_SKEW
 
 
 class _Pipeline:
@@ -151,15 +171,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(400, b'{"ok":false}')
             return
 
+        if not isinstance(payload, dict):
+            self._reply(400, b'{"ok":false}')
+            return
+
         signer = route["signer"]
         if signer is None:
             self._reply(503, b'{"ok":false,"error":"setup required"}')
             return
 
         if payload.get("op") == 13:
-            d = payload.get("d") or {}
+            d = payload.get("d")
+            if not isinstance(d, dict):
+                self._reply(400, b'{"ok":false}')
+                return
             token_field = d.get("plain_token", "")
             event_ts = d.get("event_ts", "")
+            if not valid_plain_token(token_field) or not fresh_timestamp(event_ts):
+                print(f"[拒绝] 回调校验参数异常 ip={self._client_ip()}", flush=True)
+                self._reply(400, b'{"ok":false}')
+                return
             signature = signer.sign_validation(token_field, event_ts)
             resp = json.dumps({"plain_token": token_field, "signature": signature}).encode()
             print(f"[校验] 回调地址校验通过 ip={self._client_ip()} ts={event_ts}", flush=True)
@@ -169,7 +200,7 @@ class _Handler(BaseHTTPRequestHandler):
         # 事件推送：验签失败直接 401，不落库
         sig = self.headers.get("X-Signature-Ed25519", "")
         ts = self.headers.get("X-Signature-Timestamp", "")
-        if not signer.verify_event(sig, ts, body):
+        if not fresh_timestamp(ts) or not signer.verify_event(sig, ts, body):
             print(f"[拒绝] 验签失败 ip={self._client_ip()} event={payload.get('t')}", flush=True)
             self._reply(401, b'{"ok":false}')
             return

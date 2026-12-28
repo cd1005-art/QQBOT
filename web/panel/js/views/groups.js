@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227k";
-import { groupJoins } from "./joins.js?v=20261227k";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227l";
+import { groupJoins } from "./joins.js?v=20261227l";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;

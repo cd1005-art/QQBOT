@@ -1053,9 +1053,37 @@ def main() -> int:
         assert any((j.get("data") or {}).get("checking") for _, j in star_res), star_res
         assert all((j.get("data") or {}).get("starred") is False
                    for _, j in star_res if (j.get("data") or {}).get("checking")), star_res
+        # R7-01：失败结果不得挡住强制重测（force 绕过 12h 缓存，只保留 5 秒冷却）
+        httpd_s.panel.star._cache = None
+        httpd_s.panel.star._last_check = 0.0
+        star_reply = {"v": False}
+
+        def fake_flag(repo, user, token=""):
+            star_calls.append(time.time())
+            return star_reply["v"], None
+
+        httpd_s.panel.star.check = fake_flag
+        st, j = star_post()
+        assert st == 200 and (j.get("data") or {}).get("starred") is False, (st, j)
+        n_after_fail = len(star_calls)
+        star_reply["v"] = True
+        st, j = star_post()  # 冷却未到：不触网，仍返回失败缓存
+        assert len(star_calls) == n_after_fail and (j.get("data") or {}).get("starred") is False, (j, star_calls)
+        httpd_s.panel.star._last_check = 0.0  # 模拟冷却结束后
+        st, j = star_post()  # 强制重测必须拿到新结果 True
+        assert len(star_calls) == n_after_fail + 1 and (j.get("data") or {}).get("starred") is True, (j, star_calls)
+        # R7-02：超过 12 小时的 starred=True 缓存不得继续放行
+        httpd_s.panel.star._cache = {
+            "at": time.time() - 13 * 3600,
+            "data": {"required": True, "repo": "o/r", "user": "tester", "starred": True,
+                     "error": None, "checked_at": int(time.time() - 13 * 3600)}}
+        st, j = star_req("GET", "/panel/api/star")
+        d_exp = j.get("data") or {}
+        assert st == 200 and d_exp.get("checking") is True and d_exp.get("starred") is False, d_exp
+        assert httpd_s.panel.star.checked() is None, "过期缓存不得继续视为已点星"
         httpd_s.shutdown()
 
-        # 0f) R6-01：真实 BotRuntime 首次启动（无凭证）→ 初始化后热启动
+        # 0f) R6-01/R7-03：真实 BotRuntime 首次启动（无凭证）→ 初始化后热启动
         cfg6_file = Path(tmp) / "config6.toml"
         cfg6_file.write_text("", encoding="utf-8")
         cfg6 = Config(app_id="", app_secret="", dry_run=True, panel_password="",
@@ -1063,7 +1091,10 @@ def main() -> int:
                       listen_host="127.0.0.1", listen_port=0, db_path=Path(tmp) / "t6.db",
                       source_path=cfg6_file, llm_enabled=False, plugins_enabled=False)
         rt6 = BotRuntime(cfg6, Store(Path(tmp) / "t6.db"), None)
-        hook6 = _HookServer((cfg6.listen_host, cfg6.listen_port), _HookHandler, cfg6, None, rt6.pipeline)
+        # 按多实例 run_all 的方式传入显式 routes，覆盖多实例路由回写分支
+        routes6 = {cfg6.webhook_path: {"cfg": cfg6, "signer": None, "pipeline": rt6.pipeline}}
+        hook6 = _HookServer((cfg6.listen_host, cfg6.listen_port), _HookHandler, cfg6, None,
+                            rt6.pipeline, routes=routes6)
         rt6.webhook_httpd = hook6
         threading.Thread(target=hook6.serve_forever, daemon=True).start()
         rt6.start()
@@ -1088,7 +1119,10 @@ def main() -> int:
             assert rt6.pipeline.on_message is not None and rt6.pipeline.on_event is not None
             signer6 = hook6.routes[cfg6.webhook_path]["signer"]
             assert signer6 is not None and hook6.signer is signer6
-            assert rt6.engine._thread.is_alive() and rt6.scheduler is not None, "初始化后引擎/调度器未启动"
+            # R7-06：引擎与调度器线程真实存活
+            assert rt6.engine._thread.is_alive() and rt6.scheduler is not None \
+                and rt6.scheduler._thread.is_alive(), "初始化后引擎/调度器线程未存活"
+            assert rt6.flood._thread.is_alive() and rt6.chat._thread.is_alive(), "其他引擎线程未存活"
             # op=13 回调地址校验不再 503，且能返回平台要求的签名
             op_req = urllib.request.Request(
                 f"http://127.0.0.1:{h6}{cfg6.webhook_path}",
@@ -1098,6 +1132,31 @@ def main() -> int:
                 jh = json.loads(resp_h.read().decode())
                 st_h = resp_h.status
             assert st_h == 200 and jh.get("plain_token") == "tok123" and jh.get("signature"), (st_h, jh)
+            # R7-06：真实签名事件进入 pipeline 并触达热绑定的 on_message 回调
+            msg_hits: list[str] = []
+            orig_msg = rt6.pipeline.on_message
+
+            def _spy_msg(ev, dt):
+                msg_hits.append(ev)
+                return orig_msg(ev, dt)
+
+            rt6.pipeline.on_message = _spy_msg
+            raw_ev = json.dumps({"op": 0, "id": "ev6", "t": "GROUP_AT_MESSAGE_CREATE",
+                                 "d": {"id": "m6", "content": "hi", "group_openid": "G6",
+                                       "author": {"member_openid": "M6"}}}).encode()
+            ts6 = "1700000001"
+            sig6 = signer6.sign_event(ts6, raw_ev)
+            ev_req = urllib.request.Request(
+                f"http://127.0.0.1:{h6}{cfg6.webhook_path}", data=raw_ev, method="POST",
+                headers={"Content-Type": "application/json", "X-Signature-Ed25519": sig6,
+                         "X-Signature-Timestamp": ts6})
+            with op6.open(ev_req, timeout=10) as resp_ev:
+                assert resp_ev.status == 200, resp_ev.status
+            deadline = time.time() + 5
+            while time.time() < deadline and "GROUP_AT_MESSAGE_CREATE" not in msg_hits:
+                time.sleep(0.05)
+            assert "GROUP_AT_MESSAGE_CREATE" in msg_hits, msg_hits
+            rt6.pipeline.on_message = orig_msg
             # 幂等：重复 activate 不重复启动线程
             th6 = rt6.engine._thread
             rt6.activate()
@@ -1106,6 +1165,26 @@ def main() -> int:
             rt6.stop()
             hook6.shutdown()
             hook6.server_close()
+
+        # 0g) R7-03：启动失败时回滚回调且不发布 webhook 验签器
+        cfg8_file = Path(tmp) / "config8.toml"
+        cfg8_file.write_text("", encoding="utf-8")
+        cfg8 = Config(app_id="app8", app_secret="sec8xyz", dry_run=True,
+                      panel_enabled=False, db_path=Path(tmp) / "t8.db", source_path=cfg8_file)
+        rt8 = BotRuntime(cfg8, Store(Path(tmp) / "t8.db"), None)
+
+        def _fail_start():
+            raise RuntimeError("boom")
+
+        rt8._start_services = _fail_start  # type: ignore[method-assign]
+        try:
+            rt8.activate()
+            raise AssertionError("启动失败应抛出异常")
+        except RuntimeError:
+            pass
+        assert rt8.signer is None and not rt8._started, "失败后不得发布 signer/标记已启动"
+        assert rt8.pipeline.on_message is None and rt8.pipeline.on_event is None, "失败后应回滚 pipeline 回调"
+        rt8.pipeline.stop()
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

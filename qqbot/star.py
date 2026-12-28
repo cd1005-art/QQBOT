@@ -59,17 +59,25 @@ class StarService:
     def status(self, force: bool = False) -> dict:
         """只读入口：正常路径只返回缓存/占位，不触发网络；force=True 走受守卫刷新。"""
         if force:
-            return self.refresh()
+            return self.refresh(force=True)
         return self.cached_status()
 
-    def refresh(self) -> dict:
-        """受守卫的真实检测：非阻塞单飞 + 5 秒冷却 + 12 小时缓存，失败/进行中返回占位。"""
+    def _fresh_cache(self, now: float) -> dict | None:
+        """12 小时内的有效缓存；过期返回 None，缓存不得绕过 TTL 长期放行（R7-02）。"""
+        if self._cache and now - self._cache["at"] < 12 * 3600:
+            return self._cache["data"]
+        return None
+
+    def refresh(self, force: bool = False) -> dict:
+        """受守卫的真实检测：非阻塞单飞 + 5 秒冷却 + 12 小时缓存；force 跳过缓存（R7-01）。"""
         c = self.cfg
         if not c.require_star:
             return self.cached_status()
         now = time.time()
-        if self._cache and now - self._cache["at"] < 12 * 3600:
-            return self._cache["data"]
+        if not force:
+            cached = self._fresh_cache(now)
+            if cached is not None:
+                return cached
         if not c.star_user:
             return self.cached_status()
         if not self._lock.acquire(blocking=False):
@@ -77,7 +85,8 @@ class StarService:
         try:
             now = time.time()
             if self._last_check and now - self._last_check < self.COOLDOWN:
-                return self._cache["data"] if self._cache else self.cached_status()
+                cached = self._fresh_cache(now)
+                return cached if cached is not None else self.cached_status()
             self._last_check = now
             starred, error = self.check(c.repo, c.star_user, c.github_token)
             out = {"required": c.require_star, "repo": c.repo, "user": c.star_user,
@@ -88,17 +97,18 @@ class StarService:
             self._lock.release()
 
     def cached_status(self) -> dict:
-        """返回缓存结果；无缓存时返回不满足门槛的占位状态（starred=False, checking=True）。"""
+        """返回有效缓存；无缓存/缓存过期返回不满足门槛的占位（starred=False, checking=True）。"""
         c = self.cfg
         if not c.require_star:
             return {"required": False, "repo": c.repo, "user": c.star_user,
                     "starred": True, "error": None, "checked_at": 0}
-        if self._cache:
-            return self._cache["data"]
         if not c.star_user:
             return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
                     "error": "未配置 GitHub 用户名（[about] star_user）", "checked_at": 0}
-        # 占位不得满足门槛：starred 必须为 False，前端按 checking 显示「检测中」（R6-02）
+        cached = self._fresh_cache(time.time())
+        if cached is not None:
+            return cached
+        # 占位不得满足门槛：starred 必须为 False，前端按 checking 显示「检测中」（R6-02/R7-02）
         return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
                 "error": "检测进行中，请稍后重试", "checked_at": 0, "checking": True}
 
@@ -108,12 +118,13 @@ class StarService:
         return bool(owner) and owner == (self.cfg.star_user or "").strip().lower()
 
     def checked(self) -> bool | None:
-        """仅用于界面展示：True=已点星，False=未点，None=未配置或尚无缓存（不触发网络）。"""
+        """仅用于界面展示：True=已点星，False=未点，None=未配置或缓存过期/缺失（不触发网络）。"""
         c = self.cfg
         if not c.star_user or not c.github_token:
             return None
-        if self._cache:
-            return bool(self._cache["data"].get("starred"))
+        cached = self._fresh_cache(time.time())
+        if cached is not None:
+            return bool(cached.get("starred"))
         return None
 
     def prompt(self) -> dict:

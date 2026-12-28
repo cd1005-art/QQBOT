@@ -146,7 +146,7 @@ class BotRuntime:
             print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
 
     def activate(self) -> None:
-        """首次初始化成功后热启动（R6-01）：补 webhook 验签器、接上回调并启动各引擎，幂等。"""
+        """首次初始化成功后热启动（R6-01）：先绑定回调并启动引擎，最后才开放 webhook 验签（R7-03）。"""
         with self._start_lock:
             if self._started:
                 return
@@ -154,6 +154,17 @@ class BotRuntime:
             if not cfg.has_credentials():
                 raise RuntimeError("凭证尚未配置，无法启动")
             signer = Signer(cfg.app_secret)
+            # 回调原本因无凭证为 None，热绑定后入队事件才会进入规则/对话等引擎
+            self.pipeline.on_message = self.on_message
+            self.pipeline.on_event = self.on_event
+            try:
+                self._start_services()
+            except Exception:
+                # 启动失败：回滚回调，且不发布 signer，平台侧不会收到 200 吞掉事件
+                self.pipeline.on_message = None
+                self.pipeline.on_event = None
+                raise
+            # 引擎就绪后才发布验签器，避免「验签通过但无处理者」的窗口
             self.signer = signer
             httpd = self.webhook_httpd
             if httpd is not None:
@@ -161,10 +172,6 @@ class BotRuntime:
                 route = httpd.routes.get(cfg.webhook_path)
                 if route is not None:
                     route["signer"] = signer
-            # 回调原本因无凭证为 None，热绑定后入队事件才会进入规则/对话等引擎
-            self.pipeline.on_message = self.on_message
-            self.pipeline.on_event = self.on_event
-            self._start_services()
             self._started = True
             print(f"[serve] 实例 {cfg.bot_key or cfg.app_id} 初始化后已热启动", flush=True)
 

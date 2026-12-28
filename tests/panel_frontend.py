@@ -172,6 +172,10 @@ def check_static() -> list[str]:
          "移出黑名单文案仍表述为不可撤销"),
         ("setup.html", "panel_setup_token.txt" not in setup_src and "config.toml" not in setup_src,
          "初始化页仍向普通用户暴露内部文件路径"),
+        # R7-04/R7-05：重新检测必须有异常兜底；初始化页不得绝对承诺无需重启
+        ("app.js", "网络请求失败，请重试" in app_src.split("export async function recheckStar")[-1][:600],
+         "重新检测缺少网络异常兜底"),
+        ("setup.html", "无需重启" not in setup_src, "初始化页仍绝对承诺无需重启"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

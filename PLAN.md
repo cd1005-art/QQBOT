@@ -636,3 +636,13 @@ keep_local = false      # 是否同时落盘一份
 - 送 `R-20261227-01-r8` 复核。
 
 **R-20261227-01 遗留待办（r7，已在 v1.31.7 处理并送 r8）**：R7-01 强制重测跳过缓存；R7-02 缓存 TTL 校验；R7-03 热启动顺序与失败回滚；R7-04 重测异常兜底；R7-05 初始化页文案一致性；R7-06 失败重测/TTL/签名事件/线程/回滚测试。
+
+**R-20261227-01-r8 复核（v1.31.7，Codex CLI 只读快照，9.5 分钟）→ PASS WITH WARNINGS**（0 阻断 / 0 高危 / 2 建议；UX 中 1）：R7-01~R7-06 全部已实现，离线测试通过，未发现阻断/高危；建议 R8-S1（`activate()` 热启动中途失败只回滚回调，已启动线程未回收）、R8-S2（`recheckStar()` 对 500/502 等 `{ok:false}` 回落成「还没检测到 Star」，应提示服务错误）；报告 `docs/独立审核/报告/R-20261227-01-r8-codex.md`。门禁已通过，按惯例先处理建议后送 r9 复核再部署。
+
+**R-20261227-01-r9 修复（v1.31.8，待复核）**：
+- R8-S1：`BotRuntime._start_services()` 记录本轮已启动服务列表 `_started_services`；新增 `_rollback_services()` 在 `activate()` 启动失败时逆序 `stop()` 已启动线程并清空 `scheduler`，随后回滚 pipeline 回调、不发布 signer；
+- R8-S2：`recheckStar()` 在 catch 后增加 `if (!j.ok)` 分支，显示 `j.error` 或「检测服务请求失败，请稍后重试」，不再误报为未点 Star；
+- 测试：`tests/panel_http.py` 增加 R8-S1 部分启动失败场景（`verify.start` 抛错 → 已启动的 engine/flood 线程被回收、`scheduler is None`、回调/signer 回滚）；`tests/panel_frontend.py` 增加 recheckStar 服务端错误分支契约。静态版本 `20261227l → 20261227m`。
+- 送 `R-20261227-01-r9` 复核（通过即部署 v1.31.8）。
+
+**R-20261227-01 遗留待办（r8，已在 v1.31.8 处理并送 r9）**：R8-S1 部分启动失败线程回收；R8-S2 重新检测服务端/网关错误提示。

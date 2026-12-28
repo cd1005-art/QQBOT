@@ -609,3 +609,17 @@ keep_local = false      # 是否同时落盘一份
 - 送 `R-20261227-01-r6` 复核。
 
 **R-20261227-01 遗留待办（r5，已在 v1.31.5 处理并送 r6）**：R5-01 分页按钮精确定位 + 防重入 + 按 member_openid 去重；R5-02 重渲染后恢复搜索过滤；R5-03 按 action/参数生成确认标题与后果说明（解除全员、禁言时长）；R5-04 清除 group_openid/USER_OPENID/union 等界面术语并修正 setup 文案；R5-05 `/star/check` 改非阻塞/共享进行中结果；R5-06 令牌文件安全创建（0600）+ 落盘状态如实返回 + `/setup` 捕获 OSError 返回可读错误；R5-07 补冷却/权限/前端 DOM 测试。
+
+**R-20261227-01-r6 复核（v1.31.5，Codex CLI 只读快照，19.9 分钟）→ BLOCK**（0 阻断 / 1 高危 / 5 建议；UX 高 1 中 2 低 3）：R5-01/R5-03/R5-04 已实现，R5-02/R5-05/R5-06/R5-07 部分实现；高危 R6-01（首次无凭证启动时 `BotRuntime` 构造即把 pipeline 回调置 `None`、跳过引擎启动、webhook signer 为 `None`，`/panel/api/setup` 仅改配置与令牌，初始化完成后机器人不处理消息且 webhook 返回 503，页面却提示「保存后立即生效，无需重启」）；建议 R6-02（`cached_status()` 占位同时返回 `starred:true` 与 `checking:true`，前端误报「验证通过」）、R6-03（单飞锁只在 POST `/star/check`，GET `/star` 与软提示 `checked()` 绕过锁与冷却）、R6-04（`PermissionError` 被令牌校验分支截获返回 403 原始错误）、R6-05（平台成员请求无 catch，网络异常后按钮卡在加载中）、R6-06（前端契约仅源码子串检查，缺行为测试）；报告 `docs/独立审核/报告/R-20261227-01-r6-codex.md`。按门禁暂停部署，修复后送 r7。
+
+**R-20261227-01-r7 修复（v1.31.6，待复核）**：
+- R6-01：`BotRuntime` 抽出 `_start_services()` 与幂等 `activate()`（加 `_start_lock`/`_started`）；`activate()` 补建 `Signer` 并回写 `webhook_httpd.routes[webhook_path]["signer"]` 与 `httpd.signer`，热绑定 `pipeline.on_message/on_event`，启动各引擎与调度器；`run_server` 与多实例 `run_all` 启动前把 webhook server 挂到 runtime；`build_panel(..., on_initialized=self.activate)` → `PanelService.on_initialized`，`do_setup` 成功后调用并返回 `activated`/`restart_required`；初始化页仅在 `restart_required=false` 时跳转，失败如实提示「配置已保存，请重启服务后生效」；
+- R6-02：`StarService.cached_status()` 占位改为 `starred: False, checking: True`；前端 `starGate()` 对 `checking` 单独提示「尚未完成检测，请点击重新检测」，`recheckStar()` 仅 `starred && !d.checking` 才算通过；
+- R6-03：冷却（5 秒）+ 非阻塞单飞锁下沉到 `StarService.refresh()`，12 小时缓存保留；`status(force=False)`（GET `/star`、软提示）只读缓存/占位不触网；`checked()` 改为仅读缓存；POST `/star/check` 直接调 `star_status(force=True)`，移除 `_Server` 侧第二套锁；
+- R6-04：`PanelService.do_setup` 捕获配置写入 `OSError`（含 `PermissionError`）包装为 `SetupWriteError`，HTTP 层先捕 `SetupWriteError` → 500 可读提示、保留令牌，`PermissionError` 分支只用于令牌/状态校验 → 403；
+- R6-05：`loadPlatMembers()` 增加 `catch`：翻页失败恢复原列表并 toast「网络请求失败，请重试」，首次加载失败显示可重试空态，`finally` 释放重入闸门；
+- R6-06：`tests/panel_http.py` 增加 R6-02/R6-03（GET 不触网、占位 `starred=False`、GET/POST 混合并发只检测一次）、R6-04（`PermissionError` → 500 保留令牌）、R6-01（真实 `BotRuntime` 首启 → setup → 回调/验签/引擎/op=13 校验、重复 activate 幂等）；`tests/panel_frontend.py` 增加 checking 分支、平台成员异常兜底、不可逆文案、setup 去内部路径 4 条契约；
+- UX：初始化页不再暴露 `data/panel_setup_token.txt`、`config.toml`，令牌错误文案改为「请查看服务端启动日志获取一次性令牌」；「移出黑名单」确认改为「移出后仍可再次拉黑」，仅移出/拉黑提示不可撤销。静态版本 `20261227j → 20261227k`。
+- 送 `R-20261227-01-r7` 复核。
+
+**R-20261227-01 遗留待办（r6，已在 v1.31.6 处理并送 r7）**：R6-01 初始化后热启动（webhook 验签/回调/引擎/调度器）+ 页面如实提示；R6-02 占位不得满足星标门槛；R6-03 星标守卫下沉覆盖所有入口；R6-04 配置写入权限错误不再误判 403；R6-05 平台成员请求异常兜底；R6-06 补行为性测试（首启热启动、混合并发、PermissionError、前端契约）。

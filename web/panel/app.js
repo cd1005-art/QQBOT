@@ -1,33 +1,33 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261227n";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227n";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261227n";
-import { starRecheckOutcome } from "./js/starmsg.js?v=20261227n";
-import { viewGroups } from "./js/views/groups.js?v=20261227n";
-import { viewChat } from "./js/views/chat.js?v=20261227n";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227n";
-import { viewSettings } from "./js/views/settings.js?v=20261227n";
-import { viewRules } from "./js/views/rules.js?v=20261227n";
-import { viewSchedules } from "./js/views/schedules.js?v=20261227n";
-import { viewPanels } from "./js/views/panels.js?v=20261227n";
-import { viewApprovals } from "./js/views/approvals.js?v=20261227n";
-import { viewReviews } from "./js/views/reviews.js?v=20261227n";
-import { viewGallery } from "./js/views/gallery.js?v=20261227n";
-import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227n";
-import * as dashboard from "./js/views/dashboard.js?v=20261227n";
-import * as groups from "./js/views/groups.js?v=20261227n";
-import * as joins from "./js/views/joins.js?v=20261227n";
-import * as chat from "./js/views/chat.js?v=20261227n";
-import * as events from "./js/views/events.js?v=20261227n";
-import * as settings from "./js/views/settings.js?v=20261227n";
-import * as rules from "./js/views/rules.js?v=20261227n";
-import * as schedules from "./js/views/schedules.js?v=20261227n";
-import * as panels from "./js/views/panels.js?v=20261227n";
-import * as approvals from "./js/views/approvals.js?v=20261227n";
-import * as reviews from "./js/views/reviews.js?v=20261227n";
-import * as gallery from "./js/views/gallery.js?v=20261227n";
-import * as sharedlists from "./js/views/sharedlists.js?v=20261227n";
+import * as core from "./js/core.js?v=20261227o";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227o";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261227o";
+import { starRecheckOutcome } from "./js/starmsg.js?v=20261227o";
+import { viewGroups } from "./js/views/groups.js?v=20261227o";
+import { viewChat } from "./js/views/chat.js?v=20261227o";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227o";
+import { viewSettings } from "./js/views/settings.js?v=20261227o";
+import { viewRules } from "./js/views/rules.js?v=20261227o";
+import { viewSchedules } from "./js/views/schedules.js?v=20261227o";
+import { viewPanels } from "./js/views/panels.js?v=20261227o";
+import { viewApprovals } from "./js/views/approvals.js?v=20261227o";
+import { viewReviews } from "./js/views/reviews.js?v=20261227o";
+import { viewGallery } from "./js/views/gallery.js?v=20261227o";
+import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227o";
+import * as dashboard from "./js/views/dashboard.js?v=20261227o";
+import * as groups from "./js/views/groups.js?v=20261227o";
+import * as joins from "./js/views/joins.js?v=20261227o";
+import * as chat from "./js/views/chat.js?v=20261227o";
+import * as events from "./js/views/events.js?v=20261227o";
+import * as settings from "./js/views/settings.js?v=20261227o";
+import * as rules from "./js/views/rules.js?v=20261227o";
+import * as schedules from "./js/views/schedules.js?v=20261227o";
+import * as panels from "./js/views/panels.js?v=20261227o";
+import * as approvals from "./js/views/approvals.js?v=20261227o";
+import * as reviews from "./js/views/reviews.js?v=20261227o";
+import * as gallery from "./js/views/gallery.js?v=20261227o";
+import * as sharedlists from "./js/views/sharedlists.js?v=20261227o";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
 Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
@@ -116,7 +116,7 @@ export async function starGate() {
     ? "尚未完成检测，请点击下方「重新检测」"
     : (d.user
       ? `正在校验 GitHub 用户：${d.user}${d.error ? " · " + d.error : ""}`
-      : (d.error || "未配置 GitHub 用户名"));
+      : (d.error || "尚未配置 GitHub 用户名，请联系部署者完成配置"));
   return false;
 }
 

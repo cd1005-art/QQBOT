@@ -206,8 +206,19 @@ eq(starRecheckOutcome({{ ok: true, data: {{ starred: true, checking: false }} }}
 eq(starRecheckOutcome({{ ok: true, data: {{ starred: false, error: null }} }}).msg,
    "还没检测到 Star，点完稍等几秒再试", "未点 Star 文案");
 eq(starRecheckOutcome({{ ok: true, data: {{ starred: false, error: "Error: boom " + "x".repeat(200) }} }}).msg,
-   "检测服务请求失败，请稍后重试", "超长/异常前缀清洗");
+   "检测服务请求失败，请稍后重试", "超长文本清洗");
+eq(safeStarError("Error: boom"), "检测服务请求失败，请稍后重试", "Error 前缀清洗");
+eq(safeStarError("Exception: boom"), "检测服务请求失败，请稍后重试", "Exception 前缀清洗");
+eq(safeStarError("RuntimeError: boom"), "检测服务请求失败，请稍后重试", "RuntimeError 前缀清洗");
 eq(safeStarError("HTTP 502"), "检测服务请求失败，请稍后重试", "HTTP 状态清洗");
+eq(safeStarError("HTTP 404"), "检测服务请求失败，请稍后重试", "HTTP 4xx 清洗");
+eq(safeStarError("<!doctype html><p>x</p>"), "检测服务请求失败，请稍后重试", "doctype 清洗");
+eq(safeStarError("<?xml version=\\"1.0\\"?><e/>"), "检测服务请求失败，请稍后重试", "xml 清洗");
+eq(safeStarError("x".repeat(80)), "x".repeat(80), "80 字符边界保留");
+eq(safeStarError("x".repeat(81)), "检测服务请求失败，请稍后重试", "81 字符边界清洗");
+eq(safeStarError("服务繁忙，请稍后再试"), "服务繁忙，请稍后再试", "正常中文提示保留");
+eq(safeStarError("尚未配置 GitHub 用户名，请联系部署者完成配置"),
+   "尚未配置 GitHub 用户名，请联系部署者完成配置", "配置缺失提示保留");
 console.log("starmsg ok");
 """
         try:

@@ -22,6 +22,7 @@ from qqbot.api import ApiError  # noqa: E402
 from qqbot.bootstrap import BotRuntime  # noqa: E402
 from qqbot.config import Config  # noqa: E402
 from qqbot.panel import build_server  # noqa: E402
+from qqbot.star import StarService  # noqa: E402
 from qqbot.store import Store  # noqa: E402
 from qqbot.webhook import _Handler as _HookHandler, _Server as _HookServer  # noqa: E402
 
@@ -1021,6 +1022,11 @@ def main() -> int:
         def star_post():
             return star_req("POST", "/panel/api/star/check", b"{}")
 
+        # R10-U1：未配置 GitHub 用户名时提示面向使用者，不暴露 [about]/star_user 内部标识
+        cfg_nu = Config(app_id="a", app_secret="s", require_star=True, star_user="")
+        d_nu = StarService(cfg_nu, Store(Path(tmp) / "tnu.db")).cached_status()
+        assert "联系部署者" in d_nu["error"] and "[about]" not in d_nu["error"] \
+            and "star_user" not in d_nu["error"], d_nu
         # R6-02/R6-03：未鉴权 GET /star 不触发网络，占位必须 starred=False 且 checking=True
         st, j = star_req("GET", "/panel/api/star")
         d_get = j.get("data") or {}

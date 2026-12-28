@@ -4,9 +4,9 @@ const FALLBACK = "检测服务请求失败，请稍后重试";
 
 export function safeStarError(err) {
   const s = String(err == null ? "" : err).trim();
-  // 网关 HTML、堆栈/异常前缀、HTTP 状态行或超长文本不直接展示给用户，统一为可读提示（R9-S3）
+  // 网关 HTML、异常类型前缀、HTTP 状态行或超长文本不直接展示给用户，统一为可读提示（R9-S3/R10-S1）
   if (!s || s.length > 80 || /[<>]/.test(s)
-      || /^(?:HTTP\s*\d{3}\b|[A-Za-z_$][\w$.]*(?:Error|Exception)\b)/i.test(s)) {
+      || /^(?:<!doctype|<\?xml|HTTP\s*\d{3}\b|(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)\b)/i.test(s)) {
     return FALLBACK;
   }
   return s;

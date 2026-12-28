@@ -104,7 +104,7 @@ class StarService:
                     "starred": True, "error": None, "checked_at": 0}
         if not c.star_user:
             return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
-                    "error": "未配置 GitHub 用户名（[about] star_user）", "checked_at": 0}
+                    "error": "尚未配置 GitHub 用户名，请联系部署者完成配置", "checked_at": 0}
         cached = self._fresh_cache(time.time())
         if cached is not None:
             return cached

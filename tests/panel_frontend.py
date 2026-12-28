@@ -138,9 +138,10 @@ def check_static() -> list[str]:
                     continue
                 errs.append(f"{rel}: 内联处理器调用未定义函数 {name}() → {attr[:80]}")
 
-    # 4) 关键交互/文案契约（R5-01~R5-04 修复防回归）
+    # 4) 关键交互/文案契约（R5-01~R5-04 / R6-02、R6-05 修复防回归）
     groups_src = rel_map["js/views/groups.js"].read_text(encoding="utf-8")
     panels_src = rel_map["js/views/panels.js"].read_text(encoding="utf-8")
+    app_src = rel_map["app.js"].read_text(encoding="utf-8")
     setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
     contracts = [
         ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
@@ -159,6 +160,18 @@ def check_static() -> list[str]:
          "指令面板仍显示 USER_OPENID/GROUP_OPENID 占位符"),
         ("setup.html", "需要三项信息" not in setup_src and "初始化令牌与三项配置信息" in setup_src,
          "初始化页说明与实际输入项数不一致"),
+        # R6-02：占位/检测中不得当作验证通过，前端必须单独处理 checking
+        ("app.js", "d.checking" in app_src and "d.starred && !d.checking" in app_src
+         and "尚未完成检测" in app_src, "星标门槛未区分 checking 占位状态"),
+        # R6-05：平台成员请求异常兜底，避免按钮卡在加载中
+        ("js/views/groups.js", "网络请求失败，请重试" in groups_src and "});" in groups_src
+         and "} catch (e) {" in groups_src.split("export async function loadPlatMembers")[-1][:2200],
+         "平台成员请求缺少异常兜底"),
+        # R6 UX：不可逆表述与可逆性一致；初始化页不暴露内部文件路径
+        ("js/views/groups.js", "移出/拉黑后不可撤销" not in groups_src and "移出后仍可再次拉黑" in groups_src,
+         "移出黑名单文案仍表述为不可撤销"),
+        ("setup.html", "panel_setup_token.txt" not in setup_src and "config.toml" not in setup_src,
+         "初始化页仍向普通用户暴露内部文件路径"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

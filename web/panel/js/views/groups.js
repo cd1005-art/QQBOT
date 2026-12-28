@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227j";
-import { groupJoins } from "./joins.js?v=20261227j";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20261227k";
+import { groupJoins } from "./joins.js?v=20261227k";
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -319,6 +319,16 @@ export async function loadPlatMembers(cursor = "") {
       state.plat = { g, data: d };
     }
     renderPlatMembers(state.plat.data);
+  } catch (e) {
+    // 网络异常/401 等被 api() 直接 reject：恢复原列表或空态并提示重试，不能让按钮卡在“加载中”（R6-05）
+    if (box.isConnected) {
+      if (cursor && state.plat && state.plat.g === g) {
+        toast("网络请求失败，请重试", "bad");
+        renderPlatMembers(state.plat.data);
+      } else {
+        box.innerHTML = `<div class="hint mt8" style="color:var(--muted);font-size:12px">网络请求失败，请重试</div>`;
+      }
+    }
   } finally {
     _platLoading = false;
   }
@@ -1093,14 +1103,17 @@ export async function act(action, params = {}) {
   const targets = Array.isArray(raw) ? raw.flatMap(x => splitList(x))
     : (typeof raw === "string" ? splitList(raw) : []);
   if (targetLabel && !targets.length) return toast("请填写成员编号", "bad");  // 先校验再弹确认，避免空提交
-  const irreversible = ["kick", "blacklist-add", "blacklist-del"].includes(action);
   if (action !== "send" && action !== "unmute") {
     const lines = [`目标群：${state.group}`];
     if (targetLabel) {
       lines.push(`${targetLabel}（${targets.length} 人）：${targets.slice(0, 5).join("、")}${targets.length > 5 ? " 等" : ""}`);
     }
     if (action === "mute" && params.minutes) lines.push(`禁言时长：${params.minutes} 分钟`);
-    lines.push(irreversible ? "此操作会真实发往 QQ 平台，移出/拉黑后不可撤销。" : "此操作会真实发往 QQ 平台。");
+    // 移出黑名单可通过再次拉黑恢复，不能写成“不可撤销”
+    const warn = { kick: "此操作会真实发往 QQ 平台，移出后不可撤销。",
+      "blacklist-add": "此操作会真实发往 QQ 平台，拉黑后不可撤销。",
+      "blacklist-del": "此操作会真实发往 QQ 平台，移出后仍可再次拉黑。" }[action];
+    lines.push(warn || "此操作会真实发往 QQ 平台。");
     const danger = ["recall", "mute", "kick", "blacklist-add", "blacklist-del"].includes(action)
       || (action === "mute-all" && !!params.enable);
     const ok = await confirmBox(`确认${label}`, lines.join("\n"), danger);

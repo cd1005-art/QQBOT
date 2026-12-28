@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -16,10 +17,15 @@ from .store import Store
 
 
 class StarService:
+    COOLDOWN = 5  # 两次真实网络检测的最小间隔（秒）
+
     def __init__(self, cfg: Config, store: Store):
         self.cfg = cfg
         self.store = store
         self._cache: dict | None = None
+        # 冷却 + 单飞锁下沉到服务层，覆盖所有检测入口（GET/POST/软提示），避免绕过守卫（R6-03）
+        self._lock = threading.Lock()
+        self._last_check = 0.0
 
     def check(self, repo: str, user: str, token: str = "") -> tuple[bool, str | None]:
         target = user.lower()
@@ -51,27 +57,38 @@ class StarService:
         return False, "Star 数超过 1000，未在前 10 页找到该用户"
 
     def status(self, force: bool = False) -> dict:
-        """- 未开启直接放行；网络异常放行；结果缓存 12 小时。"""
+        """只读入口：正常路径只返回缓存/占位，不触发网络；force=True 走受守卫刷新。"""
+        if force:
+            return self.refresh()
+        return self.cached_status()
+
+    def refresh(self) -> dict:
+        """受守卫的真实检测：非阻塞单飞 + 5 秒冷却 + 12 小时缓存，失败/进行中返回占位。"""
         c = self.cfg
-        out = {"required": c.require_star, "repo": c.repo, "user": c.star_user,
-               "starred": True, "error": None, "checked_at": 0}
         if not c.require_star:
-            return out
-        if not c.star_user:
-            out.update(starred=False, error="未配置 GitHub 用户名（[about] star_user）")
-            return out
-
+            return self.cached_status()
         now = time.time()
-        if self._cache and not force and now - self._cache["at"] < 12 * 3600:
+        if self._cache and now - self._cache["at"] < 12 * 3600:
             return self._cache["data"]
-
-        starred, error = self.check(c.repo, c.star_user, c.github_token)
-        out.update(starred=bool(starred), error=error, checked_at=int(now))
-        self._cache = {"at": now, "data": out}
-        return out
+        if not c.star_user:
+            return self.cached_status()
+        if not self._lock.acquire(blocking=False):
+            return self.cached_status()
+        try:
+            now = time.time()
+            if self._last_check and now - self._last_check < self.COOLDOWN:
+                return self._cache["data"] if self._cache else self.cached_status()
+            self._last_check = now
+            starred, error = self.check(c.repo, c.star_user, c.github_token)
+            out = {"required": c.require_star, "repo": c.repo, "user": c.star_user,
+                   "starred": bool(starred), "error": error, "checked_at": int(now)}
+            self._cache = {"at": now, "data": out}
+            return out
+        finally:
+            self._lock.release()
 
     def cached_status(self) -> dict:
-        """返回缓存结果；无缓存时返回不触发网络检查的占位状态（并发强制检测期间使用）。"""
+        """返回缓存结果；无缓存时返回不满足门槛的占位状态（starred=False, checking=True）。"""
         c = self.cfg
         if not c.require_star:
             return {"required": False, "repo": c.repo, "user": c.star_user,
@@ -81,7 +98,8 @@ class StarService:
         if not c.star_user:
             return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
                     "error": "未配置 GitHub 用户名（[about] star_user）", "checked_at": 0}
-        return {"required": True, "repo": c.repo, "user": c.star_user, "starred": True,
+        # 占位不得满足门槛：starred 必须为 False，前端按 checking 显示「检测中」（R6-02）
+        return {"required": True, "repo": c.repo, "user": c.star_user, "starred": False,
                 "error": "检测进行中，请稍后重试", "checked_at": 0, "checking": True}
 
     def is_author(self) -> bool:
@@ -90,14 +108,13 @@ class StarService:
         return bool(owner) and owner == (self.cfg.star_user or "").strip().lower()
 
     def checked(self) -> bool | None:
-        """仅用于界面展示：True=已点星，False=未点，None=未配置或无法校验。"""
+        """仅用于界面展示：True=已点星，False=未点，None=未配置或尚无缓存（不触发网络）。"""
         c = self.cfg
         if not c.star_user or not c.github_token:
             return None
         if self._cache:
             return bool(self._cache["data"].get("starred"))
-        starred, _ = self.check(c.repo, c.star_user, c.github_token)
-        return bool(starred) if starred is not None else None
+        return None
 
     def prompt(self) -> dict:
         """软提示：与硬门槛互斥——require_star 开着时不再弹。"""

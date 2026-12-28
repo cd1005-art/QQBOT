@@ -19,9 +19,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from qqbot.api import ApiError  # noqa: E402
+from qqbot.bootstrap import BotRuntime  # noqa: E402
 from qqbot.config import Config  # noqa: E402
 from qqbot.panel import build_server  # noqa: E402
 from qqbot.store import Store  # noqa: E402
+from qqbot.webhook import _Handler as _HookHandler, _Server as _HookServer  # noqa: E402
 
 
 class FakeApi:
@@ -969,11 +971,21 @@ def main() -> int:
             assert httpd5.panel.setup_token() == tok5 and httpd5.panel.setup_status()["needed"], "失败后应保留令牌待重试"
         finally:
             svc_mod.cfgedit.patch_many = orig_patch
+        # R6-04：只读配置产生 PermissionError（OSError 子类）时不能被令牌分支误判成 403
+        def _deny(*a, **k):
+            raise PermissionError("read-only file system")
+        svc_mod.cfgedit.patch_many = _deny
+        try:
+            st, j = call5(good5)
+            assert st == 500 and "无法保存配置" in j["error"], (st, j)
+            assert httpd5.panel.setup_token() == tok5 and httpd5.panel.setup_status()["needed"], "权限失败后应保留令牌待重试"
+        finally:
+            svc_mod.cfgedit.patch_many = orig_patch
         st, j = call5(good5)
         assert st == 200 and j["ok"] and httpd5.panel.setup_token() == "", (st, j)
         httpd5.shutdown()
 
-        # 0e) R5-05：/star/check 5 秒冷却 + 非阻塞单飞（并发只触发一次真正检测）
+        # 0e) R6-03：星标检测守卫（冷却 + 单飞）下沉到 StarService，覆盖 GET/POST 所有入口
         cfg_s_file = Path(tmp) / "config_star.toml"
         cfg_s_file.write_text("", encoding="utf-8")
         cfg_star = Config(app_id="a", app_secret="s", dry_run=True, panel_password="pw",
@@ -996,9 +1008,9 @@ def main() -> int:
 
         httpd_s.panel.star.check = fake_star_check
 
-        def star_post():
+        def star_req(method, path, data=None):
             op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            req = urllib.request.Request(base_s + "/panel/api/star/check", data=b"{}", method="POST",
+            req = urllib.request.Request(base_s + path, data=data, method=method,
                                          headers={"Content-Type": "application/json"})
             try:
                 with op.open(req, timeout=10) as resp:
@@ -1006,12 +1018,21 @@ def main() -> int:
             except urllib.error.HTTPError as exc:
                 return exc.code, json.loads(exc.read().decode())
 
+        def star_post():
+            return star_req("POST", "/panel/api/star/check", b"{}")
+
+        # R6-02/R6-03：未鉴权 GET /star 不触发网络，占位必须 starred=False 且 checking=True
+        st, j = star_req("GET", "/panel/api/star")
+        d_get = j.get("data") or {}
+        assert st == 200 and not star_calls, (st, j, star_calls)
+        assert d_get.get("checking") is True and d_get.get("starred") is False, d_get
         st, j = star_post()
         assert st == 200 and j["ok"] and len(star_calls) == 1, (st, j, star_calls)
+        assert (j.get("data") or {}).get("starred") is True, j
         st, j = star_post()
-        assert st == 200 and len(star_calls) == 1, (st, j, star_calls)  # 冷却内不重复检测
+        assert st == 200 and len(star_calls) == 1, (st, j, star_calls)  # 冷却/缓存内不重复检测
         httpd_s.panel.star._cache = None
-        httpd_s.star_check_at = 0.0
+        httpd_s.panel.star._last_check = 0.0
         star_delay["s"] = 0.6
         star_started.clear()
         star_res: list[tuple[int, dict]] = []
@@ -1021,12 +1042,70 @@ def main() -> int:
 
         th1 = threading.Thread(target=_sp); th1.start()
         assert star_started.wait(5), "首个星标检测未开始"
+        # 真实网络检测进行中：GET /star 与并发的 POST /star/check 都不得再触发网络
+        st_g, j_g = star_req("GET", "/panel/api/star")
+        assert st_g == 200 and not star_calls[2:], (st_g, j_g, star_calls)
+        assert (j_g.get("data") or {}).get("checking") is True and (j_g.get("data") or {}).get("starred") is False, j_g
         th2 = threading.Thread(target=_sp); th2.start()  # 检测进行中到达：应立即返回而非排队
         th1.join(10); th2.join(10)
         assert len(star_calls) == 2 and len(star_res) == 2, (star_calls, star_res)
         assert all(code == 200 for code, _ in star_res), star_res
         assert any((j.get("data") or {}).get("checking") for _, j in star_res), star_res
+        assert all((j.get("data") or {}).get("starred") is False
+                   for _, j in star_res if (j.get("data") or {}).get("checking")), star_res
         httpd_s.shutdown()
+
+        # 0f) R6-01：真实 BotRuntime 首次启动（无凭证）→ 初始化后热启动
+        cfg6_file = Path(tmp) / "config6.toml"
+        cfg6_file.write_text("", encoding="utf-8")
+        cfg6 = Config(app_id="", app_secret="", dry_run=True, panel_password="",
+                      panel_enabled=True, panel_host="127.0.0.1", panel_port=0,
+                      listen_host="127.0.0.1", listen_port=0, db_path=Path(tmp) / "t6.db",
+                      source_path=cfg6_file, llm_enabled=False, plugins_enabled=False)
+        rt6 = BotRuntime(cfg6, Store(Path(tmp) / "t6.db"), None)
+        hook6 = _HookServer((cfg6.listen_host, cfg6.listen_port), _HookHandler, cfg6, None, rt6.pipeline)
+        rt6.webhook_httpd = hook6
+        threading.Thread(target=hook6.serve_forever, daemon=True).start()
+        rt6.start()
+        try:
+            assert rt6.pipeline.on_message is None and rt6.pipeline.on_event is None
+            assert hook6.routes[cfg6.webhook_path]["signer"] is None
+            panel6 = rt6.panel_httpd
+            assert panel6 is not None, "面板未启动"
+            tok6 = panel6.panel.setup_token()
+            p6 = panel6.server_address[1]
+            h6 = hook6.server_address[1]
+            body6 = {"setup_token": tok6, "app_id": "app6", "app_secret": "sec6xyz",
+                     "panel_password": "pw6abc"}
+            op6 = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req6 = urllib.request.Request(f"http://127.0.0.1:{p6}/panel/api/setup",
+                                          data=json.dumps(body6).encode(), method="POST",
+                                          headers={"Content-Type": "application/json",
+                                                   "Origin": f"http://127.0.0.1:{p6}"})
+            with op6.open(req6, timeout=10) as resp6:
+                j6 = json.loads(resp6.read().decode())
+            assert j6["ok"] and j6.get("activated") is True and j6.get("restart_required") is False, j6
+            assert rt6.pipeline.on_message is not None and rt6.pipeline.on_event is not None
+            signer6 = hook6.routes[cfg6.webhook_path]["signer"]
+            assert signer6 is not None and hook6.signer is signer6
+            assert rt6.engine._thread.is_alive() and rt6.scheduler is not None, "初始化后引擎/调度器未启动"
+            # op=13 回调地址校验不再 503，且能返回平台要求的签名
+            op_req = urllib.request.Request(
+                f"http://127.0.0.1:{h6}{cfg6.webhook_path}",
+                data=json.dumps({"op": 13, "d": {"plain_token": "tok123", "event_ts": "1700000000"}}).encode(),
+                method="POST", headers={"Content-Type": "application/json"})
+            with op6.open(op_req, timeout=10) as resp_h:
+                jh = json.loads(resp_h.read().decode())
+                st_h = resp_h.status
+            assert st_h == 200 and jh.get("plain_token") == "tok123" and jh.get("signature"), (st_h, jh)
+            # 幂等：重复 activate 不重复启动线程
+            th6 = rt6.engine._thread
+            rt6.activate()
+            assert rt6.engine._thread is th6
+        finally:
+            rt6.stop()
+            hook6.shutdown()
+            hook6.server_close()
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

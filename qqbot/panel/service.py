@@ -30,14 +30,20 @@ from ..wordcloud import word_freq
 SESSION_TTL = 12 * 3600
 
 
+class SetupWriteError(RuntimeError):
+    """初始化写配置失败（只读/磁盘满等），与令牌校验/状态校验失败区分（R6-04）。"""
+
+
 class PanelService:
     def __init__(self, cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
-                 plugins=None):
+                 plugins=None, on_initialized=None):
         self.cfg = cfg
         self.store = store
         self.tokens = tokens
         self.api = api
         self.plugins = plugins
+        # 首次初始化成功后的热启动回调（由装配层 bootstrap 注入；None 表示只落配置不启动进程）
+        self.on_initialized = on_initialized
         self._title_fail: dict[str, float] = {}
         # 不活跃清理按群互斥：面板是多线程 HTTP，两个并发请求可能对同一批成员重复移出
         self._inactive_busy: set[str] = set()
@@ -381,8 +387,7 @@ class PanelService:
             given = str(body.get("setup_token") or "").strip()
             expected = self._setup_token
             if not expected or not given or not hmac.compare_digest(given, expected):
-                raise PermissionError(
-                    "初始化令牌不正确：请查看服务端启动日志，或读取 data/panel_setup_token.txt")
+                raise PermissionError("初始化令牌不正确：请查看服务端启动日志获取一次性令牌")
             app_id = (body.get("app_id") or "").strip()
             secret = (body.get("app_secret") or "").strip()
             password = body.get("panel_password") or ""
@@ -391,11 +396,15 @@ class PanelService:
             if len(password) < 6:
                 raise ValueError("面板密码至少 6 位")
 
-            cfgedit.patch_many(self.cfg.source_path, "bot",
-                               {"app_id": app_id, "app_secret": secret})
-            cfgedit.patch_many(self.cfg.source_path, "panel", {"password": password})
+            try:
+                cfgedit.patch_many(self.cfg.source_path, "bot",
+                                   {"app_id": app_id, "app_secret": secret})
+                cfgedit.patch_many(self.cfg.source_path, "panel", {"password": password})
+            except OSError as exc:
+                # 包成专用异常：PermissionError 也是 OSError，不能被 HTTP 层的令牌校验分支误判成 403
+                raise SetupWriteError(str(exc)) from exc
 
-            # 热生效：cfg 与 token 缓存都是同一批对象，改完不用重启
+            # 热生效：cfg 与 token 缓存都是同一批对象
             self.cfg.app_id = app_id
             self.cfg.app_secret = secret
             self.cfg.panel_password = password
@@ -408,8 +417,16 @@ class PanelService:
                 self.setup_token_path().unlink(missing_ok=True)
             except OSError:
                 pass
+            # 热启动机器人：绑定 webhook 验签、接上消息/事件回调并启动各引擎（R6-01）
+            activated = True
+            if self.on_initialized is not None:
+                try:
+                    self.on_initialized()
+                except Exception as exc:
+                    activated = False
+                    print(f"[panel] 初始化后自动启动失败: {type(exc).__name__}: {exc}", flush=True)
             self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
-            return {"ok": True}
+            return {"ok": True, "activated": activated, "restart_required": not activated}
 
     def create_rule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()

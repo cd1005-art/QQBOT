@@ -51,9 +51,9 @@ html[data-theme="light"] .err{color:#b22a2a}
   <h1>初始化 QQBOT</h1>
   <p class="sub">首次启动需要初始化令牌与三项配置信息，保存后立即生效，无需重启</p>
 
-  <label><span>初始化令牌（见服务端启动日志，或读取 <code>data/panel_setup_token.txt</code>）</span><input id="setupToken" placeholder="一次性令牌，初始化成功后作废" autocomplete="off"></label>
+  <label><span>初始化令牌（见服务端启动日志）</span><input id="setupToken" placeholder="一次性令牌，初始化成功后作废" autocomplete="off"></label>
   <label><span>AppID</span><input id="appid" placeholder="开放平台 → 开发设置"></label>
-  <label><span>AppSecret</span><input id="secret" type="password" placeholder="仅保存在本机 config.toml"></label>
+  <label><span>AppSecret</span><input id="secret" type="password" placeholder="仅保存在本机配置文件"></label>
   <label><span>面板登录密码（≥6 位）</span><input id="pwd" type="password" placeholder="用于登录本控制台"></label>
 
   <button id="btn" onclick="submitSetup()">保存并进入控制台</button>
@@ -79,7 +79,18 @@ async function submitSetup() {
     const r = await fetch("/panel/api/setup", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) });
     const j = await r.json();
-    if (j.ok) { location.replace("/panel/"); return; }
+    if (j.ok) {
+      // 热启动失败时如实提示需要重启，不谎称“立即生效”
+      if (j.restart_required) {
+        $("#err").textContent = "配置已保存，但自动启动未成功，请重启服务后生效";
+        $("#btn").textContent = "进入控制台";
+        $("#btn").disabled = false;
+        $("#btn").onclick = () => location.replace("/panel/");
+        return;
+      }
+      location.replace("/panel/");
+      return;
+    }
     $("#err").textContent = j.error || "保存失败";
   } catch (e) {
     $("#err").textContent = "请求失败：" + e.message;

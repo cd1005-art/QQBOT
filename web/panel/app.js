@@ -1,32 +1,32 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261227j";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227j";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261227j";
-import { viewGroups } from "./js/views/groups.js?v=20261227j";
-import { viewChat } from "./js/views/chat.js?v=20261227j";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227j";
-import { viewSettings } from "./js/views/settings.js?v=20261227j";
-import { viewRules } from "./js/views/rules.js?v=20261227j";
-import { viewSchedules } from "./js/views/schedules.js?v=20261227j";
-import { viewPanels } from "./js/views/panels.js?v=20261227j";
-import { viewApprovals } from "./js/views/approvals.js?v=20261227j";
-import { viewReviews } from "./js/views/reviews.js?v=20261227j";
-import { viewGallery } from "./js/views/gallery.js?v=20261227j";
-import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227j";
-import * as dashboard from "./js/views/dashboard.js?v=20261227j";
-import * as groups from "./js/views/groups.js?v=20261227j";
-import * as joins from "./js/views/joins.js?v=20261227j";
-import * as chat from "./js/views/chat.js?v=20261227j";
-import * as events from "./js/views/events.js?v=20261227j";
-import * as settings from "./js/views/settings.js?v=20261227j";
-import * as rules from "./js/views/rules.js?v=20261227j";
-import * as schedules from "./js/views/schedules.js?v=20261227j";
-import * as panels from "./js/views/panels.js?v=20261227j";
-import * as approvals from "./js/views/approvals.js?v=20261227j";
-import * as reviews from "./js/views/reviews.js?v=20261227j";
-import * as gallery from "./js/views/gallery.js?v=20261227j";
-import * as sharedlists from "./js/views/sharedlists.js?v=20261227j";
+import * as core from "./js/core.js?v=20261227k";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227k";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261227k";
+import { viewGroups } from "./js/views/groups.js?v=20261227k";
+import { viewChat } from "./js/views/chat.js?v=20261227k";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227k";
+import { viewSettings } from "./js/views/settings.js?v=20261227k";
+import { viewRules } from "./js/views/rules.js?v=20261227k";
+import { viewSchedules } from "./js/views/schedules.js?v=20261227k";
+import { viewPanels } from "./js/views/panels.js?v=20261227k";
+import { viewApprovals } from "./js/views/approvals.js?v=20261227k";
+import { viewReviews } from "./js/views/reviews.js?v=20261227k";
+import { viewGallery } from "./js/views/gallery.js?v=20261227k";
+import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227k";
+import * as dashboard from "./js/views/dashboard.js?v=20261227k";
+import * as groups from "./js/views/groups.js?v=20261227k";
+import * as joins from "./js/views/joins.js?v=20261227k";
+import * as chat from "./js/views/chat.js?v=20261227k";
+import * as events from "./js/views/events.js?v=20261227k";
+import * as settings from "./js/views/settings.js?v=20261227k";
+import * as rules from "./js/views/rules.js?v=20261227k";
+import * as schedules from "./js/views/schedules.js?v=20261227k";
+import * as panels from "./js/views/panels.js?v=20261227k";
+import * as approvals from "./js/views/approvals.js?v=20261227k";
+import * as reviews from "./js/views/reviews.js?v=20261227k";
+import * as gallery from "./js/views/gallery.js?v=20261227k";
+import * as sharedlists from "./js/views/sharedlists.js?v=20261227k";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
 Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
@@ -110,21 +110,27 @@ export async function starGate() {
   const repo = d.repo || "cd1005-art/QQBOT";
   $("#starRepo").textContent = `本项目完全免费，使用前请为 ${repo} 点一个 Star`;
   $("#starLink").href = `https://github.com/${repo}`;
-  $("#starMsg").textContent = d.user
-    ? `正在校验 GitHub 用户：${d.user}${d.error ? " · " + d.error : ""}`
-    : (d.error || "未配置 GitHub 用户名");
+  // checking=true 表示尚未检测/检测进行中，不能当成“验证通过”，提示用户手动点击重新检测（R6-02）
+  $("#starMsg").textContent = d.checking
+    ? "尚未完成检测，请点击下方「重新检测」"
+    : (d.user
+      ? `正在校验 GitHub 用户：${d.user}${d.error ? " · " + d.error : ""}`
+      : (d.error || "未配置 GitHub 用户名"));
   return false;
 }
 
 export async function recheckStar() {
   $("#starMsg").textContent = "检测中…";
   const j = await api("/panel/api/star/check", { method: "POST" });
-  if (j.ok && j.data && j.data.starred) {
+  const d = (j.ok && j.data) || {};
+  if (d.starred && !d.checking) {
     $("#stargate").classList.add("hide");
     toast("验证通过，感谢支持", "ok");
     boot();
   } else {
-    $("#starMsg").textContent = (j.ok && j.data && j.data.error) || "还没检测到 Star，点完稍等几秒再试";
+    $("#starMsg").textContent = d.checking
+      ? "检测中，请稍后重试"
+      : (d.error || "还没检测到 Star，点完稍等几秒再试");
   }
 }
 

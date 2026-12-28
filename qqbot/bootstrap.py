@@ -115,6 +115,58 @@ class BotRuntime:
             on_event=self.on_event if cfg.has_credentials() else None)
         self.scheduler = None
         self.panel_httpd = None
+        self.webhook_httpd = None
+        self._started = False
+        self._start_lock = threading.Lock()
+
+    def _start_services(self):
+        """启动引擎与调度器（调用前需已有凭证；start/activate 共用，靠 _start_lock 保证只跑一次）。"""
+        cfg = self.cfg
+        self.engine.start()
+        self.flood.start()
+        self.welcome.start()
+        self.verify.start()
+        self.report.start()
+        self.checkin.start()
+        self.joinflow.start()
+        if cfg.plugins_enabled:
+            self.plugins.start()
+        self.scheduler = Scheduler(cfg, self.store, self.api)
+        self.scheduler.start()
+        self.chat.start()
+        self.vision.start()
+        self.textaudit.start()
+        self.batchaudit.start()
+        if cfg.batch_audit_enabled:
+            print(f"[batchaudit] 整窗批量 AI 审核已启用 interval={cfg.batch_audit_interval}s "
+                  f"window={cfg.batch_audit_window}s action={cfg.batch_audit_action}", flush=True)
+        if cfg.vision_enabled:
+            print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
+        if cfg.llm_enabled:
+            print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
+
+    def activate(self) -> None:
+        """首次初始化成功后热启动（R6-01）：补 webhook 验签器、接上回调并启动各引擎，幂等。"""
+        with self._start_lock:
+            if self._started:
+                return
+            cfg = self.cfg
+            if not cfg.has_credentials():
+                raise RuntimeError("凭证尚未配置，无法启动")
+            signer = Signer(cfg.app_secret)
+            self.signer = signer
+            httpd = self.webhook_httpd
+            if httpd is not None:
+                httpd.signer = signer
+                route = httpd.routes.get(cfg.webhook_path)
+                if route is not None:
+                    route["signer"] = signer
+            # 回调原本因无凭证为 None，热绑定后入队事件才会进入规则/对话等引擎
+            self.pipeline.on_message = self.on_message
+            self.pipeline.on_event = self.on_event
+            self._start_services()
+            self._started = True
+            print(f"[serve] 实例 {cfg.bot_key or cfg.app_id} 初始化后已热启动", flush=True)
 
     def start(self):
         cfg, store = self.cfg, self.store
@@ -123,30 +175,13 @@ class BotRuntime:
         except Exception:
             pass
         if cfg.has_credentials():
-            self.engine.start()
-            self.flood.start()
-            self.welcome.start()
-            self.verify.start()
-            self.report.start()
-            self.checkin.start()
-            self.joinflow.start()
-            if cfg.plugins_enabled:
-                self.plugins.start()
-            self.scheduler = Scheduler(cfg, store, self.api)
-            self.scheduler.start()
-            self.chat.start()
-            self.vision.start()
-            self.textaudit.start()
-            self.batchaudit.start()
-            if cfg.batch_audit_enabled:
-                print(f"[batchaudit] 整窗批量 AI 审核已启用 interval={cfg.batch_audit_interval}s "
-                      f"window={cfg.batch_audit_window}s action={cfg.batch_audit_action}", flush=True)
-            if cfg.vision_enabled:
-                print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
-            if cfg.llm_enabled:
-                print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
+            with self._start_lock:
+                if not self._started:
+                    self._start_services()
+                    self._started = True
         if cfg.panel_enabled:
-            self.panel_httpd = build_panel(cfg, store, self.tokens, self.api, plugins=self.plugins)
+            self.panel_httpd = build_panel(cfg, store, self.tokens, self.api, plugins=self.plugins,
+                                           on_initialized=self.activate)
             threading.Thread(target=self.panel_httpd.serve_forever, kwargs={"poll_interval": 0.5},
                              daemon=True).start()
             print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/"
@@ -190,6 +225,7 @@ def run_server(cfg: Config, store: Store, signer: "Signer | None"):
     """单机器人主进程入口：webhook + 面板双端口。"""
     rt = BotRuntime(cfg, store, signer)
     httpd = _Server((cfg.listen_host, cfg.listen_port), _Handler, cfg, signer, rt.pipeline)
+    rt.webhook_httpd = httpd  # 首次初始化时热启动需要回写 webhook 验签器与回调
     rt.start()
 
     def _shutdown(signum, frame):
@@ -224,6 +260,8 @@ def run_all(configs: list[Config]):
     first = configs[0]
     httpd = _Server((first.listen_host, first.listen_port), _Handler, first, None, None,
                     routes=routes)
+    for rt in runtimes:
+        rt.webhook_httpd = httpd
 
     def _shutdown(signum, frame):
         print(f"\n[serve] 收到信号 {signum}，停止监听", flush=True)

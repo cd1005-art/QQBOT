@@ -20,7 +20,7 @@ from ..imagegen import GenError
 from ..llm import LLMError
 from ..scheduler import next_after
 from ..store import Store
-from .service import SESSION_TTL, PanelService
+from .service import SESSION_TTL, PanelService, SetupWriteError
 
 STATIC = Path(__file__).resolve().parent.parent.parent / "web" / "panel"
 
@@ -364,32 +364,21 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/panel/api/star/check":
-            # 5 秒冷却 + 非阻塞单飞：已有检测在进行时立即返回缓存/占位，不排队占用线程（R5-05）
-            data = None
-            if self.server.star_lock.acquire(blocking=False):
-                try:
-                    now = time.time()
-                    if now - self.server.star_check_at >= 5:
-                        self.server.star_check_at = now
-                        data = p.star_status(force=True)
-                    else:
-                        data = p.star_status(force=False)
-                finally:
-                    self.server.star_lock.release()
-            if data is None:
-                data = p.star.cached_status()
-            self._json({"ok": True, "data": data})
+            # 冷却 + 单飞守卫已下沉到 StarService.refresh()（R6-03），这里不再维护第二套锁
+            self._json({"ok": True, "data": p.star_status(force=True)})
             return
 
         if path == "/panel/api/setup":
             try:
                 self._json(p.do_setup(self._body()))
+            except SetupWriteError:
+                # 配置写入失败（只读/磁盘满）时保留初始化令牌，返回可读错误供重试
+                self._json({"ok": False, "error": "无法保存配置，请检查配置文件写权限后重试"}, 500)
             except PermissionError as exc:
                 self._json({"ok": False, "error": str(exc)}, 403)
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except OSError:
-                # 配置写入失败（只读/磁盘满）时保留初始化令牌，返回可读错误供重试
                 self._json({"ok": False, "error": "无法保存配置，请检查配置文件写权限后重试"}, 500)
             return
 
@@ -795,15 +784,13 @@ class _Server(ThreadingHTTPServer):
         # 登录防爆破状态：{ip: [最近失败时间戳]}，受 login_lock 保护
         self.login_lock = threading.Lock()
         self.login_fails: dict[str, list[float]] = {}
-        # /star/check 强制检测冷却与单飞锁
-        self.star_lock = threading.Lock()
-        self.star_check_at = 0.0
 
 
 def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
-                 plugins=None) -> ThreadingHTTPServer:
+                 plugins=None, on_initialized=None) -> ThreadingHTTPServer:
     """构造面板服务（不启动），由主进程负责线程与关停。"""
-    panel = PanelService(cfg, store, tokens, api, plugins=plugins)
+    panel = PanelService(cfg, store, tokens, api, plugins=plugins,
+                         on_initialized=on_initialized)
     httpd = _Server((cfg.panel_host, cfg.panel_port), _Handler, panel)
     if not cfg.panel_password:
         print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)

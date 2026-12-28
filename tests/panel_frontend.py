@@ -176,6 +176,9 @@ def check_static() -> list[str]:
         ("app.js", "网络请求失败，请重试" in app_src.split("export async function recheckStar")[-1][:600],
          "重新检测缺少网络异常兜底"),
         ("setup.html", "无需重启" not in setup_src, "初始化页仍绝对承诺无需重启"),
+        # R8-S2：非 2xx 的 {ok:false} 必须提示服务错误，不能误报未点 Star
+        ("app.js", "if (!j.ok)" in app_src.split("export async function recheckStar")[-1][:900]
+         and "检测服务请求失败" in app_src, "重新检测未区分服务端/网关错误"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

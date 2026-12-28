@@ -1,32 +1,32 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261227l";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227l";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261227l";
-import { viewGroups } from "./js/views/groups.js?v=20261227l";
-import { viewChat } from "./js/views/chat.js?v=20261227l";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227l";
-import { viewSettings } from "./js/views/settings.js?v=20261227l";
-import { viewRules } from "./js/views/rules.js?v=20261227l";
-import { viewSchedules } from "./js/views/schedules.js?v=20261227l";
-import { viewPanels } from "./js/views/panels.js?v=20261227l";
-import { viewApprovals } from "./js/views/approvals.js?v=20261227l";
-import { viewReviews } from "./js/views/reviews.js?v=20261227l";
-import { viewGallery } from "./js/views/gallery.js?v=20261227l";
-import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227l";
-import * as dashboard from "./js/views/dashboard.js?v=20261227l";
-import * as groups from "./js/views/groups.js?v=20261227l";
-import * as joins from "./js/views/joins.js?v=20261227l";
-import * as chat from "./js/views/chat.js?v=20261227l";
-import * as events from "./js/views/events.js?v=20261227l";
-import * as settings from "./js/views/settings.js?v=20261227l";
-import * as rules from "./js/views/rules.js?v=20261227l";
-import * as schedules from "./js/views/schedules.js?v=20261227l";
-import * as panels from "./js/views/panels.js?v=20261227l";
-import * as approvals from "./js/views/approvals.js?v=20261227l";
-import * as reviews from "./js/views/reviews.js?v=20261227l";
-import * as gallery from "./js/views/gallery.js?v=20261227l";
-import * as sharedlists from "./js/views/sharedlists.js?v=20261227l";
+import * as core from "./js/core.js?v=20261227m";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227m";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261227m";
+import { viewGroups } from "./js/views/groups.js?v=20261227m";
+import { viewChat } from "./js/views/chat.js?v=20261227m";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227m";
+import { viewSettings } from "./js/views/settings.js?v=20261227m";
+import { viewRules } from "./js/views/rules.js?v=20261227m";
+import { viewSchedules } from "./js/views/schedules.js?v=20261227m";
+import { viewPanels } from "./js/views/panels.js?v=20261227m";
+import { viewApprovals } from "./js/views/approvals.js?v=20261227m";
+import { viewReviews } from "./js/views/reviews.js?v=20261227m";
+import { viewGallery } from "./js/views/gallery.js?v=20261227m";
+import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227m";
+import * as dashboard from "./js/views/dashboard.js?v=20261227m";
+import * as groups from "./js/views/groups.js?v=20261227m";
+import * as joins from "./js/views/joins.js?v=20261227m";
+import * as chat from "./js/views/chat.js?v=20261227m";
+import * as events from "./js/views/events.js?v=20261227m";
+import * as settings from "./js/views/settings.js?v=20261227m";
+import * as rules from "./js/views/rules.js?v=20261227m";
+import * as schedules from "./js/views/schedules.js?v=20261227m";
+import * as panels from "./js/views/panels.js?v=20261227m";
+import * as approvals from "./js/views/approvals.js?v=20261227m";
+import * as reviews from "./js/views/reviews.js?v=20261227m";
+import * as gallery from "./js/views/gallery.js?v=20261227m";
+import * as sharedlists from "./js/views/sharedlists.js?v=20261227m";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
 Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
@@ -128,7 +128,12 @@ export async function recheckStar() {
     $("#starMsg").textContent = "网络请求失败，请重试";  // 断网/401 时不能停在“检测中…”（R7-04）
     return;
   }
-  const d = (j.ok && j.data) || {};
+  if (!j.ok) {
+    // 500/502/503 等会以 {ok:false,error} 返回：必须报服务错误，不能误报成“还没点 Star”（R8-S2）
+    $("#starMsg").textContent = j.error || "检测服务请求失败，请稍后重试";
+    return;
+  }
+  const d = j.data || {};
   if (d.starred && !d.checking) {
     $("#stargate").classList.add("hide");
     toast("验证通过，感谢支持", "ok");

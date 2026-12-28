@@ -1186,6 +1186,31 @@ def main() -> int:
         assert rt8.pipeline.on_message is None and rt8.pipeline.on_event is None, "失败后应回滚 pipeline 回调"
         rt8.pipeline.stop()
 
+        # 0h) R8-S1：前几项已启动、后续项抛错时，已启动线程必须回收
+        cfg9_file = Path(tmp) / "config9.toml"
+        cfg9_file.write_text("", encoding="utf-8")
+        cfg9 = Config(app_id="app9", app_secret="sec9xyz", dry_run=True,
+                      panel_enabled=False, db_path=Path(tmp) / "t9.db", source_path=cfg9_file)
+        rt9 = BotRuntime(cfg9, Store(Path(tmp) / "t9.db"), None)
+
+        def _fail_verify():
+            raise RuntimeError("verify boom")
+
+        rt9.verify.start = _fail_verify  # type: ignore[method-assign]
+        try:
+            rt9.activate()
+            raise AssertionError("部分启动失败应抛出异常")
+        except RuntimeError:
+            pass
+        assert rt9.signer is None and not rt9._started and rt9.scheduler is None
+        assert rt9.pipeline.on_message is None and rt9.pipeline.on_event is None
+        deadline9 = time.time() + 3
+        while time.time() < deadline9 and (rt9.engine._thread.is_alive() or rt9.flood._thread.is_alive()):
+            time.sleep(0.05)
+        assert not rt9.engine._thread.is_alive() and not rt9.flood._thread.is_alive(), \
+            "部分启动失败后已启动线程未回收"
+        rt9.pipeline.stop()
+
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie
         cfg2 = Config(app_id="a", app_secret="s", dry_run=False, panel_password="pw2",

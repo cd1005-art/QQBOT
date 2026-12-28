@@ -118,25 +118,33 @@ class BotRuntime:
         self.webhook_httpd = None
         self._started = False
         self._start_lock = threading.Lock()
+        self._started_services: list = []
 
     def _start_services(self):
         """启动引擎与调度器（调用前需已有凭证；start/activate 共用，靠 _start_lock 保证只跑一次）。"""
         cfg = self.cfg
-        self.engine.start()
-        self.flood.start()
-        self.welcome.start()
-        self.verify.start()
-        self.report.start()
-        self.checkin.start()
-        self.joinflow.start()
+        started: list = []
+        self._started_services = started
+
+        def _up(svc):
+            svc.start()
+            started.append(svc)  # 记录已启动项，失败时逐个回收（R8-S1）
+
+        _up(self.engine)
+        _up(self.flood)
+        _up(self.welcome)
+        _up(self.verify)
+        _up(self.report)
+        _up(self.checkin)
+        _up(self.joinflow)
         if cfg.plugins_enabled:
-            self.plugins.start()
+            _up(self.plugins)
         self.scheduler = Scheduler(cfg, self.store, self.api)
-        self.scheduler.start()
-        self.chat.start()
-        self.vision.start()
-        self.textaudit.start()
-        self.batchaudit.start()
+        _up(self.scheduler)
+        _up(self.chat)
+        _up(self.vision)
+        _up(self.textaudit)
+        _up(self.batchaudit)
         if cfg.batch_audit_enabled:
             print(f"[batchaudit] 整窗批量 AI 审核已启用 interval={cfg.batch_audit_interval}s "
                   f"window={cfg.batch_audit_window}s action={cfg.batch_audit_action}", flush=True)
@@ -144,6 +152,16 @@ class BotRuntime:
             print(f"[vision] 图片审核已启用 model={cfg.vision_model or cfg.llm_model}", flush=True)
         if cfg.llm_enabled:
             print(f"[chat] 对话已启用 model={cfg.llm_model} trigger={cfg.llm_trigger}", flush=True)
+
+    def _rollback_services(self):
+        """回收本轮已启动的服务线程（R8-S1）；stop 均为幂等置位。"""
+        for svc in reversed(self._started_services):
+            try:
+                svc.stop()
+            except Exception as exc:
+                print(f"[serve] 回滚停止服务失败: {type(exc).__name__}: {exc}", flush=True)
+        self._started_services = []
+        self.scheduler = None
 
     def activate(self) -> None:
         """首次初始化成功后热启动（R6-01）：先绑定回调并启动引擎，最后才开放 webhook 验签（R7-03）。"""
@@ -160,7 +178,8 @@ class BotRuntime:
             try:
                 self._start_services()
             except Exception:
-                # 启动失败：回滚回调，且不发布 signer，平台侧不会收到 200 吞掉事件
+                # 启动失败：回收已启动线程、回滚回调，且不发布 signer，平台侧不会收到 200 吞掉事件
+                self._rollback_services()
                 self.pipeline.on_message = None
                 self.pipeline.on_event = None
                 raise

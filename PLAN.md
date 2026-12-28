@@ -623,3 +623,16 @@ keep_local = false      # 是否同时落盘一份
 - 送 `R-20261227-01-r7` 复核。
 
 **R-20261227-01 遗留待办（r6，已在 v1.31.6 处理并送 r7）**：R6-01 初始化后热启动（webhook 验签/回调/引擎/调度器）+ 页面如实提示；R6-02 占位不得满足星标门槛；R6-03 星标守卫下沉覆盖所有入口；R6-04 配置写入权限错误不再误判 403；R6-05 平台成员请求异常兜底；R6-06 补行为性测试（首启热启动、混合并发、PermissionError、前端契约）。
+
+**R-20261227-01-r7 复核（v1.31.6，Codex CLI 只读快照，12.6 分钟）→ BLOCK**（0 阻断 / 2 高危 / 4 建议；UX 高 1 中 1 低 1）：R6-01/R6-02/R6-04/R6-05/R6-06/UX 项已实现，R6-03 部分；高危 R7-01（`refresh()` 无论 force 均先命中 12 小时缓存，失败结果 12 小时内无法通过「重新检测」刷新）、R7-02（`cached_status()`/`checked()` 不校验 12 小时 TTL，过期 `starred=True` 缓存永久放行）；建议 R7-03（`activate()` 先开放 signer 再绑定回调/启动服务，存在验签通过但被吞事件窗口与失败不回滚）、R7-04（`recheckStar()` 无 try/catch，断网停在「检测中…」）、R7-05（初始化页仍绝对承诺「无需重启」）、R7-06（测试缺失败重测/TTL 过期/签名事件回调/调度器线程存活/失败回滚）；报告 `docs/独立审核/报告/R-20261227-01-r7-codex.md`。按门禁暂停部署，修复后送 r8。
+
+**R-20261227-01-r8 修复（v1.31.7，待复核）**：
+- R7-01：`StarService.refresh(force=False)`——`status(force=True)`（POST `/star/check`）传 `force=True` 跳过 12 小时缓存，仅保留 5 秒冷却与非阻塞单飞；失败结果不再挡住用户点 Star 后的重新检测；
+- R7-02：抽出 `_fresh_cache(now)` 统一校验 12 小时 TTL；`cached_status()` 与 `checked()` 仅使用未过期缓存，过期返回 `starred=False, checking=True` 占位/`None`，公开 GET 不再被过期成功缓存长期放行；
+- R7-03：`activate()` 调整顺序——先热绑定 `pipeline.on_message/on_event` 并 `_start_services()`，成功后才发布 `signer` 与回写路由；启动异常时回滚回调、不发布 signer、不置 `_started`；
+- R7-04：`recheckStar()` 增加 `try/catch`，请求 reject 时提示「网络请求失败，请重试」；
+- R7-05：初始化页副标题改为「保存后会自动生效；若自动启动失败，将提示您重启服务」；
+- R7-06：`tests/panel_http.py` 增加失败→冷却→重测成功（`False → 冷却内不触网 → 冷却后可刷新为 True`）、13 小时过期缓存 GET 返回占位且 `checked() is None`、真实签名事件 POST 进入 pipeline 并触达热绑定 `on_message`、调度器/引擎线程存活、显式 `routes` 多实例回写、`_start_services` 失败回滚断言；`tests/panel_frontend.py` 增加 `recheckStar` 兜底与初始化页无「无需重启」契约。静态版本 `20261227k → 20261227l`。
+- 送 `R-20261227-01-r8` 复核。
+
+**R-20261227-01 遗留待办（r7，已在 v1.31.7 处理并送 r8）**：R7-01 强制重测跳过缓存；R7-02 缓存 TTL 校验；R7-03 热启动顺序与失败回滚；R7-04 重测异常兜底；R7-05 初始化页文案一致性；R7-06 失败重测/TTL/签名事件/线程/回滚测试。

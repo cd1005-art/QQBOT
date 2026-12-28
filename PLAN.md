@@ -650,3 +650,11 @@ keep_local = false      # 是否同时落盘一份
 **R-20261227-01-r9 复核（v1.31.8，Codex CLI 只读快照，11.8 分钟）→ PASS WITH WARNINGS**（0 阻断 / 0 高危 / 3 建议；UX 低 1）：R8-S1、R8-S2 均已实现，未发现阻断/高危；残余建议（低优先，记入待办）：R9-S1（部分启动失败测试未覆盖全部已启动服务与逆序 stop、未覆盖 scheduler 启动后失败）、R9-S2（前端错误分支仅字符串契约，建议用 Node 模拟三态返回做行为测试）、R9-S3（`j.error` 直接展示，非 JSON 的 500/502 HTML 片段可能原样显示，应清洗为统一提示）；报告 `docs/独立审核/报告/R-20261227-01-r9-codex.md`。**门禁通过（0 阻断 / 0 高危），v1.31.8 已部署上线**：容器 running/healthy、面板与回调 HTTP 200、静态 21/21 一致、`index v=20261227m`、实测 `Cache-Control: no-cache, must-revalidate`（部署脚本 --check 的服务端回环 curl 偶发超时显示「(无)」，直连公网与 `panel_frontend --live` 均确认正确）、`panel_frontend --live`（24 只读 + 11 群接口）通过、`panel_browser`（13 页 + 主题切换）通过。
 
 **R-20261227-01 遗留待办（r9 低优先，未阻塞上线）**：R9-S1 用可记录调用顺序的假服务补全回滚测试（含 scheduler 启动后失败）；R9-S2 用 Node 对 `recheckStar` 的 `{ok:false}`/空 error/reject 三态做行为测试；R9-S3 前端展示错误前过滤 HTML/超长文本，统一为「检测服务请求失败，请稍后重试」。
+
+**R-20261227-01-r10 修复（v1.31.9，待复核）**：
+- R9-S1：`tests/panel_http.py` 0h 改为假服务记录 `start/stop` 调用顺序——覆盖 engine/flood/welcome/verify/report/checkin/joinflow/scheduler 全部启动项，`chat` 启动失败时断言逆序 `stop`、`_started_services` 清空、`scheduler is None`、回调/signer 回滚；另增 `scheduler` 自身启动失败场景断言此前服务全部回收且 scheduler 不入列；
+- R9-S2：新增纯函数模块 `web/panel/js/starmsg.js`（`starRecheckOutcome(j, rejected)` / `safeStarError(err)`），`recheckStar()` 改用该模块；`tests/panel_frontend.py` 用 Node `--input-type=module` 直接执行行为测试（`{ok:false,error}` 正常提示、HTML/空 error/超长/异常前缀/HTTP 状态清洗、reject、`checking` 占位、成功通过、未点 Star 文案）；
+- R9-S3：`safeStarError()` 对 HTML、异常类型前缀、`HTTP 5xx`、超长文本统一返回「检测服务请求失败，请稍后重试」；原始 `j.error` 仅 `console.warn` 写日志。静态版本 `20261227m → 20261227n`，前端模块 16 个。
+- 送 `R-20261227-01-r10` 复核（通过即部署 v1.31.9）。
+
+**R-20261227-01 遗留待办（r9 三条低优先建议，已在 v1.31.9 处理并送 r10）**：R9-S1 全量回滚顺序测试；R9-S2 前端三态行为测试；R9-S3 错误文本清洗。

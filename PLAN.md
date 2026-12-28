@@ -658,3 +658,12 @@ keep_local = false      # 是否同时落盘一份
 - 送 `R-20261227-01-r10` 复核（通过即部署 v1.31.9）。
 
 **R-20261227-01 遗留待办（r9 三条低优先建议，已在 v1.31.9 处理并送 r10）**：R9-S1 全量回滚顺序测试；R9-S2 前端三态行为测试；R9-S3 错误文本清洗。
+
+**R-20261227-01-r10 复核（v1.31.9，Codex CLI 只读快照，15.1 分钟）→ PASS WITH WARNINGS**（0 阻断 / 0 高危 / 2 建议；UX 中 1 低 1）：R9-S1、R9-S2 已完整实现，R9-S3 部分实现；建议 R10-S1（`safeStarError` 正则要求前置 ASCII 字符，纯 `Error:`/`Exception:` 未清洗，测试被 200 字符长度条件掩盖）、R10-U1（未配置 GitHub 用户名时显示「未配置 GitHub 用户名（[about] star_user）」，暴露内部配置项）；报告 `docs/独立审核/报告/R-20261227-01-r10-codex.md`。门禁通过（0 阻断 / 0 高危），按惯例处理建议后送 r11。
+
+**R-20261227-01-r11 修复（v1.31.10，待复核）**：
+- R10-S1：`web/panel/js/starmsg.js` 正则改为 `(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)\b`（允许空前缀）；`tests/panel_frontend.py` Node 行为测试拆分 `Error:`、`Exception:`、`RuntimeError:`、`HTTP 404/502`、`<!doctype`、`<?xml`、80/81 字符边界与正常中文/配置缺失提示断言；
+- R10-U1：`qqbot/star.py` 与 `web/panel/app.js` 未配置用户名文案改为「尚未配置 GitHub 用户名，请联系部署者完成配置」，不暴露 `[about]`/`star_user`；`tests/panel_http.py` 增加 `StarService.cached_status()` 断言不含内部标识。静态版本 `20261227n → 20261227o`。
+- 送 `R-20261227-01-r11` 复核（通过即部署 v1.31.10）。
+
+**R-20261227-01 遗留待办（r10 两项建议，已在 v1.31.10 处理并送 r11）**：R10-S1 异常前缀正则与边界测试；R10-U1 未配置用户名文案去内部标识。

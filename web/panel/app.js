@@ -1,32 +1,33 @@
 /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
 
-import * as core from "./js/core.js?v=20261227m";
-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227m";
-import { viewDashboard } from "./js/views/dashboard.js?v=20261227m";
-import { viewGroups } from "./js/views/groups.js?v=20261227m";
-import { viewChat } from "./js/views/chat.js?v=20261227m";
-import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227m";
-import { viewSettings } from "./js/views/settings.js?v=20261227m";
-import { viewRules } from "./js/views/rules.js?v=20261227m";
-import { viewSchedules } from "./js/views/schedules.js?v=20261227m";
-import { viewPanels } from "./js/views/panels.js?v=20261227m";
-import { viewApprovals } from "./js/views/approvals.js?v=20261227m";
-import { viewReviews } from "./js/views/reviews.js?v=20261227m";
-import { viewGallery } from "./js/views/gallery.js?v=20261227m";
-import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227m";
-import * as dashboard from "./js/views/dashboard.js?v=20261227m";
-import * as groups from "./js/views/groups.js?v=20261227m";
-import * as joins from "./js/views/joins.js?v=20261227m";
-import * as chat from "./js/views/chat.js?v=20261227m";
-import * as events from "./js/views/events.js?v=20261227m";
-import * as settings from "./js/views/settings.js?v=20261227m";
-import * as rules from "./js/views/rules.js?v=20261227m";
-import * as schedules from "./js/views/schedules.js?v=20261227m";
-import * as panels from "./js/views/panels.js?v=20261227m";
-import * as approvals from "./js/views/approvals.js?v=20261227m";
-import * as reviews from "./js/views/reviews.js?v=20261227m";
-import * as gallery from "./js/views/gallery.js?v=20261227m";
-import * as sharedlists from "./js/views/sharedlists.js?v=20261227m";
+import * as core from "./js/core.js?v=20261227n";
+import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20261227n";
+import { viewDashboard } from "./js/views/dashboard.js?v=20261227n";
+import { starRecheckOutcome } from "./js/starmsg.js?v=20261227n";
+import { viewGroups } from "./js/views/groups.js?v=20261227n";
+import { viewChat } from "./js/views/chat.js?v=20261227n";
+import { viewEvents, viewAudit } from "./js/views/events.js?v=20261227n";
+import { viewSettings } from "./js/views/settings.js?v=20261227n";
+import { viewRules } from "./js/views/rules.js?v=20261227n";
+import { viewSchedules } from "./js/views/schedules.js?v=20261227n";
+import { viewPanels } from "./js/views/panels.js?v=20261227n";
+import { viewApprovals } from "./js/views/approvals.js?v=20261227n";
+import { viewReviews } from "./js/views/reviews.js?v=20261227n";
+import { viewGallery } from "./js/views/gallery.js?v=20261227n";
+import { viewSharedLists } from "./js/views/sharedlists.js?v=20261227n";
+import * as dashboard from "./js/views/dashboard.js?v=20261227n";
+import * as groups from "./js/views/groups.js?v=20261227n";
+import * as joins from "./js/views/joins.js?v=20261227n";
+import * as chat from "./js/views/chat.js?v=20261227n";
+import * as events from "./js/views/events.js?v=20261227n";
+import * as settings from "./js/views/settings.js?v=20261227n";
+import * as rules from "./js/views/rules.js?v=20261227n";
+import * as schedules from "./js/views/schedules.js?v=20261227n";
+import * as panels from "./js/views/panels.js?v=20261227n";
+import * as approvals from "./js/views/approvals.js?v=20261227n";
+import * as reviews from "./js/views/reviews.js?v=20261227n";
+import * as gallery from "./js/views/gallery.js?v=20261227n";
+import * as sharedlists from "./js/views/sharedlists.js?v=20261227n";
 
 /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
 Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
@@ -121,28 +122,21 @@ export async function starGate() {
 
 export async function recheckStar() {
   $("#starMsg").textContent = "检测中…";
-  let j;
+  let j = null, rejected = false;
   try {
     j = await api("/panel/api/star/check", { method: "POST" });
   } catch (e) {
-    $("#starMsg").textContent = "网络请求失败，请重试";  // 断网/401 时不能停在“检测中…”（R7-04）
-    return;
+    rejected = true;  // 断网/401：不能停在“检测中…”（R7-04）
   }
-  if (!j.ok) {
-    // 500/502/503 等会以 {ok:false,error} 返回：必须报服务错误，不能误报成“还没点 Star”（R8-S2）
-    $("#starMsg").textContent = j.error || "检测服务请求失败，请稍后重试";
-    return;
-  }
-  const d = j.data || {};
-  if (d.starred && !d.checking) {
+  const out = starRecheckOutcome(j, rejected);  // 服务端/网关错误与未点 Star 分开判定（R8-S2/R9-S3）
+  if (out.pass) {
     $("#stargate").classList.add("hide");
     toast("验证通过，感谢支持", "ok");
     boot();
-  } else {
-    $("#starMsg").textContent = d.checking
-      ? "检测中，请稍后重试"
-      : (d.error || "还没检测到 Star，点完稍等几秒再试");
+    return;
   }
+  if (!rejected && j && !j.ok && j.error) console.warn("[star] 检测请求失败:", j.error);  // 原始错误只写日志
+  $("#starMsg").textContent = out.msg;
 }
 
 export async function boot() {

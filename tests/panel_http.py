@@ -1186,30 +1186,75 @@ def main() -> int:
         assert rt8.pipeline.on_message is None and rt8.pipeline.on_event is None, "失败后应回滚 pipeline 回调"
         rt8.pipeline.stop()
 
-        # 0h) R8-S1：前几项已启动、后续项抛错时，已启动线程必须回收
+        # 0h) R8-S1/R9-S1：假服务记录调用顺序，覆盖全部启动项、逆序 stop、scheduler 之后失败
+        import qqbot.bootstrap as bs_mod
         cfg9_file = Path(tmp) / "config9.toml"
         cfg9_file.write_text("", encoding="utf-8")
-        cfg9 = Config(app_id="app9", app_secret="sec9xyz", dry_run=True,
-                      panel_enabled=False, db_path=Path(tmp) / "t9.db", source_path=cfg9_file)
+        cfg9 = Config(app_id="app9", app_secret="sec9xyz", dry_run=True, panel_enabled=False,
+                      plugins_enabled=False, db_path=Path(tmp) / "t9.db", source_path=cfg9_file)
         rt9 = BotRuntime(cfg9, Store(Path(tmp) / "t9.db"), None)
+        calls9: list[str] = []
 
-        def _fail_verify():
-            raise RuntimeError("verify boom")
+        class _FakeSvc:
+            def __init__(self, name, fail=False):
+                self.name, self.fail = name, fail
 
-        rt9.verify.start = _fail_verify  # type: ignore[method-assign]
+            def start(self):
+                calls9.append("+" + self.name)
+                if self.fail:
+                    raise RuntimeError(self.name + " boom")
+
+            def stop(self):
+                calls9.append("-" + self.name)
+
+        for nm in ("engine", "flood", "welcome", "verify", "report", "checkin",
+                   "joinflow", "plugins", "chat", "vision", "textaudit", "batchaudit"):
+            setattr(rt9, nm, _FakeSvc(nm, fail=(nm == "chat")))
+
+        orig_sched9 = bs_mod.Scheduler
+        bs_mod.Scheduler = lambda cfg, store, api: _FakeSvc("scheduler")
         try:
-            rt9.activate()
-            raise AssertionError("部分启动失败应抛出异常")
-        except RuntimeError:
-            pass
-        assert rt9.signer is None and not rt9._started and rt9.scheduler is None
+            try:
+                rt9.activate()
+                raise AssertionError("scheduler 之后失败应抛出异常")
+            except RuntimeError as exc:
+                assert "chat boom" in str(exc), exc
+        finally:
+            bs_mod.Scheduler = orig_sched9
+        started9 = ["engine", "flood", "welcome", "verify", "report", "checkin", "joinflow", "scheduler"]
+        assert calls9[:len(started9) + 1] == ["+" + n for n in started9] + ["+chat"], calls9
+        # 逆序回收全部已启动服务（chat 启动失败未入列，不应被 stop）
+        assert calls9[len(started9) + 1:] == ["-" + n for n in reversed(started9)], calls9
+        assert rt9._started_services == [] and rt9.scheduler is None, rt9._started_services
+        assert rt9.signer is None and not rt9._started, "失败后不得发布 signer/标记已启动"
         assert rt9.pipeline.on_message is None and rt9.pipeline.on_event is None
-        deadline9 = time.time() + 3
-        while time.time() < deadline9 and (rt9.engine._thread.is_alive() or rt9.flood._thread.is_alive()):
-            time.sleep(0.05)
-        assert not rt9.engine._thread.is_alive() and not rt9.flood._thread.is_alive(), \
-            "部分启动失败后已启动线程未回收"
         rt9.pipeline.stop()
+
+        # 再覆盖「scheduler 自身启动失败」：此前服务全部回收、scheduler 不入列
+        calls9.clear()
+        rt9b = BotRuntime(cfg9, Store(Path(tmp) / "t9.db"), None)
+        rt9b.engine = _FakeSvc("engine")
+        rt9b.flood = _FakeSvc("flood")
+        rt9b.welcome = _FakeSvc("welcome")
+        rt9b.verify = _FakeSvc("verify")
+        rt9b.report = _FakeSvc("report")
+        rt9b.checkin = _FakeSvc("checkin")
+        rt9b.joinflow = _FakeSvc("joinflow")
+        bs_mod.Scheduler = lambda cfg, store, api: _FakeSvc("scheduler", fail=True)
+        try:
+            try:
+                rt9b.activate()
+                raise AssertionError("scheduler 启动失败应抛出异常")
+            except RuntimeError as exc:
+                assert "scheduler boom" in str(exc), exc
+        finally:
+            bs_mod.Scheduler = orig_sched9
+        assert calls9 == ["+engine", "+flood", "+welcome", "+verify", "+report", "+checkin",
+                          "+joinflow", "+scheduler", "-joinflow", "-checkin", "-report",
+                          "-verify", "-welcome", "-flood", "-engine"], calls9
+        assert rt9b._started_services == [] and rt9b.scheduler is None and rt9b.signer is None
+        assert rt9b.pipeline.on_message is None and rt9b.pipeline.on_event is None
+        rt9b.pipeline.stop()
 
         # 1) 改密码后旧 Cookie 立即失效
         old_cookie = cookie

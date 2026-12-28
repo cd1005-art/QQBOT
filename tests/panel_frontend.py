@@ -21,6 +21,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -142,6 +143,7 @@ def check_static() -> list[str]:
     groups_src = rel_map["js/views/groups.js"].read_text(encoding="utf-8")
     panels_src = rel_map["js/views/panels.js"].read_text(encoding="utf-8")
     app_src = rel_map["app.js"].read_text(encoding="utf-8")
+    starmsg_src = rel_map["js/starmsg.js"].read_text(encoding="utf-8") if "js/starmsg.js" in rel_map else ""
     setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
     contracts = [
         ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
@@ -161,7 +163,7 @@ def check_static() -> list[str]:
         ("setup.html", "需要三项信息" not in setup_src and "初始化令牌与三项配置信息" in setup_src,
          "初始化页说明与实际输入项数不一致"),
         # R6-02：占位/检测中不得当作验证通过，前端必须单独处理 checking
-        ("app.js", "d.checking" in app_src and "d.starred && !d.checking" in app_src
+        ("app.js", "d.checking" in app_src and "d.starred && !d.checking" in starmsg_src
          and "尚未完成检测" in app_src, "星标门槛未区分 checking 占位状态"),
         # R6-05：平台成员请求异常兜底，避免按钮卡在加载中
         ("js/views/groups.js", "网络请求失败，请重试" in groups_src and "});" in groups_src
@@ -173,16 +175,50 @@ def check_static() -> list[str]:
         ("setup.html", "panel_setup_token.txt" not in setup_src and "config.toml" not in setup_src,
          "初始化页仍向普通用户暴露内部文件路径"),
         # R7-04/R7-05：重新检测必须有异常兜底；初始化页不得绝对承诺无需重启
-        ("app.js", "网络请求失败，请重试" in app_src.split("export async function recheckStar")[-1][:600],
+        ("app.js", "starRecheckOutcome(j, rejected)" in app_src and "网络请求失败，请重试" in starmsg_src,
          "重新检测缺少网络异常兜底"),
         ("setup.html", "无需重启" not in setup_src, "初始化页仍绝对承诺无需重启"),
-        # R8-S2：非 2xx 的 {ok:false} 必须提示服务错误，不能误报未点 Star
-        ("app.js", "if (!j.ok)" in app_src.split("export async function recheckStar")[-1][:900]
-         and "检测服务请求失败" in app_src, "重新检测未区分服务端/网关错误"),
+        # R8-S2/R9-S3：服务端/网关错误与未点 Star 分开判定，技术性错误文本统一清洗
+        ("js/starmsg.js", "if (!j || !j.ok)" in starmsg_src and "检测服务请求失败，请稍后重试" in starmsg_src
+         and "safeStarError" in starmsg_src, "重新检测未区分服务端/网关错误或未清洗错误文本"),
     ]
     for rel, ok, msg in contracts:
         if not ok:
             errs.append(f"{rel}: {msg}")
+
+    # 5) 星标重测判定行为测试：Node 直接执行纯函数（R9-S2 / R9-S3）
+    if "js/starmsg.js" not in rel_map:
+        errs.append("缺少 js/starmsg.js，无法执行星标重测行为测试")
+    else:
+        js_url = rel_map["js/starmsg.js"].resolve().as_uri()
+        script = f"""
+const {{ starRecheckOutcome, safeStarError }} = await import({json.dumps(js_url)});
+const eq = (a, b, m) => {{ if (a !== b) throw new Error(m + ": got " + JSON.stringify(a)); }};
+eq(starRecheckOutcome({{ ok: false, error: "服务繁忙，请稍后再试" }}).msg, "服务繁忙，请稍后再试", "ok=false msg");
+const r2 = starRecheckOutcome({{ ok: false, error: "<html>502 Bad Gateway</html>" }});
+eq(r2.pass, false, "html pass"); eq(r2.msg, "检测服务请求失败，请稍后重试", "html 清洗");
+eq(starRecheckOutcome({{ ok: false, error: "" }}).msg, "检测服务请求失败，请稍后重试", "空 error 兜底");
+const r4 = starRecheckOutcome(null, true);
+eq(r4.pass, false, "reject pass"); eq(r4.msg, "网络请求失败，请重试", "reject msg");
+const r5 = starRecheckOutcome({{ ok: true, data: {{ starred: false, checking: true }} }});
+eq(r5.pass, false, "checking pass"); eq(r5.msg, "检测中，请稍后重试", "checking msg");
+eq(starRecheckOutcome({{ ok: true, data: {{ starred: true, checking: false }} }}).pass, true, "pass");
+eq(starRecheckOutcome({{ ok: true, data: {{ starred: false, error: null }} }}).msg,
+   "还没检测到 Star，点完稍等几秒再试", "未点 Star 文案");
+eq(starRecheckOutcome({{ ok: true, data: {{ starred: false, error: "Error: boom " + "x".repeat(200) }} }}).msg,
+   "检测服务请求失败，请稍后重试", "超长/异常前缀清洗");
+eq(safeStarError("HTTP 502"), "检测服务请求失败，请稍后重试", "HTTP 状态清洗");
+console.log("starmsg ok");
+"""
+        try:
+            pr = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ROOT),
+                                capture_output=True, text=True, timeout=30)
+            if pr.returncode != 0:
+                errs.append("星标重测判定行为测试失败（node）：" + (pr.stderr or pr.stdout).strip()[:300])
+        except FileNotFoundError:
+            errs.append("缺少 node，无法执行星标重测判定行为测试")
+        except subprocess.TimeoutExpired:
+            errs.append("星标重测判定行为测试超时")
 
     return errs
 

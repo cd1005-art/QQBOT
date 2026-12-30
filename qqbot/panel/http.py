@@ -259,9 +259,11 @@ class _Handler(BaseHTTPRequestHandler):
                     min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0],
                     qs.get("scope", ["pending"])[0])})
             elif path == "/panel/api/appeals":
-                self._json({"ok": True, "data": p.list_appeals(
+                res = p.list_appeals(
                     qs.get("status", ["open"])[0], min(int(qs.get("limit", ["50"])[0]), 200),
-                    qs.get("group", [""])[0])})
+                    qs.get("group", [""])[0])
+                self._json({"ok": True, "data": res["rows"],
+                            "open_count": res["open_count"]})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
                 n = int(qs.get("limit", ["50"])[0])

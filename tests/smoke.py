@@ -2251,6 +2251,9 @@ def check_appeal(store: Store):
     assert parse_appeal_command("申诉成功了吗") is None
     assert parse_appeal_command("今天天气不错") is None
     assert parse_appeal_command("<@!BOT123> 你好") is None
+    # M2 回归：正文里的提及按普通文本保留，只剥离前导标记
+    assert parse_appeal_command("<@!BOT123> /申诉 @群主 别误会，我是新群友") == "@群主 别误会，我是新群友"
+    assert parse_appeal_command("/申诉 我是 <@!M2> 的朋友") == "我是 <@!M2> 的朋友"
 
     # --- 可申诉动作判定：真实处罚才算，只提示/只记录类一律不可申诉（r2-H2）---
     for a in ("mute", "recall_mute", "recall", "warn", "blacklist-add", "kick",

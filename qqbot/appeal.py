@@ -7,7 +7,7 @@
    取窗口内最近 5 条候选，逐条按 `appealable` 过滤，命中第一条可申诉的即受理。
 2. 申诉写入 `appeals` 表，并以 action='appeal' 写一条待复核痕迹；管理员通过后调用
    面板既有的 `disposal_revert()` 完成撤销（解禁 / 移出黑名单 / 标记误判），
-   该函数先过 `actions._guard_dry_run` 与 `_guard_group`，dry_run、群白名单与审计由此复用，
+   该函数先过 `actions.guard_group_action()`，dry_run、群白名单与审计由此复用，
    本模块不直接调平台写接口。申诉痕迹结案时 `mark_reviewed`，不留在待复核队列。
 3. 受理与处理结果（通过 / 驳回 / 忽略）都由面板回执给当事人（见 `notify_appeal_result`）；
    dry_run 下只留审计，不发群消息。
@@ -47,9 +47,23 @@ APPEALABLE_ACTIONS = ("mute", "recall_mute", "recall", "warn", "recall_warn",
 
 
 def strip_mentions(content: str) -> str:
-    """剥离开头的 @ 标记与 @昵称，保留其余正文。"""
-    text = AT_TAG.sub("", content or "")
-    return LEADING_AT.sub("", text).strip()
+    """只剥离开头的 @ 标记 / @昵称，正文中的提及按普通文本保留。
+
+    之前用 AT_TAG 全局替换，会把理由里合法提及他人的 `<@!openid>` 删掉，
+    与 `@昵称` 只剥离开头的策略不一致；现统一只处理前导部分。
+    """
+    text = (content or "").lstrip()
+    while True:
+        m = AT_TAG.match(text)
+        if m:
+            text = text[m.end():].lstrip()
+            continue
+        m = LEADING_AT.match(text)
+        if m:
+            text = text[m.end():].lstrip()
+            continue
+        break
+    return text
 
 
 def parse_appeal_command(content: str) -> str | None:
@@ -154,6 +168,12 @@ class AppealEngine:
         if now - self._last.get((group, member), 0) < MIN_APPEAL_INTERVAL:
             return
 
+        # 白名单过滤：allowed_groups 非空且该群不在其中时，申诉不会进入审批出口，
+        # 受理阶段就拒绝并说明，避免「入口开放、出口全 403」把成员晾住
+        if self.cfg.allowed_groups and group not in self.cfg.allowed_groups:
+            self._reply(group, "本群未开通处罚申诉处理，请联系群管理员。", message_id)
+            return
+
         if not reason:
             self._reply(group, "申诉格式：「/申诉 理由」，例如「/申诉 我是新群友，发的是自己店铺链接」。",
                         message_id)
@@ -183,7 +203,8 @@ class AppealEngine:
         if not aid:
             self._reply(group, "这条处罚已经提交过申诉，管理员会尽快处理。", message_id)
             return
-        # 同步写一条待复核痕迹（action='appeal'），便于面板检索；结案时 mark_reviewed
+        # 同步写一条申诉痕迹（action='appeal'），只在「全部告警」留档、不进待复核队列；
+        # 结案时由面板按申诉状态 mark_reviewed，痕迹不长期挂“待复核”外观
         self.store.log_disposal(None, group, member, target["message_id"],
                                "appeal", True, f"申诉 #{aid}：{reason[:120]}")
         self.store.log_action("appeal", group, member,
@@ -196,29 +217,33 @@ class AppealEngine:
 
 
 def notify_appeal_result(cfg: Config, api: QQOpenAPI, group: str, member: str,
-                         status: str, note: str = "", detail: str = "") -> None:
-    """审批结果回执给当事人：优先 @ 触发 markdown（失败退回纯文本），dry_run 只留审计。
+                         status: str, note: str = "", detail: str = "") -> bool:
+    """审批结果回执给当事人：优先 @ 触发 markdown（失败退回纯文本）。
 
-    本函数不返回成功与否——回执失败不影响申诉结案，只写审计留痕。
+    返回是否真的发送：dry_run 不发消息返回 False（调用方负责写审计），
+    两种发送方式都失败时返回 False——回执失败不影响申诉结案。
     """
     if not group or not member or not status:
-        return
+        return False
     label = {"accepted": "申诉已通过，处罚已撤销",
              "rejected": "申诉未通过，处罚维持不变",
              "ignored": "申诉已忽略，处罚维持不变"}.get(status)
     if not label:
-        return
+        return False
     text = label
     if status == "rejected" and note:
         text += f"：{note[:120]}"
     if status == "accepted" and detail:
         text += f"（{detail[:80]}）"
     if cfg.dry_run:
-        return
+        return False
     try:
         api.send_message_at(group, text, member)
-    except ApiError as exc:
+        return True
+    except ApiError:
         try:
             api.send_message(group, text)
+            return True
         except ApiError as exc2:
             print(f"[appeal] 结果回执失败 群={group[:8]}…: {exc2}", flush=True)
+            return False

@@ -1329,28 +1329,51 @@ class PanelService:
 
     # ---------------- 申诉审批 ----------------
 
-    def list_appeals(self, status: str = "open", limit: int = 50, group: str = "") -> list[dict]:
-        """申诉列表：status 为空返回全部，否则按 open/accepted/rejected/ignored 过滤。"""
+    def list_appeals(self, status: str = "open", limit: int = 50, group: str = "") -> dict:
+        """申诉列表：status 为空返回全部，否则按 open/accepted/rejected/ignored 过滤。
+
+        附带 `open_count`（全部待处理数），供前端页签徽标提示，避免新申诉被忽略。
+        """
         st = (status or "").strip()
         if st and st not in ("open", "accepted", "rejected", "ignored", "all"):
             raise ValueError("status 只能是 open / accepted / rejected / ignored / all")
         rows = self.store.list_appeals("" if st in ("", "all") else st,
                                        limit, group or None)
-        return [dict(r) for r in rows]
+        return {"rows": [dict(r) for r in rows],
+                "open_count": self.store.count_open_appeals()}
 
     def _appeal_result_notify(self, g: str, m: str, status: str, note: str = "", detail: str = ""):
-        """申诉处理结果回执给当事人：失败只记审计，不影响结案。"""
+        """申诉处理结果回执给当事人：失败只记审计，不影响结案。
+
+        `notify_appeal_result` 内部已吞掉所有 ApiError 并返回 ok=False，
+        因此这里按返回值写审计；dry_run 下返回 False（不发消息）但同样落审计，
+        保证文档宣称的「dry_run 只留审计」真实成立。
+        """
         try:
-            notify_appeal_result(self.cfg, self.api, g, m, status, note, detail)
+            ok = notify_appeal_result(self.cfg, self.api, g, m, status, note, detail)
         except Exception as exc:  # 回执失败不得影响审批结果
             self.store.log_action("appeal-notify", g, m,
                                   json.dumps({"status": status}, ensure_ascii=False),
                                   False, f"回执失败: {type(exc).__name__}: {exc}")
             return
-        if status in ("accepted", "rejected"):
-            self.store.log_action("appeal-notify", g, m,
-                                  json.dumps({"status": status}, ensure_ascii=False),
-                                  True, f"已回执{status}结果")
+        self.store.log_action("appeal-notify", g, m,
+                              json.dumps({"status": status, "dry_run": bool(self.cfg.dry_run)},
+                                         ensure_ascii=False),
+                              bool(ok),
+                              "已回执" if ok else "dry_run 未发送（仅留审计）")
+
+    def _mark_appeal_trace_reviewed(self, did: int, note: str):
+        """申诉痕迹（action='appeal' 的 disposals 行）结案时同步标 reviewed，
+        避免在「全部告警」里长期挂着未复核的外观。痕迹行不存在时静默忽略。"""
+        try:
+            did = int(did or 0)
+        except (TypeError, ValueError):
+            return
+        if not did:
+            return
+        row = self.store.get_disposal(did)
+        if row and (row["action"] or "") == "appeal" and not row["reviewed"]:
+            self.store.mark_reviewed(did, note)
 
     def handle_appeal(self, body: dict) -> dict:
         """审批申诉：accept 撤销原处罚 / reject 驳回 / ignore 忽略。
@@ -1378,20 +1401,24 @@ class PanelService:
         g = row["group_openid"]
         m = row["member_openid"]
         did = int(row["disposal_id"] or 0)
-        # 处理人取服务端 session 的不可伪造标记，请求体里的 by 不可信
+        # 处理人服务端固定为 "panel"（当前面板未接入具体登录名，请求体里的 by 不可信）
         handled_by = "panel"
 
         if op == "ignore":
             if not self.store.set_appeal_status(aid, "ignored", note, handled_by, "ignored"):
                 raise ValueError("该申诉已处理")
+            self._mark_appeal_trace_reviewed(did, "appeal:ignored")
             self.store.log_action("appeal-ignore", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did},
                                              ensure_ascii=False), True, "ignored")
+            # 忽略也要回执：成员只看到「已收到」，否则会以为还没处理
+            self._appeal_result_notify(g, m, "ignored")
             return {"id": aid, "op": op, "status": "ignored"}
 
         if op == "reject":
             if not self.store.set_appeal_status(aid, "rejected", note, handled_by, "rejected"):
                 raise ValueError("该申诉已处理")
+            self._mark_appeal_trace_reviewed(did, "appeal:rejected")
             self.store.log_action("appeal-reject", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "note": note}, ensure_ascii=False),
@@ -1408,6 +1435,7 @@ class PanelService:
             # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口
             detail = "原处置已回滚，无需重复撤销"
             self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail)
+            self._mark_appeal_trace_reviewed(did, "appeal:accepted")
             self.store.log_action("appeal-accept", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "already_reverted": True}, ensure_ascii=False),
@@ -1431,6 +1459,7 @@ class PanelService:
                     "done": res.get("done") or [], "failed": res.get("failed") or []}
         # 认领后状态是 processing，set_appeal_status 只接受 open，这里直接置 accepted
         self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail[:400])
+        self._mark_appeal_trace_reviewed(did, "appeal:accepted")
         self.store.log_action("appeal-accept", g, m,
                               json.dumps({"appeal_id": aid, "disposal_id": did},
                                          ensure_ascii=False), True, detail[:300])
@@ -1453,25 +1482,41 @@ class PanelService:
         row = self.store.get_disposal(did)
         if not row:
             raise ValueError("处置记录不存在")
+        # 守卫在“已回滚”判断之前：dry_run / allowed_groups 的 403 不受业务状态影响，
+        # 否则白名单外群的请求先被 400 拒绝，绕开了 403 的权限语义
+        guard_group_action(self.cfg, row["group_openid"] or "")
         if row["reverted"]:
             raise ValueError("该处置已回滚过")
         action = row["action"] or ""
         g, m = row["group_openid"], row["member_openid"]
-        guard_group_action(self.cfg, g)
         done: list[str] = []
         failed: list[str] = []
         if ("mute" in action) and m and g:
-            try:
-                st, _ = self.api.unmute_member(g, m)
-                self.store.clear_mutes(g, m)
-                done.append(f"unmute HTTP {st}")
-            except ApiError as exc:
-                failed.append(f"unmute 失败: {exc.code} {exc.message}")
+            # 只清“被申诉的原处罚”对应的禁言：取处置时间当时的最新一条 mutes，
+            # 且仅清 id 不大于它的记录，避免连带解除撤销之后管理员施加的新禁言
+            latest = self.store.latest_pending_mute(g, m)
+            if latest is not None and int(latest["created_at"]) <= int(row["created_at"] or 0):
+                try:
+                    st, _ = self.api.unmute_member(g, m)
+                    cleared = self.store.clear_mutes_up_to(g, m, int(latest["id"]))
+                    done.append(f"unmute HTTP {st}（清 {cleared} 条禁言）")
+                except ApiError as exc:
+                    failed.append(f"unmute 失败: {exc.code} {exc.message}")
+            elif latest is not None:
+                # 最新禁言晚于原处罚（管理员事后又禁言）：不解禁，避免误伤新处罚
+                failed.append("存在更新的人工禁言，未解禁（原处罚已在到期表之外）")
+            else:
+                done.append("无待解禁记录（原禁言已到期或已解除）")
         if action == "blacklist-add" and m and g:
-            # 只有拉黑类处置才需要移出黑名单；平台接口受白名单约束，失败不掩盖
+            # 只有拉黑类处置才需要移出黑名单；HTTP 200 不代表全部成功，
+            # 平台会用 fail_openids 报告部分失败，必须逐个核对
             try:
-                st, _ = self.api.update_member_blacklist(g, "del", [m])
-                done.append(f"blacklist-del HTTP {st}")
+                st, data = self.api.update_member_blacklist(g, "del", [m])
+                bad = {str(x) for x in ((data or {}).get("fail_openids") or [])}
+                if m in bad:
+                    failed.append("blacklist-del 失败: 平台返回 fail_openids")
+                else:
+                    done.append(f"blacklist-del HTTP {st}")
             except ApiError as exc:
                 failed.append(f"blacklist-del 失败: {exc.code} {exc.message}")
         if not done and not failed:
@@ -1480,6 +1525,15 @@ class PanelService:
             else:
                 # 纯撤回类处置：撤回无法恢复，仅标记误判
                 done.append("已标记误判（撤回类处置不可恢复）")
+        # warn 类处置通过申诉时同步冲销对应警告，否则阶梯处罚计数不回退
+        if "warn" in action and not failed and m and g:
+            try:
+                if self.store.void_latest_warning(g, m, int(row["created_at"] or 0)):
+                    done.append("已冲销一条警告")
+                else:
+                    done.append("未找到可冲销的警告记录")
+            except Exception as exc:
+                failed.append(f"冲销警告失败: {type(exc).__name__}: {exc}")
         self.store.mark_disposal_mistaken(did, True, reverted=bool(done and not failed))
         self.store.log_action("disposal-revert", g, m,
                               json.dumps({"disposal_id": did, "action": action}, ensure_ascii=False),

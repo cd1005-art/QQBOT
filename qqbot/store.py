@@ -667,6 +667,26 @@ class Store:
             conn.execute("UPDATE mutes SET done=2 WHERE group_openid=? AND member_openid=? AND done=0",
                          (group_openid, member_openid))
 
+    def latest_pending_mute(self, group_openid: str, member_openid: str) -> sqlite3.Row | None:
+        """该成员当前未到期的禁言记录中最新的一条（撤销时用于核对是否为被申诉的原处罚）。"""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM mutes WHERE group_openid=? AND member_openid=? AND done=0 "
+                "ORDER BY id DESC LIMIT 1",
+                (group_openid, member_openid)).fetchone()
+
+    def clear_mutes_up_to(self, group_openid: str, member_openid: str, mute_id: int) -> int:
+        """只清 `id <= mute_id` 的待解禁记录（被申诉原处罚及其更早的禁言），
+
+        保留更晚的人工禁言（如撤销后管理员再次违规处罚），避免连带解除。
+        返回被清的条数。
+        """
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE mutes SET done=2 WHERE group_openid=? AND member_openid=? AND done=0 AND id<=?",
+                (group_openid, member_openid, int(mute_id)))
+            return int(cur.rowcount or 0)
+
     def pending_mutes(self, group_openid: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
         sql = ("SELECT m.*, mb.nickname FROM mutes m LEFT JOIN members mb "
                "ON mb.group_openid=m.group_openid AND mb.member_openid=m.member_openid "
@@ -1148,11 +1168,14 @@ class Store:
         """原子认领：仅当 status='open' 时改为 processing，返回是否抢到。
 
         用于「通过」流程先占位再执行撤销，避免两个管理员并发点击时重复解禁/重复移出黑名单。
+        同时写 `handled_at` 为认领时间：回收超时认领以此为基准，不写则回收条件
+        `IFNULL(handled_at, 0) <= cutoff` 会把刚认领的记录立即判为超时。
         """
         with self._conn() as conn:
             cur = conn.execute(
-                "UPDATE appeals SET status='processing', handled_by=? WHERE id=? AND status='open'",
-                (handled_by, int(aid)))
+                "UPDATE appeals SET status='processing', handled_by=?, handled_at=? "
+                "WHERE id=? AND status='open'",
+                (handled_by, int(time.time()), int(aid)))
             return cur.rowcount > 0
 
     def finish_claimed_appeal(self, aid: int, status: str, note: str = "",
@@ -1175,13 +1198,14 @@ class Store:
         """把超时仍停在 processing 的申诉退回 open（进程在认领后崩溃/重启的兜底）。
 
         正常路径下 processing 只存在于一次撤销调用期间；超过 max_age 秒仍未结案的
-        视为中断未完成。返回回收条数。
+        视为中断未完成。回收基准用 COALESCE(handled_at, created_at)：认领时间缺失
+        （旧数据）时回落到申诉创建时间，避免刚认领就被误判超时。返回回收条数。
         """
         cutoff = int(time.time()) - max(60, int(max_age))
         with self._conn() as conn:
             cur = conn.execute(
-                "UPDATE appeals SET status='open', handled_by=NULL "
-                "WHERE status='processing' AND IFNULL(handled_at, 0) <= ?", (cutoff,))
+                "UPDATE appeals SET status='open', handled_by=NULL, handled_at=NULL "
+                "WHERE status='processing' AND COALESCE(handled_at, created_at) <= ?", (cutoff,))
             return int(cur.rowcount or 0)
 
     def count_open_appeals(self) -> int:
@@ -1260,6 +1284,29 @@ class Store:
                 "SELECT id, reason, source, message_id, created_by, created_at FROM warnings "
                 "WHERE group_openid=? AND member_openid=? ORDER BY id DESC LIMIT ?",
                 (group_openid, member_openid, limit)).fetchall()
+
+    def void_latest_warning(self, group_openid: str, member_openid: str,
+                            before_ts: int | None = None) -> bool:
+        """冲销一条警告：删除最近一次、且在处置时间之前（或不限）的警告。
+
+        申诉通过后把 warn 类处置标记误判时调用，让警告计数与阶梯处罚一并回退；
+        若该成员在处置之后又新增了警告，则不冲销（防止误冲新警告）。
+        """
+        with self._conn() as conn:
+            if before_ts:
+                row = conn.execute(
+                    "SELECT id FROM warnings WHERE group_openid=? AND member_openid=? "
+                    "AND created_at<=? ORDER BY id DESC LIMIT 1",
+                    (group_openid, member_openid, int(before_ts))).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id FROM warnings WHERE group_openid=? AND member_openid=? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (group_openid, member_openid)).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM warnings WHERE id=?", (int(row["id"]),))
+            return True
 
     # ---------------- 签到打卡 ----------------
 

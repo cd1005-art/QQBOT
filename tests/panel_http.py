@@ -523,6 +523,8 @@ def main() -> int:
         did_bl = store.recent_disposals(1)[0]["id"]
         store.log_disposal(None, "G1", "M2", "MSG2", "recall_mute", True, "刷屏")
         did_mute = store.recent_disposals(1)[0]["id"]
+        # 原处罚对应的禁言记录（B1' 后撤销只清“处置当时”的禁言）
+        store.add_mute("G1", "M2", 10, source="rule")
         a_bl = store.add_appeal("G1", "M1", did_bl, "我不是广告号", "blacklist-add")
         a_mute = store.add_appeal("G1", "M2", did_mute, "第一次发言", "recall_mute")
         assert a_bl and a_mute, (a_bl, a_mute)
@@ -558,6 +560,43 @@ def main() -> int:
             "id": a_mute, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted", (st, j)
         assert fake.calls[-2] == ("unmute_member", "G1", "M2"), fake.calls[-2:]
+
+        # B1' 回归：原处罚之后管理员又手动禁言，申诉通过不得连带解除更新的禁言
+        import time as _t
+        # 先写“原处罚禁言”并把时间回拨到 1 小时前，再写处置，最后加人工禁言
+        mid_old = store.add_mute("G1", "M7", 120, source="rule")
+        with store._conn() as conn:
+            conn.execute("UPDATE mutes SET created_at=? WHERE id=?",
+                         (int(_t.time()) - 3600, mid_old))
+        store.log_disposal(None, "G1", "M7", None, "mute", True, "刷屏")
+        did7 = store.recent_disposals(1)[0]["id"]
+        store.add_mute("G1", "M7", 1440, source="manual")
+        a7 = store.add_appeal("G1", "M7", did7, "误判", "mute")
+        n_unmute = len([c for c in fake.calls if c[0] == "unmute_member"])
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a7, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "open", (st, j)
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == n_unmute, fake.calls
+        assert store.get_appeal(a7)["status"] == "open"
+
+        # H1' 回归：平台返回 fail_openids 时拉黑撤销不能标 reverted
+        store.log_disposal(None, "G1", "M8", None, "blacklist-add", True, "广告")
+        did8 = store.recent_disposals(1)[0]["id"]
+        a8 = store.add_appeal("G1", "M8", did8, "误拉黑", "blacklist-add")
+        fake.fail_openids = ["M8"]
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a8, "op": "accept"}, cookie=cookie)
+        fake.fail_openids = []
+        assert st == 200 and j["data"]["status"] == "open" and j["data"]["failed"], (st, j)
+        assert store.get_appeal(a8)["status"] == "open"
+
+        # H3' 回归：认领后立即回收必须为 0（handled_at 已写入）
+        store.log_disposal(None, "G1", "M10", None, "mute", True, "刷屏")
+        did10 = store.recent_disposals(1)[0]["id"]
+        a10 = store.add_appeal("G1", "M10", did10, "测试回收", "mute")
+        assert store.claim_appeal(a10, "test") is True
+        assert store.recover_stale_appeals() == 0, "刚认领的申诉不应被回收"
+        assert store.get_appeal(a10)["status"] == "processing"
+        store.release_appeal(a10)
+        assert store.get_appeal(a10)["status"] == "open"
         assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M2", fake.calls[-1]
 
         # 驳回必须带理由

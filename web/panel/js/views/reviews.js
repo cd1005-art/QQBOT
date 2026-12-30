@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230c";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230d";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
 export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
@@ -35,6 +35,13 @@ export function setReviewScope(scope) {
   state.rvScope = scope === "all" ? "all" : (scope === "appeals" ? "appeals" : "pending");
   document.querySelectorAll("#rvTabs [data-rv]").forEach(b => b.classList.toggle("on", b.dataset.rv === state.rvScope));
   loadReviews();
+}
+
+export function refreshAppealBadge(n) {
+  const btn = document.querySelector('#rvTabs [data-rv="appeals"]');
+  if (!btn) return;
+  btn.textContent = n > 0 ? `申诉 (${n})` : "申诉";
+  btn.classList.toggle("badge-on", n > 0);
 }
 
 export async function loadReviews() {
@@ -170,6 +177,7 @@ export async function loadAppeals() {
   box.innerHTML = `<div class="panel-b" style="color:var(--muted);font-size:12.5px">加载中…</div>`;
   const j = await api("/panel/api/appeals?limit=100&status=all");
   if (!j.ok) { box.innerHTML = empty("读取失败", j.error || "接口错误"); return; }
+  refreshAppealBadge(Number(j.open_count) || 0);
   const rows = j.data || [];
   if (!rows.length) {
     box.innerHTML = empty("暂无申诉", "被处罚的成员在群里 @机器人 发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");

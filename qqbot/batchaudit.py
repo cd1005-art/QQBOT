@@ -204,19 +204,21 @@ class BatchAuditEngine:
                     results.append(f"recall 失败: {exc.code} {exc.message}")
             else:
                 results.append(f"recall 跳过（已超 2 分钟窗口 age={age}s）")
+        mute_id = None
         if action in ("mute", "recall_mute") and member:
             if member in muted_members:
                 results.append("mute 跳过（本批已禁言）")
             else:
                 try:
                     st, _ = self.api.mute_member(group, member, minutes)
-                    self.store.add_mute(group, member, minutes, source="batchaudit")
+                    mute_id = self.store.add_mute(group, member, minutes, source="batchaudit")
                     muted_members.add(member)
                     results.append(f"mute {minutes}min HTTP {st}")
                 except ApiError as exc:
                     ok_all = False
                     results.append(f"mute 失败: {exc.code} {exc.message}")
         result = f"{category}: " + ("; ".join(results) or "仅记录")
-        self.store.log_disposal(None, group, member, mid, f"batchaudit-{action}", ok_all, result)
+        self.store.log_disposal(None, group, member, mid, f"batchaudit-{action}", ok_all, result,
+                                mute_id=mute_id)
         self.store.log_action("batchaudit", group, member, content[:120], ok_all, result)
         print(f"[batchaudit] 命中 {category} 群={group[:8]}… {result}", flush=True)

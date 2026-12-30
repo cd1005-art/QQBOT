@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -1356,24 +1357,33 @@ class PanelService:
                                   json.dumps({"status": status}, ensure_ascii=False),
                                   False, f"回执失败: {type(exc).__name__}: {exc}")
             return
-        self.store.log_action("appeal-notify", g, m,
-                              json.dumps({"status": status, "dry_run": bool(self.cfg.dry_run)},
-                                         ensure_ascii=False),
-                              bool(ok),
-                              "已回执" if ok else "dry_run 未发送（仅留审计）")
+        if ok:
+            self.store.log_action("appeal-notify", g, m,
+                                  json.dumps({"status": status}, ensure_ascii=False),
+                                  True, "已回执")
+        elif self.cfg.dry_run:
+            self.store.log_action("appeal-notify", g, m,
+                                  json.dumps({"status": status, "dry_run": True},
+                                             ensure_ascii=False),
+                                  False, "dry_run 未发送（仅留审计）")
+        else:
+            self.store.log_action("appeal-notify", g, m,
+                                  json.dumps({"status": status}, ensure_ascii=False),
+                                  False, "回执发送失败（不影响结案）")
 
-    def _mark_appeal_trace_reviewed(self, did: int, note: str):
+    def _mark_appeal_trace_reviewed(self, appeal: sqlite3.Row, note: str):
         """申诉痕迹（action='appeal' 的 disposals 行）结案时同步标 reviewed，
-        避免在「全部告警」里长期挂着未复核的外观。痕迹行不存在时静默忽略。"""
+        避免在「全部告警」里长期挂着未复核的外观。用申诉行自带的 trace_id 定位，
+        而不是被申诉的原处置 id（之前用 did 必然查不到痕迹行）。"""
         try:
-            did = int(did or 0)
+            tid = int(appeal["trace_id"] or 0)
         except (TypeError, ValueError):
             return
-        if not did:
+        if not tid:
             return
-        row = self.store.get_disposal(did)
+        row = self.store.get_disposal(tid)
         if row and (row["action"] or "") == "appeal" and not row["reviewed"]:
-            self.store.mark_reviewed(did, note)
+            self.store.mark_reviewed(tid, note)
 
     def handle_appeal(self, body: dict) -> dict:
         """审批申诉：accept 撤销原处罚 / reject 驳回 / ignore 忽略。
@@ -1407,7 +1417,7 @@ class PanelService:
         if op == "ignore":
             if not self.store.set_appeal_status(aid, "ignored", note, handled_by, "ignored"):
                 raise ValueError("该申诉已处理")
-            self._mark_appeal_trace_reviewed(did, "appeal:ignored")
+            self._mark_appeal_trace_reviewed(row, "appeal:ignored")
             self.store.log_action("appeal-ignore", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did},
                                              ensure_ascii=False), True, "ignored")
@@ -1418,7 +1428,7 @@ class PanelService:
         if op == "reject":
             if not self.store.set_appeal_status(aid, "rejected", note, handled_by, "rejected"):
                 raise ValueError("该申诉已处理")
-            self._mark_appeal_trace_reviewed(did, "appeal:rejected")
+            self._mark_appeal_trace_reviewed(row, "appeal:rejected")
             self.store.log_action("appeal-reject", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "note": note}, ensure_ascii=False),
@@ -1432,10 +1442,12 @@ class PanelService:
             raise ValueError("该申诉已处理")
         disp = self.store.get_disposal(did)
         if disp and disp["reverted"]:
-            # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口
+            # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口。
+            # 仍先过守卫：dry_run / 白名单外的群不能经此捷径结案并回执。
+            guard_group_action(self.cfg, g)
             detail = "原处置已回滚，无需重复撤销"
             self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail)
-            self._mark_appeal_trace_reviewed(did, "appeal:accepted")
+            self._mark_appeal_trace_reviewed(row, "appeal:accepted")
             self.store.log_action("appeal-accept", g, m,
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "already_reverted": True}, ensure_ascii=False),
@@ -1459,7 +1471,7 @@ class PanelService:
                     "done": res.get("done") or [], "failed": res.get("failed") or []}
         # 认领后状态是 processing，set_appeal_status 只接受 open，这里直接置 accepted
         self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail[:400])
-        self._mark_appeal_trace_reviewed(did, "appeal:accepted")
+        self._mark_appeal_trace_reviewed(row, "appeal:accepted")
         self.store.log_action("appeal-accept", g, m,
                               json.dumps({"appeal_id": aid, "disposal_id": did},
                                          ensure_ascii=False), True, detail[:300])
@@ -1492,31 +1504,42 @@ class PanelService:
         done: list[str] = []
         failed: list[str] = []
         if ("mute" in action) and m and g:
-            # 只清“被申诉的原处罚”对应的禁言：取处置时间当时的最新一条 mutes，
-            # 且仅清 id 不大于它的记录，避免连带解除撤销之后管理员施加的新禁言
-            latest = self.store.latest_pending_mute(g, m)
-            if latest is not None and int(latest["created_at"]) <= int(row["created_at"] or 0):
+            if row["mute_id"]:
+                # 直连关联：只清这条处置的禁言行，绝不影响后续人工禁言
                 try:
                     st, _ = self.api.unmute_member(g, m)
-                    cleared = self.store.clear_mutes_up_to(g, m, int(latest["id"]))
-                    done.append(f"unmute HTTP {st}（清 {cleared} 条禁言）")
+                    cleared = self.store.clear_mute_by_id(int(row["mute_id"]))
+                    done.append(f"unmute HTTP {st}（清 {cleared} 条关联禁言）")
                 except ApiError as exc:
                     failed.append(f"unmute 失败: {exc.code} {exc.message}")
-            elif latest is not None:
-                # 最新禁言晚于原处罚（管理员事后又禁言）：不解禁，避免误伤新处罚
-                failed.append("存在更新的人工禁言，未解禁（原处罚已在到期表之外）")
             else:
-                done.append("无待解禁记录（原禁言已到期或已解除）")
+                # 旧数据无关联：只在最新待解禁记录时间严格早于处置时解禁，
+                # 同秒或更晚一律不解禁，避免连带解除同秒新加的人工禁言
+                latest = self.store.latest_pending_mute(g, m)
+                if latest is not None and int(latest["created_at"]) < int(row["created_at"] or 0):
+                    try:
+                        st, _ = self.api.unmute_member(g, m)
+                        cleared = self.store.clear_mutes_up_to(g, m, int(latest["id"]))
+                        done.append(f"unmute HTTP {st}（清 {cleared} 条禁言）")
+                    except ApiError as exc:
+                        failed.append(f"unmute 失败: {exc.code} {exc.message}")
+                elif latest is not None:
+                    failed.append("存在更新或同秒的禁言记录，未解禁（避免误伤新处罚）")
+                else:
+                    done.append("无待解禁记录（原禁言已到期或已解除）")
         if action == "blacklist-add" and m and g:
             # 只有拉黑类处置才需要移出黑名单；HTTP 200 不代表全部成功，
             # 平台会用 fail_openids 报告部分失败，必须逐个核对
             try:
                 st, data = self.api.update_member_blacklist(g, "del", [m])
-                bad = {str(x) for x in ((data or {}).get("fail_openids") or [])}
-                if m in bad:
-                    failed.append("blacklist-del 失败: 平台返回 fail_openids")
+                if not isinstance(data, dict):
+                    failed.append("blacklist-del 失败: 平台返回格式异常")
                 else:
-                    done.append(f"blacklist-del HTTP {st}")
+                    bad = {str(x) for x in (data.get("fail_openids") or [])}
+                    if m in bad:
+                        failed.append("blacklist-del 失败: 平台返回 fail_openids")
+                    else:
+                        done.append(f"blacklist-del HTTP {st}")
             except ApiError as exc:
                 failed.append(f"blacklist-del 失败: {exc.code} {exc.message}")
         if not done and not failed:
@@ -1528,7 +1551,10 @@ class PanelService:
         # warn 类处置通过申诉时同步冲销对应警告，否则阶梯处罚计数不回退
         if "warn" in action and not failed and m and g:
             try:
-                if self.store.void_latest_warning(g, m, int(row["created_at"] or 0)):
+                if row["warning_id"]:
+                    done.append("已冲销一条警告" if self.store.void_warning_by_id(int(row["warning_id"]))
+                                else "警告已不存在（无需冲销）")
+                elif self.store.void_latest_warning(g, m, int(row["created_at"] or 0)):
                     done.append("已冲销一条警告")
                 else:
                     done.append("未找到可冲销的警告记录")

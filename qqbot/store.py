@@ -78,7 +78,9 @@ CREATE TABLE IF NOT EXISTS disposals (
     created_at    INTEGER NOT NULL,
     reviewed      INTEGER NOT NULL DEFAULT 0,
     reviewed_at   INTEGER,
-    review_note   TEXT
+    review_note   TEXT,
+    mute_id       INTEGER,                  -- 关联的 mutes.id（直连撤销，避免同秒时间戳误伤）
+    warning_id    INTEGER                   -- 关联的 warnings.id（直连冲销）
 );
 CREATE INDEX IF NOT EXISTS idx_disposals_time ON disposals(created_at DESC);
 CREATE TABLE IF NOT EXISTS schedules (
@@ -237,7 +239,8 @@ CREATE TABLE IF NOT EXISTS appeals (
     handled_by    TEXT,                      -- 处理人（面板账号标识）
     handled_at    INTEGER,
     result        TEXT,                      -- 撤销执行明细（解禁/移出黑名单/标记误判）
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    trace_id      INTEGER                    -- 关联的 action='appeal' 痕迹行 id
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_appeals_disposal ON appeals(disposal_id);
 CREATE INDEX IF NOT EXISTS idx_appeals_status ON appeals(status, created_at DESC);
@@ -288,6 +291,13 @@ class Store:
                 conn.execute("ALTER TABLE disposals ADD COLUMN reviewed_at INTEGER")
             if "review_note" not in dcols:
                 conn.execute("ALTER TABLE disposals ADD COLUMN review_note TEXT")
+            if "mute_id" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN mute_id INTEGER")
+            if "warning_id" not in dcols:
+                conn.execute("ALTER TABLE disposals ADD COLUMN warning_id INTEGER")
+            acols = [r["name"] for r in conn.execute("PRAGMA table_info(appeals)").fetchall()]
+            if "trace_id" not in acols:
+                conn.execute("ALTER TABLE appeals ADD COLUMN trace_id INTEGER")
             gcols = [r["name"] for r in conn.execute("PRAGMA table_info(group_settings)").fetchall()]
             if "policy" not in gcols:
                 conn.execute("ALTER TABLE group_settings ADD COLUMN policy TEXT")
@@ -488,13 +498,41 @@ class Store:
                          (int(time.time()), rule_id))
 
     def log_disposal(self, rule_id: int | None, group_openid: str, member_openid: str | None,
-                     message_id: str | None, action: str, ok: bool, result: str) -> int:
+                     message_id: str | None, action: str, ok: bool, result: str,
+                     mute_id: int | None = None, warning_id: int | None = None) -> int:
+        """写处置记录；mute_id / warning_id 把处置与实际禁言/警告行直连，
+        撤销时只动关联的那一行，不靠时间戳猜测（同秒边界会误伤后续处罚）。"""
         with self._conn() as conn:
             cur = conn.execute(
-                "INSERT INTO disposals(rule_id, group_openid, member_openid, message_id, action, ok, result, created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (rule_id, group_openid, member_openid, message_id, action, int(ok), result, int(time.time())))
+                "INSERT INTO disposals(rule_id, group_openid, member_openid, message_id, action, ok, result, "
+                "created_at, mute_id, warning_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (rule_id, group_openid, member_openid, message_id, action, int(ok), result,
+                 int(time.time()), mute_id, warning_id))
             return int(cur.lastrowid)
+
+    def link_disposal(self, did: int, mute_id: int | None = None, warning_id: int | None = None):
+        """处置行已先写、禁言/警告后落库时回填关联 id（warnings 阶梯处罚场景）。"""
+        sets, args = [], []
+        if mute_id:
+            sets.append("mute_id=?"); args.append(int(mute_id))
+        if warning_id:
+            sets.append("warning_id=?"); args.append(int(warning_id))
+        if not sets:
+            return
+        with self._conn() as conn:
+            conn.execute(f"UPDATE disposals SET {', '.join(sets)} WHERE id=?", (*args, int(did)))
+
+    def clear_mute_by_id(self, mute_id: int) -> bool:
+        """只清指定 mutes 行（直连 id 优先，绝不影响其他禁言）。"""
+        with self._conn() as conn:
+            cur = conn.execute("UPDATE mutes SET done=2 WHERE id=? AND done=0", (int(mute_id),))
+            return cur.rowcount > 0
+
+    def void_warning_by_id(self, warning_id: int) -> bool:
+        """只删指定 warnings 行（直连 id 优先）。"""
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM warnings WHERE id=?", (int(warning_id),))
+            return cur.rowcount > 0
 
     def recent_disposals(self, limit: int = 50) -> list[sqlite3.Row]:
         with self._conn() as conn:
@@ -1154,6 +1192,13 @@ class Store:
         with self._conn() as conn:
             return conn.execute(sql, tuple(args)).fetchall()
 
+    def set_appeal_trace(self, aid: int, trace_id: int | None):
+        """把申诉痕迹行 id 写回 appeals，供结案时 mark_reviewed 定位。"""
+        if not trace_id:
+            return
+        with self._conn() as conn:
+            conn.execute("UPDATE appeals SET trace_id=? WHERE id=?", (int(trace_id), int(aid)))
+
     def set_appeal_status(self, aid: int, status: str, note: str = "",
                           handled_by: str = "", result: str = "") -> bool:
         """仅允许从 open 流转一次，返回是否真的更新（防并发重复处理）。"""
@@ -1189,9 +1234,11 @@ class Store:
             return cur.rowcount > 0
 
     def release_appeal(self, aid: int):
-        """撤销失败时把 processing 退回 open，允许重试。"""
+        """撤销失败时把 processing 退回 open，允许重试。退回时清 handled_at，
+        否则旧认领时间残留会让下次回收的基准判断失真。"""
         with self._conn() as conn:
-            conn.execute("UPDATE appeals SET status='open', handled_by=NULL WHERE id=? AND status='processing'",
+            conn.execute("UPDATE appeals SET status='open', handled_by=NULL, handled_at=NULL "
+                         "WHERE id=? AND status='processing'",
                          (int(aid),))
 
     def recover_stale_appeals(self, max_age: int = 600) -> int:
@@ -1270,6 +1317,14 @@ class Store:
                 "VALUES(?,?,?,?,?,?,?)",
                 (group_openid, member_openid, reason[:200], source, message_id, created_by, int(time.time())))
             return int(cur.lastrowid)
+
+    def latest_warning_id(self, group_openid: str, member_openid: str) -> int | None:
+        """该成员最新一条警告的 id（供处置行回填直连关联）。"""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM warnings WHERE group_openid=? AND member_openid=? "
+                "ORDER BY id DESC LIMIT 1", (group_openid, member_openid)).fetchone()
+        return int(row["id"]) if row else None
 
     def count_warnings(self, group_openid: str, member_openid: str, since_ts: int) -> int:
         with self._conn() as conn:

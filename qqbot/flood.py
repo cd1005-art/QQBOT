@@ -123,14 +123,16 @@ class FloodEngine:
             except ApiError as exc:
                 ok_all = False
                 results.append(f"recall 失败: {exc.code} {exc.message}")
+        mute_id = None
         try:
             st, _ = self.api.mute_member(group, member, minutes)
             results.append(f"mute {minutes}min HTTP {st}")
-            self.store.add_mute(group, member, minutes, source="flood")
+            mute_id = self.store.add_mute(group, member, minutes, source="flood")
         except ApiError as exc:
             ok_all = False
             results.append(f"mute 失败: {exc.code} {exc.message}")
 
         result = f"{reason}: " + "; ".join(results)
-        self.store.log_disposal(None, group, member, message_id, f"flood-{action}", ok_all, result)
+        self.store.log_disposal(None, group, member, message_id, f"flood-{action}", ok_all, result,
+                                mute_id=mute_id)
         print(f"[flood] {reason} 群={group[:8]}… 成员={member[:8]}… {result}", flush=True)

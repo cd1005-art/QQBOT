@@ -79,14 +79,16 @@ class WarningService:
                 try:
                     st, _ = self.api.kick_members(group, [member], blacklist=False)
                     self.store.log_disposal(rule_id, group, member, message_id, "warn-kick", True,
-                                            f"警告达 {count} 次（阈值 {kick_at}），HTTP {st} 已移出")
+                                            f"警告达 {count} 次（阈值 {kick_at}），HTTP {st} 已移出",
+                                            warning_id=wid)
                     self.store.log_action("warn-kick", group, member,
                                           json.dumps({"warning_id": wid, "count": count, "threshold": kick_at}),
                                           True, f"警告达阈值，HTTP {st} 已移出")
                     escalations.append(f"kick HTTP {st}")
                 except ApiError as exc:
                     self.store.log_disposal(rule_id, group, member, message_id, "warn-kick", False,
-                                            f"警告达 {count} 次，移出失败: {exc.code} {exc.message}")
+                                            f"警告达 {count} 次，移出失败: {exc.code} {exc.message}",
+                                            warning_id=wid)
                     self.store.log_action("warn-kick", group, member,
                                           json.dumps({"warning_id": wid, "count": count}),
                                           False, f"{exc.code} {exc.message}")
@@ -97,9 +99,10 @@ class WarningService:
             else:
                 try:
                     st, _ = self.api.mute_member(group, member, mute_minutes)
-                    self.store.add_mute(group, member, mute_minutes, source="warn")
+                    mid = self.store.add_mute(group, member, mute_minutes, source="warn")
                     self.store.log_disposal(rule_id, group, member, message_id, "warn-mute", True,
-                                            f"警告达 {count} 次（阈值 {mute_at}），禁言 {mute_minutes} 分钟 HTTP {st}")
+                                            f"警告达 {count} 次（阈值 {mute_at}），禁言 {mute_minutes} 分钟 HTTP {st}",
+                                            mute_id=mid, warning_id=wid)
                     self.store.log_action("warn-mute", group, member,
                                           json.dumps({"warning_id": wid, "count": count,
                                                       "minutes": mute_minutes}),
@@ -107,7 +110,8 @@ class WarningService:
                     escalations.append(f"mute {mute_minutes}min HTTP {st}")
                 except ApiError as exc:
                     self.store.log_disposal(rule_id, group, member, message_id, "warn-mute", False,
-                                            f"警告达 {count} 次，禁言失败: {exc.code} {exc.message}")
+                                            f"警告达 {count} 次，禁言失败: {exc.code} {exc.message}",
+                                            warning_id=wid)
                     self.store.log_action("warn-mute", group, member,
                                           json.dumps({"warning_id": wid, "count": count}),
                                           False, f"{exc.code} {exc.message}")

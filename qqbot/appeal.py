@@ -128,10 +128,22 @@ class AppealEngine:
             print("[appeal] 队列已满，丢弃一条申诉", flush=True)
 
     def _run(self):
+        last_sweep = 0.0
         while not self._stop.is_set():
             try:
                 data = self.q.get(timeout=0.5)
             except queue.Empty:
+                # 周期回收：进程崩溃后立即重启时，启动回收的 600 秒窗口不够，
+                # 这里每 60 秒扫一次，确保 processing 不会长期卡死
+                now = time.time()
+                if now - last_sweep >= 60:
+                    last_sweep = now
+                    try:
+                        n = self.store.recover_stale_appeals()
+                        if n:
+                            print(f"[appeal] 周期回收 {n} 条超时 processing 申诉，退回 open", flush=True)
+                    except Exception as exc:
+                        print(f"[appeal] 周期回收申诉失败: {type(exc).__name__}: {exc}", flush=True)
                 continue
             try:
                 self.handle(data)
@@ -205,8 +217,9 @@ class AppealEngine:
             return
         # 同步写一条申诉痕迹（action='appeal'），只在「全部告警」留档、不进待复核队列；
         # 结案时由面板按申诉状态 mark_reviewed，痕迹不长期挂“待复核”外观
-        self.store.log_disposal(None, group, member, target["message_id"],
-                               "appeal", True, f"申诉 #{aid}：{reason[:120]}")
+        trace_id = self.store.log_disposal(None, group, member, target["message_id"],
+                                           "appeal", True, f"申诉 #{aid}：{reason[:120]}")
+        self.store.set_appeal_trace(aid, trace_id)
         self.store.log_action("appeal", group, member,
                               json.dumps({"appeal_id": aid, "disposal_id": did,
                                           "action": target["action"], "reason": reason[:120]},

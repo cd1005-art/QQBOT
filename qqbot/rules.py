@@ -210,10 +210,11 @@ class Engine:
             except ApiError as exc:
                 ok_all = False
                 results.append(f"recall 失败: {exc.code} {exc.message}")
+        mute_id = None
         if action in ("mute", "recall_mute") and member:
             try:
                 st, _ = self.api.mute_member(group, member, minutes)
-                self.store.add_mute(group, member, minutes, source="rule")
+                mute_id = self.store.add_mute(group, member, minutes, source="rule")
                 results.append(f"mute {minutes}min HTTP {st}")
             except ApiError as exc:
                 ok_all = False
@@ -261,5 +262,14 @@ class Engine:
                 print(f"[rules] 写对话历史失败: {exc}", flush=True)
 
         result = "; ".join(results) or "无动作"
-        self.store.log_disposal(rule.get("id"), group, member, message_id, action, ok_all, result)
+        did = self.store.log_disposal(rule.get("id"), group, member, message_id, action, ok_all, result,
+                                      mute_id=mute_id)
+        # warn 阶梯处罚（含 mute/kick 升级）由 warnings 写自己的处置行，这里回填本处置行的警告 id
+        if "warn" in action and member:
+            try:
+                wid = self.store.latest_warning_id(group, member)
+                if wid:
+                    self.store.link_disposal(did, warning_id=wid)
+            except Exception:
+                pass
         print(f"[rules] 「{rule['name']}」命中 群={group[:8]}… {result}", flush=True)

@@ -154,10 +154,11 @@ class VisionEngine:
             except ApiError as exc:
                 ok_all = False
                 results.append(f"recall 失败: {exc.code} {exc.message}")
+        mute_id = None
         if action in ("mute", "recall_mute") and member:
             try:
                 st, _ = self.api.mute_member(group, member, minutes)
-                self.store.add_mute(group, member, minutes, source="vision")
+                mute_id = self.store.add_mute(group, member, minutes, source="vision")
                 results.append(f"mute {minutes}min HTTP {st}")
             except ApiError as exc:
                 ok_all = False
@@ -170,7 +171,8 @@ class VisionEngine:
                 results.append(f"notice 失败: {exc.code}")
 
         result = f"{verdict.get('category') or '违规'}: " + "; ".join(results)
-        self.store.log_disposal(None, group, member, message_id, f"vision-{action}", ok_all, result)
+        self.store.log_disposal(None, group, member, message_id, f"vision-{action}", ok_all, result,
+                                mute_id=mute_id)
         self.store.log_action("vision", group, member, summary[:90], ok_all, result)
 
 
@@ -364,15 +366,17 @@ class TextAuditEngine:
             except ApiError as exc:
                 ok_all = False
                 results.append(f"recall 失败: {exc.code} {exc.message}")
+        mute_id = None
         if action in ("mute", "recall_mute") and member:
             try:
                 st, _ = self.api.mute_member(group, member, minutes)
-                self.store.add_mute(group, member, minutes, source="textai")
+                mute_id = self.store.add_mute(group, member, minutes, source="textai")
                 results.append(f"mute {minutes}min HTTP {st}")
             except ApiError as exc:
                 ok_all = False
                 results.append(f"mute 失败: {exc.code} {exc.message}")
         result = f"{category}: " + ("; ".join(results) or "仅记录")
-        self.store.log_disposal(None, group, member, message_id, f"textai-{action}", ok_all, result)
+        self.store.log_disposal(None, group, member, message_id, f"textai-{action}", ok_all, result,
+                                mute_id=mute_id)
         self.store.log_action("textai", group, member, content[:120], ok_all, result)
         print(f"[textaudit] 命中广告 群={group[:8]}… {category} {result}", flush=True)

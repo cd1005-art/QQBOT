@@ -29,6 +29,14 @@ export async function viewReviews() {
     </div>
     <div class="panel"><div class="flush" id="rvBox"></div></div>`;
   loadReviews();
+  refreshAppealBadgeCount();
+}
+
+export async function refreshAppealBadgeCount() {
+  try {
+    const j = await api("/panel/api/appeals?limit=1&status=open");
+    if (j.ok) refreshAppealBadge(Number(j.open_count) || 0);
+  } catch (e) { /* 徽标失败不影响主流程 */ }
 }
 
 export function setReviewScope(scope) {

@@ -60,7 +60,7 @@ class FakeApi:
 
     def update_member_blacklist(self, g, op, members):
         self._hit("update_member_blacklist", g, op, members)
-        return 200, {"fail_openids": []}
+        return 200, {"fail_openids": list(getattr(self, "fail_openids", []))}
 
     def create_join_strategy(self, body):
         self._hit("create_join_strategy", body)
@@ -521,10 +521,11 @@ def main() -> int:
         # 造一条拉黑处置 + 一条禁言处置，并各建一条申诉
         store.log_disposal(None, "G1", "M1", None, "blacklist-add", True, "广告")
         did_bl = store.recent_disposals(1)[0]["id"]
-        store.log_disposal(None, "G1", "M2", "MSG2", "recall_mute", True, "刷屏")
+        # 原处罚对应的禁言记录：引擎先 add_mute 再写处置并回填 mute_id
+        mid_mute = store.add_mute("G1", "M2", 10, source="rule")
+        store.log_disposal(None, "G1", "M2", "MSG2", "recall_mute", True, "刷屏",
+                           mute_id=mid_mute)
         did_mute = store.recent_disposals(1)[0]["id"]
-        # 原处罚对应的禁言记录（B1' 后撤销只清“处置当时”的禁言）
-        store.add_mute("G1", "M2", 10, source="rule")
         a_bl = store.add_appeal("G1", "M1", did_bl, "我不是广告号", "blacklist-add")
         a_mute = store.add_appeal("G1", "M2", did_mute, "第一次发言", "recall_mute")
         assert a_bl and a_mute, (a_bl, a_mute)
@@ -560,6 +561,7 @@ def main() -> int:
             "id": a_mute, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted", (st, j)
         assert fake.calls[-2] == ("unmute_member", "G1", "M2"), fake.calls[-2:]
+        assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M2", fake.calls[-1]
 
         # B1' 回归：原处罚之后管理员又手动禁言，申诉通过不得连带解除更新的禁言
         import time as _t
@@ -597,7 +599,6 @@ def main() -> int:
         assert store.get_appeal(a10)["status"] == "processing"
         store.release_appeal(a10)
         assert store.get_appeal(a10)["status"] == "open"
-        assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M2", fake.calls[-1]
 
         # 驳回必须带理由
         store.log_disposal(None, "G1", "M3", None, "mute", True, "刷屏")
@@ -637,7 +638,8 @@ def main() -> int:
         assert store.get_appeal(a4)["status"] == "open"
 
         # 并发认领：同一申诉第二次通过不会重复解禁/重复回执
-        store.log_disposal(None, "G1", "M5", None, "mute", True, "刷屏")
+        mid5 = store.add_mute("G1", "M5", 10, source="rule")
+        store.log_disposal(None, "G1", "M5", None, "mute", True, "刷屏", mute_id=mid5)
         did5 = store.recent_disposals(1)[0]["id"]
         a5 = store.add_appeal("G1", "M5", did5, "再申诉", "mute")
         unmute_before = len([c for c in fake.calls if c[0] == "unmute_member"])
@@ -674,11 +676,17 @@ def main() -> int:
         assert len(fake.calls) == n2 + 1 and fake.calls[-1][0] == "send_message_at", fake.calls[n2:]
 
         # processing 超时回收：进程崩溃后残留的认领可退回 open
+        # 认领后立即回收应为 0（handled_at 已写）；把认领时间回拨 120 秒后才回收
         store.log_disposal(None, "G1", "M8", None, "mute", True, "刷屏")
         did8 = store.recent_disposals(1)[0]["id"]
         a8 = store.add_appeal("G1", "M8", did8, "回收测试", "mute")
         assert store.claim_appeal(a8, "panel")
         assert store.get_appeal(a8)["status"] == "processing"
+        assert store.recover_stale_appeals(max_age=10) == 0
+        assert store.get_appeal(a8)["status"] == "processing"
+        with store._conn() as conn:
+            conn.execute("UPDATE appeals SET handled_at=? WHERE id=?",
+                         (int(time.time()) - 120, a8))
         assert store.recover_stale_appeals(max_age=10) == 1
         assert store.get_appeal(a8)["status"] == "open"
 

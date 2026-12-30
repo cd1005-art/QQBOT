@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -2233,6 +2234,137 @@ def check_report(store: Store):
     return "群内举报（引用/@ 解析、进入待复核、去重、自举报拦截、回执、dry_run）通过"
 
 
+
+def check_appeal(store: Store):
+    """申诉：指令解析、可申诉判定、受理入库、去重、窗期限制、dry_run 不回执。"""
+    from qqbot.appeal import AppealEngine, appealable, parse_appeal_command
+
+    # --- 指令解析 ---
+    assert parse_appeal_command("/申诉 我是新群友") == "我是新群友"
+    assert parse_appeal_command("／申诉 冤枉") == "冤枉"
+    assert parse_appeal_command("申诉") == ""
+    assert parse_appeal_command("/申诉") == ""
+    assert parse_appeal_command("我要申诉一下") is None
+    assert parse_appeal_command("申诉成功了吗") is None
+    assert parse_appeal_command("今天天气不错") is None
+
+    # --- 可申诉动作判定 ---
+    for a in ("mute", "recall_mute", "recall", "warn", "blacklist-add", "kick",
+              "vision-recall", "flood-mute", "warn-kick"):
+        assert appealable(a), a
+    for a in ("report", "approve", "join-notify", "join-approve", "", "appeal"):
+        assert not appealable(a), a
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+            self.unmute = []
+
+        def send_message(self, group, text, msg_id=None, msg_seq=1, event_id=None):
+            self.calls.append(("send", group, text, msg_id))
+            return 200, {}
+
+        def unmute_member(self, g, m):
+            self.unmute.append((g, m))
+            return 200, {}
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    api = FAPI()
+    eng = AppealEngine(cfg, store, api)
+    g, m = "G-APP", "M-APP"
+    store.touch_group(g)
+    store.touch_member(g, m)
+
+    # 无处置记录时提示无记录，不写库
+    eng.handle({"group_openid": g, "author": {"member_openid": m}, "id": "MSG-AP0",
+                "content": "/申诉 我没有违规"})
+    assert store.list_appeals("open", 10, g) == []
+    assert any("最近 7 天内没有可申诉" in c[2] for c in api.calls), api.calls
+
+    # 造一条 3 天前的禁言处置
+    did = store.log_disposal(None, g, m, "MSG-AP1", "recall_mute", True, "命中关键词")
+    with store._conn() as conn:
+        conn.execute("UPDATE disposals SET created_at=? WHERE id=?", (int(time.time()) - 3 * 86400, did))
+
+    eng.handle({"group_openid": g, "author": {"member_openid": m}, "id": "MSG-AP2",
+                "content": "/申诉 我是新群友，不是广告"})
+    rows = store.list_appeals("open", 10, g)
+    assert len(rows) == 1, rows
+    a = dict(rows[0])
+    assert a["disposal_id"] == did and a["member_openid"] == m, a
+    assert "新群友" in a["reason"], a
+    assert any(c[0] == "send" and "已收到申诉" in c[2] and c[3] == "MSG-AP2" for c in api.calls), api.calls
+    # 同时进入待复核队列（action=appeal）
+    pend = store.vision_alerts(limit=20, group_openid=g, scope="pending")
+    assert any(r["action"] == "appeal" for r in pend), pend
+
+    # 同一处置重复申诉：被唯一约束与前置检查拦下
+    eng._last.clear()
+    n_before = len(store.list_appeals("", 50, g))
+    eng.handle({"group_openid": g, "author": {"member_openid": m}, "id": "MSG-AP3",
+                "content": "/申诉 再申诉一次"})
+    assert len(store.list_appeals("", 50, g)) == n_before
+    assert any("已经提交过申诉" in c[2] and c[3] == "MSG-AP3" for c in api.calls), api.calls
+
+    # 超出 7 天窗口的处置不可申诉
+    store.touch_member(g, "M-OLD")
+    dold = store.log_disposal(None, g, "M-OLD", None, "mute", True, "很久以前")
+    with store._conn() as conn:
+        conn.execute("UPDATE disposals SET created_at=? WHERE id=?", (int(time.time()) - 30 * 86400, dold))
+    eng._last.clear()
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-OLD"}, "id": "MSG-AP4",
+                "content": "/申诉 这处罚不对"})
+    assert store.list_appeals("open", 20, g) and len(store.list_appeals("open", 20, g)) == 1
+    assert any("最近 7 天内没有可申诉" in c[2] and c[3] == "MSG-AP4" for c in api.calls), api.calls
+
+    # 空理由提示格式
+    eng._last.clear()
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-OLD"}, "id": "MSG-AP5",
+                "content": "/申诉"})
+    assert any("申诉格式" in c[2] and c[3] == "MSG-AP5" for c in api.calls), api.calls
+
+    # 防刷：只对「已受理」计冷却——首次受理后再发第二次会被静默丢弃
+    eng._last.clear()
+    api.calls.clear()
+    store.touch_member(g, "M-FLOOD")
+    store.log_disposal(None, g, "M-FLOOD", None, "mute", True, "刷屏")
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-FLOOD"}, "id": "MSG-AP6",
+                "content": "/申诉 第一次"})
+    assert any("已收到申诉" in c[2] and c[3] == "MSG-AP6" for c in api.calls), api.calls
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-FLOOD"}, "id": "MSG-AP7",
+                "content": "/申诉 第二次"})
+    assert not any(c[3] == "MSG-AP7" for c in api.calls), api.calls
+
+    # 未受理（格式提示 / 无记录）不占用冷却：用户看到提示后补交正确格式应被受理
+    eng._last.clear()
+    api.calls.clear()
+    store.touch_member(g, "M-RETRY")
+    store.log_disposal(None, g, "M-RETRY", None, "mute", True, "误判")
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-RETRY"}, "id": "MSG-AP8",
+                "content": "/申诉"})
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-RETRY"}, "id": "MSG-AP9",
+                "content": "/申诉 补充理由"})
+    assert any(c[3] == "MSG-AP8" and "申诉格式" in c[2] for c in api.calls), api.calls
+    assert any(c[3] == "MSG-AP9" and "已收到申诉" in c[2] for c in api.calls), api.calls
+
+    # dry_run：只留审计，不发群消息
+    cfg_dry = Config(app_id="x", app_secret="y", dry_run=True, llm_enabled=False)
+    api2 = FAPI()
+    eng2 = AppealEngine(cfg_dry, store, api2)
+    store.touch_member(g, "M-DRY")
+    store.log_disposal(None, g, "M-DRY", None, "mute", True, "dry")
+    eng2.handle({"group_openid": g, "author": {"member_openid": "M-DRY"}, "id": "MSG-AP8",
+                 "content": "/申诉 dry run 测试"})
+    assert api2.calls == [], api2.calls
+    assert len(store.list_appeals("open", 50, g)) >= 2, store.list_appeals("open", 50, g)
+
+    # 举报/审批类处置不可申诉（latest_appealable_disposal 过滤）
+    store.touch_member(g, "M-REP")
+    store.log_disposal(None, g, "M-REP", None, "report", True, "他是举报人")
+    assert store.latest_appealable_disposal(g, "M-REP", 0) is None
+
+    return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run）"
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -2262,6 +2394,7 @@ def main() -> int:
         msg_sl = check_shared_lists(store)
         msg_lv = check_leave_notice(store)
         msg_ck = check_insights_and_checkin(store)
+        msg_ap = check_appeal(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -2288,6 +2421,7 @@ def main() -> int:
     print(msg_sl)
     print(msg_lv)
     print(msg_ck)
+    print(msg_ap)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

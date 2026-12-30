@@ -484,6 +484,78 @@ def main() -> int:
         assert st == 200 and j["data"]["reverted"] is True, (st, j)
         assert fake.calls[-1] == ("unmute_member", "G1", "M1"), fake.calls[-1]
 
+        # ---------------- 申诉审批 ----------------
+        # 造一条拉黑处置 + 一条禁言处置，并各建一条申诉
+        store.log_disposal(None, "G1", "M1", None, "blacklist-add", True, "广告")
+        did_bl = store.recent_disposals(1)[0]["id"]
+        store.log_disposal(None, "G1", "M2", "MSG2", "recall_mute", True, "刷屏")
+        did_mute = store.recent_disposals(1)[0]["id"]
+        a_bl = store.add_appeal("G1", "M1", did_bl, "我不是广告号", "blacklist-add")
+        a_mute = store.add_appeal("G1", "M2", did_mute, "第一次发言", "recall_mute")
+        assert a_bl and a_mute, (a_bl, a_mute)
+        # 同一处置重复申诉被 UNIQUE 拦住
+        assert store.add_appeal("G1", "M1", did_bl, "重复", "blacklist-add") == 0
+
+        st, j, _ = call("GET", "/panel/api/appeals?status=open", cookie=cookie)
+        assert st == 200 and len(j["data"]) == 2, j
+        assert j["data"][0]["status"] == "open" and j["data"][0]["reason"], j["data"][0]
+
+        # 申诉记录不能被普通复核接口处理
+        st, j, _ = call("POST", "/panel/api/reviews/handle", {
+            "id": store.recent_disposals(1)[0]["id"], "op": "ignore"}, cookie=cookie)
+        assert st == 400, (st, j)
+
+        # 通过拉黑申诉 → 调 update_member_blacklist(del)，状态 accepted
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {
+            "id": a_bl, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "accepted" and j["data"]["reverted"] is True, (st, j)
+        assert fake.calls[-1] == ("update_member_blacklist", "G1", "del", ["M1"]), fake.calls[-1]
+        assert store.get_appeal(a_bl)["status"] == "accepted"
+        # 重复处理 → 400
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a_bl, "op": "accept"}, cookie=cookie)
+        assert st == 400 and "已处理" in j["error"], (st, j)
+
+        # 通过禁言申诉 → 解禁
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {
+            "id": a_mute, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "accepted", (st, j)
+        assert fake.calls[-1] == ("unmute_member", "G1", "M2"), fake.calls[-1]
+
+        # 驳回必须带理由
+        store.log_disposal(None, "G1", "M3", None, "mute", True, "刷屏")
+        did3 = store.recent_disposals(1)[0]["id"]
+        a3 = store.add_appeal("G1", "M3", did3, "我没错", "mute")
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a3, "op": "reject"}, cookie=cookie)
+        assert st == 400 and "理由" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {
+            "id": a3, "op": "reject", "note": "消息确实含广告"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "rejected", (st, j)
+        # 驳回不触发任何平台调用
+        st, j, _ = call("GET", "/panel/api/appeals?status=rejected", cookie=cookie)
+        assert st == 200 and j["data"][0]["note"] == "消息确实含广告", j
+
+        # 非法 op / 不存在的 id
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a3, "op": "boom"}, cookie=cookie)
+        assert st == 400 and "op" in j["error"], (st, j)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": 99999, "op": "ignore"}, cookie=cookie)
+        assert st == 400 and "不存在" in j["error"], (st, j)
+
+        # status 过滤参数校验
+        st, j, _ = call("GET", "/panel/api/appeals?status=weird", cookie=cookie)
+        assert st == 400, (st, j)
+
+        # dry_run 下通过申诉 → 403（复用 disposal_revert 的硬锁）
+        store.log_disposal(None, "G1", "M4", None, "mute", True, "刷屏")
+        did4 = store.recent_disposals(1)[0]["id"]
+        a4 = store.add_appeal("G1", "M4", did4, "误判", "mute")
+        cfg_backup = httpd.panel.cfg.dry_run
+        httpd.panel.cfg.dry_run = True
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a4, "op": "accept"}, cookie=cookie)
+        httpd.panel.cfg.dry_run = cfg_backup
+        assert st == 403 and "dry_run" in j["error"], (st, j)
+        # 撤销失败时申诉保持 open，可重试
+        assert store.get_appeal(a4)["status"] == "open"
+
         st, j, _ = call("GET", "/panel/api/plugins", cookie=cookie)
         assert st == 200 and j["data"]["enabled"] is False and j["data"]["plugins"] == [], (st, j)
 
@@ -1323,7 +1395,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 举报 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 举报 / 申诉审批 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

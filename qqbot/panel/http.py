@@ -258,6 +258,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.pending_reviews(
                     min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0],
                     qs.get("scope", ["pending"])[0])})
+            elif path == "/panel/api/appeals":
+                self._json({"ok": True, "data": p.list_appeals(
+                    qs.get("status", ["open"])[0], min(int(qs.get("limit", ["50"])[0]), 200),
+                    qs.get("group", [""])[0])})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
                 n = int(qs.get("limit", ["50"])[0])
@@ -717,6 +721,18 @@ class _Handler(BaseHTTPRequestHandler):
             body = self._body()
             try:
                 self._json({"ok": True, "data": p.handle_review(body)})
+            except PermissionError as exc:
+                self._json({"ok": False, "error": str(exc)}, 403)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except ApiError as exc:
+                self._json({"ok": False, "error": friendly_error(exc)}, 400)
+            return
+
+        if path == "/panel/api/appeals/handle":
+            body = self._body()
+            try:
+                self._json({"ok": True, "data": p.handle_appeal(body)})
             except PermissionError as exc:
                 self._json({"ok": False, "error": str(exc)}, 403)
             except ValueError as exc:

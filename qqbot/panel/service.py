@@ -974,6 +974,8 @@ class PanelService:
         row = self.store.get_disposal(did)
         if not row:
             raise ValueError("处置记录不存在")
+        if row["action"] == "appeal":
+            raise ValueError("这是处罚申诉，请到「申诉」页签处理")
         if row["action"] not in ("vision-none", "manual", "report"):
             raise ValueError("该记录不是待复核项")
         if row["reviewed"]:
@@ -1270,6 +1272,78 @@ class PanelService:
             applied.append(t)
         return {"source": src, "applied": applied, "skipped": skipped, "fields": keys}
 
+    # ---------------- 申诉审批 ----------------
+
+    def list_appeals(self, status: str = "open", limit: int = 50, group: str = "") -> list[dict]:
+        """申诉列表：status 为空返回全部，否则按 open/accepted/rejected/ignored 过滤。"""
+        st = (status or "").strip()
+        if st and st not in ("open", "accepted", "rejected", "ignored", "all"):
+            raise ValueError("status 只能是 open / accepted / rejected / ignored / all")
+        rows = self.store.list_appeals("" if st in ("", "all") else st,
+                                       limit, group or None)
+        return [dict(r) for r in rows]
+
+    def handle_appeal(self, body: dict) -> dict:
+        """审批申诉：accept 撤销原处罚 / reject 驳回 / ignore 忽略。
+
+        通过时复用 disposal_revert（解禁、移出黑名单、标记误判），受 dry_run 与群白名单约束。
+        """
+        try:
+            aid = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("申诉编号无效") from None
+        op = str(body.get("op") or "")
+        if op not in ("accept", "reject", "ignore"):
+            raise ValueError("op 只能是 accept / reject / ignore")
+        if not aid:
+            raise ValueError("申诉编号无效")
+        note = str(body.get("note") or "").strip()[:200]
+        if op == "reject" and not note:
+            raise ValueError("驳回时需要填写理由，便于当事人理解")
+        row = self.store.get_appeal(aid)
+        if not row:
+            raise ValueError("申诉记录不存在")
+        if row["status"] != "open":
+            raise ValueError("该申诉已处理")
+
+        g = row["group_openid"]
+        m = row["member_openid"]
+        did = int(row["disposal_id"] or 0)
+        handled_by = str(body.get("by") or "panel")
+
+        if op == "ignore":
+            if not self.store.set_appeal_status(aid, "ignored", note, handled_by, "ignored"):
+                raise ValueError("该申诉已处理")
+            self.store.log_action("appeal-ignore", g, m,
+                                  json.dumps({"appeal_id": aid, "disposal_id": did},
+                                             ensure_ascii=False), True, "ignored")
+            return {"id": aid, "op": op, "status": "ignored"}
+
+        if op == "reject":
+            if not self.store.set_appeal_status(aid, "rejected", note, handled_by, "rejected"):
+                raise ValueError("该申诉已处理")
+            self.store.log_action("appeal-reject", g, m,
+                                  json.dumps({"appeal_id": aid, "disposal_id": did,
+                                              "note": note}, ensure_ascii=False),
+                                  True, f"rejected: {note[:60]}")
+            return {"id": aid, "op": op, "status": "rejected", "note": note}
+
+        # accept：先撤销处罚，成功后才把申诉标为已通过（撤销失败保持 open，可重试）
+        res = self.disposal_revert({"id": did})
+        detail = "; ".join(res.get("done") or []) + ("；" if res.get("failed") else "") \
+            + "; ".join(res.get("failed") or [])
+        status = "accepted" if res.get("reverted") else "open"
+        if status == "accepted":
+            if not self.store.set_appeal_status(aid, "accepted", note, handled_by, detail[:400]):
+                raise ValueError("该申诉已处理")
+        self.store.log_action("appeal-accept" if status == "accepted" else "appeal-accept-failed",
+                              g, m,
+                              json.dumps({"appeal_id": aid, "disposal_id": did},
+                                         ensure_ascii=False),
+                              bool(res.get("reverted")), detail[:300])
+        return {"id": aid, "op": op, "status": status, "reverted": bool(res.get("reverted")),
+                "done": res.get("done") or [], "failed": res.get("failed") or []}
+
     # ---------------- 处置误判标记与回滚 ----------------
 
     def disposal_revert(self, body: dict) -> dict:
@@ -1295,6 +1369,13 @@ class PanelService:
                 done.append(f"unmute HTTP {st}")
             except ApiError as exc:
                 failed.append(f"unmute 失败: {exc.code} {exc.message}")
+        if action == "blacklist-add" and m and g:
+            # 只有拉黑类处置才需要移出黑名单；平台接口受白名单约束，失败不掩盖
+            try:
+                st, _ = self.api.update_member_blacklist(g, "del", [m])
+                done.append(f"blacklist-del HTTP {st}")
+            except ApiError as exc:
+                failed.append(f"blacklist-del 失败: {exc.code} {exc.message}")
         if not done and not failed:
             # 纯撤回类处置：撤回无法恢复，仅标记误判
             done.append("已标记误判（撤回类处置不可恢复）")

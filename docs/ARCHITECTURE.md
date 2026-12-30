@@ -1,4 +1,4 @@
-# QQBOT 架构与分层说明（2026-12-28 更新）
+# QQBOT 架构与分层说明（2026-12-30 更新）
 
 > 对应重构提交：分层解耦（actions / star / matching / bootstrap / panel 包）。
 > 契约测试：`python tests/layers.py`（任何向上依赖或循环依赖都会直接 FAIL）。
@@ -20,6 +20,7 @@ L3 业务           rules.py            关键词自动处置（支持按成员�
                   chat.py             大模型对话（含限流兜底回复与管理员自然语言群管）
                   group_tools.py      管理员自然语言群管的受控执行（复用 actions / warnings）
                   report.py           群内成员举报（/举报）进入待复核队列
+                  appeal.py           群内处罚申诉（/申诉），受理后由面板审批撤销
                   warnings.py         警告记录与阶梯处罚累计
                   scheduler.py        定时任务 + 自动解禁 + 每日数据清理
                   actions.py          群管理写操作（dry_run / 白名单 / 权限校验 / 审计唯一入口）

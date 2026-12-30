@@ -225,6 +225,22 @@ CREATE TABLE IF NOT EXISTS mutes (
     created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mutes_due ON mutes(done, expires_at);
+CREATE TABLE IF NOT EXISTS appeals (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_openid  TEXT NOT NULL,
+    member_openid TEXT NOT NULL,
+    disposal_id   INTEGER NOT NULL,          -- 被申诉的 disposals.id
+    action        TEXT,                      -- 快照：原处置动作
+    reason        TEXT NOT NULL,             -- 申诉理由
+    status        TEXT NOT NULL DEFAULT 'open', -- open / accepted / rejected / ignored
+    note          TEXT,                      -- 管理员结论（驳回理由等）
+    handled_by    TEXT,                      -- 处理人（面板账号标识）
+    handled_at    INTEGER,
+    result        TEXT,                      -- 撤销执行明细（解禁/移出黑名单/标记误判）
+    created_at    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_appeals_disposal ON appeals(disposal_id);
+CREATE INDEX IF NOT EXISTS idx_appeals_status ON appeals(status, created_at DESC);
 """
 
 
@@ -1011,12 +1027,12 @@ class Store:
                "WHERE 1=1")
         args: list = []
         if scope == "all":
-            actions = self.VISION_ALERT_ACTIONS + ("manual", "report")
+            actions = self.VISION_ALERT_ACTIONS + ("manual", "report", "appeal")
             marks = ",".join("?" for _ in actions)
             sql += f" AND d.action IN ({marks})"
             args.extend(actions)
         else:
-            sql += " AND d.action IN ('vision-none','manual','report') AND d.reviewed=0"
+            sql += " AND d.action IN ('vision-none','manual','report','appeal') AND d.reviewed=0"
         if group_openid:
             sql += " AND d.group_openid=?"
             args.append(group_openid)
@@ -1033,6 +1049,84 @@ class Store:
         with self._conn() as conn:
             conn.execute("UPDATE disposals SET reviewed=1, reviewed_at=?, review_note=? WHERE id=?",
                          (int(time.time()), note, did))
+
+    # ---------------- 申诉（appeals） ----------------
+
+    def latest_appealable_disposal(self, group_openid: str, member_openid: str,
+                                   since_ts: int) -> sqlite3.Row | None:
+        """该成员在时间窗内最近一条可申诉的处置（跳过举报/审批类与已回滚项）。"""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM disposals WHERE group_openid=? AND member_openid=? "
+                "AND created_at>=? AND ok=1 "
+                "AND action NOT IN ('report','approve','join-notify','join-approve','appeal') "
+                "AND action NOT LIKE 'join-%' "
+                "AND IFNULL(reverted, 0)=0 "
+                "ORDER BY id DESC LIMIT 1",
+                (group_openid, member_openid, int(since_ts))).fetchone()
+
+    def appeal_exists(self, disposal_id: int) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM appeals WHERE disposal_id=? LIMIT 1",
+                               (int(disposal_id),)).fetchone()
+        return row is not None
+
+    def add_appeal(self, group_openid: str, member_openid: str, disposal_id: int, reason: str,
+                   action: str = "") -> int:
+        """写入申诉；同一处置重复申诉返回 0（UNIQUE 兜底，并发安全）。"""
+        try:
+            with self._conn() as conn:
+                cur = conn.execute(
+                    "INSERT INTO appeals(group_openid, member_openid, disposal_id, action, reason, created_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (group_openid, member_openid, int(disposal_id), action or "", reason,
+                     int(time.time())))
+                return int(cur.lastrowid)
+        except sqlite3.IntegrityError:
+            return 0
+
+    def get_appeal(self, aid: int) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute("SELECT * FROM appeals WHERE id=?", (int(aid),)).fetchone()
+
+    def list_appeals(self, status: str = "", limit: int = 50,
+                     group_openid: str | None = None) -> list[sqlite3.Row]:
+        sql = ("SELECT a.*, mb.nickname, g.title AS group_title, x.action AS disposal_action, "
+               "x.created_at AS disposal_at, x.result AS disposal_result, "
+               "x.message_id AS message_id, m2.content AS message_content "
+               "FROM appeals a "
+               "LEFT JOIN members mb ON mb.group_openid=a.group_openid "
+               "AND mb.member_openid=a.member_openid "
+               "LEFT JOIN groups g ON g.group_openid=a.group_openid "
+               "LEFT JOIN disposals x ON x.id=a.disposal_id "
+               "LEFT JOIN messages m2 ON m2.message_id=x.message_id "
+               "WHERE 1=1")
+        args: list = []
+        if status:
+            sql += " AND a.status=?"
+            args.append(status)
+        if group_openid:
+            sql += " AND a.group_openid=?"
+            args.append(group_openid)
+        sql += " ORDER BY a.id DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 300)))
+        with self._conn() as conn:
+            return conn.execute(sql, tuple(args)).fetchall()
+
+    def set_appeal_status(self, aid: int, status: str, note: str = "",
+                          handled_by: str = "", result: str = "") -> bool:
+        """仅允许从 open 流转一次，返回是否真的更新（防并发重复处理）。"""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE appeals SET status=?, note=?, handled_by=?, handled_at=?, result=? "
+                "WHERE id=? AND status='open'",
+                (status, note, handled_by, int(time.time()), result, int(aid)))
+            return cur.rowcount > 0
+
+    def count_open_appeals(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM appeals WHERE status='open'").fetchone()
+        return int(row[0] if row else 0)
 
     # ---------------- 警告（warn）与阶梯处罚 ----------------
 

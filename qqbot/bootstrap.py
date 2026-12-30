@@ -14,6 +14,7 @@ import signal
 import threading
 
 from .api import QQOpenAPI
+from .appeal import AppealEngine
 from .auth import TokenManager
 from .batchaudit import BatchAuditEngine
 from .chat import ChatEngine
@@ -48,6 +49,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
     plugins = PluginManager(cfg, store, api)
     report = ReportEngine(cfg, store, api)
     checkin = CheckinEngine(cfg, store, api)
+    appeal = AppealEngine(cfg, store, api)
     if cfg.plugins_enabled:
         plugins.load()
         print(f"[plugin] 已启用插件 {len(plugins.plugins)} 个" +
@@ -70,6 +72,10 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             # 签到 / 打卡指令同理，单独受理
             if checkin.is_command(data.get("content") or ""):
                 checkin.submit(data)
+                return
+            # 申诉指令：单独受理，不进规则/审核/对话（否则「申诉」二字会被关键词规则处置）
+            if appeal.is_command(data.get("content") or ""):
+                appeal.submit(data)
                 return
             author_role = (data.get("author") or {}).get("member_role") or ""
             engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)
@@ -94,7 +100,7 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
         plugins.dispatch(event, data)
 
     return (engine, chat, vision, textaudit, batchaudit, flood, welcome, joinflow, verify, plugins,
-            report, checkin, on_message, on_event)
+            report, checkin, appeal, on_message, on_event)
 
 
 class BotRuntime:
@@ -108,7 +114,7 @@ class BotRuntime:
         self.api = QQOpenAPI(cfg, self.tokens)
         (self.engine, self.chat, self.vision, self.textaudit, self.batchaudit, self.flood,
          self.welcome, self.joinflow, self.verify, self.plugins, self.report, self.checkin,
-         self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
+         self.appeal, self.on_message, self.on_event) = bind_engines(cfg, store, self.api)
         self.pipeline = _Pipeline(
             store, verbose=cfg.log_events,
             on_message=self.on_message if cfg.has_credentials() else None,
@@ -136,6 +142,7 @@ class BotRuntime:
         _up(self.verify)
         _up(self.report)
         _up(self.checkin)
+        _up(self.appeal)
         _up(self.joinflow)
         if cfg.plugins_enabled:
             _up(self.plugins)
@@ -228,6 +235,7 @@ class BotRuntime:
         self.verify.stop()
         self.report.stop()
         self.checkin.stop()
+        self.appeal.stop()
         self.joinflow.stop()
         self.plugins.stop()
         if self.engine:

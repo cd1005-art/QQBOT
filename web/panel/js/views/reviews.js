@@ -1,8 +1,8 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261227o";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230a";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
-export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"]];
+export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
 
 const AUTO_DONE_LABEL = {
   "vision-recall": "已自动撤回",
@@ -20,9 +20,9 @@ export function reviewNoteLabel(note) {
 }
 
 export async function viewReviews() {
-  if (state.rvScope !== "all") state.rvScope = "pending";
+  if (state.rvScope !== "all" && state.rvScope !== "appeals") state.rvScope = "pending";
   $("#main").innerHTML = `<div class="topbar"><h1>待复核</h1><span class="sp"></span>
-      <span class="meta">图片审核告警 · 由人工决定撤回 / 禁言 / 忽略</span>
+      <span class="meta">图片审核告警 · 人工标记 · 成员举报 · 处罚申诉</span>
       <button class="btn sm" onclick="loadReviews()">刷新</button></div>
     <div class="panel" id="rvTabs">
       <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope('${k}')">${n}</button>`).join("")}</div>
@@ -32,7 +32,7 @@ export async function viewReviews() {
 }
 
 export function setReviewScope(scope) {
-  state.rvScope = scope === "all" ? "all" : "pending";
+  state.rvScope = scope === "all" ? "all" : (scope === "appeals" ? "appeals" : "pending");
   document.querySelectorAll("#rvTabs [data-rv]").forEach(b => b.classList.toggle("on", b.dataset.rv === state.rvScope));
   loadReviews();
 }
@@ -40,6 +40,7 @@ export function setReviewScope(scope) {
 export async function loadReviews() {
   const box = $("#rvBox");
   if (!box) return;
+  if (state.rvScope === "appeals") { loadAppeals(); return; }
   const scope = state.rvScope === "all" ? "all" : "pending";
   box.innerHTML = `<div class="panel-b" style="color:var(--muted);font-size:12.5px">加载中…</div>`;
   const j = await api(`/panel/api/reviews?limit=100&scope=${scope}`);
@@ -141,3 +142,117 @@ export function askReviewMute(id) {
   input.focus();
   input.select();
 }
+
+// ---------------- 申诉审批 ----------------
+
+const APPEAL_STATUS = {
+  open: '<span class="badge warn">待处理</span>',
+  accepted: '<span class="badge ok">已通过</span>',
+  rejected: '<span class="badge info">已驳回</span>',
+  ignored: '<span class="badge info">已忽略</span>',
+};
+
+export function appealActionLabel(action) {
+  const a = String(action || "");
+  if (!a) return "-";
+  if (a === "blacklist-add") return "拉黑";
+  if (a.includes("recall_mute") || a === "vision-recall_mute") return "撤回+禁言";
+  if (a.includes("mute")) return "禁言";
+  if (a.includes("recall")) return "撤回";
+  if (a.includes("kick")) return "移出成员";
+  if (a.includes("warn")) return "警告";
+  return a;
+}
+
+export async function loadAppeals() {
+  const box = $("#rvBox");
+  if (!box) return;
+  box.innerHTML = `<div class="panel-b" style="color:var(--muted);font-size:12.5px">加载中…</div>`;
+  const j = await api("/panel/api/appeals?limit=100&status=all");
+  if (!j.ok) { box.innerHTML = empty("读取失败", j.error || "接口错误"); return; }
+  const rows = j.data || [];
+  if (!rows.length) {
+    box.innerHTML = empty("暂无申诉", "被处罚的成员在群里发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");
+    return;
+  }
+  box.innerHTML = `<table><thead><tr>
+      <th style="width:100px">时间</th><th style="width:150px">群</th><th style="width:150px">成员</th>
+      <th>申诉理由</th><th style="width:190px">原处罚</th><th style="width:130px">状态</th>
+      <th style="width:220px">处理</th></tr></thead><tbody>
+    ${rows.map(r => {
+      const open = r.status === "open";
+      const note = r.note ? `<div style="color:var(--muted);font-size:11.5px;margin-top:3px">结论：${esc(r.note)}</div>` : "";
+      const res = r.result && r.status === "accepted"
+        ? `<div style="color:var(--muted);font-size:11.5px;margin-top:3px">${esc(String(r.result).slice(0, 80))}</div>` : "";
+      const ops = open
+        ? `<button class="btn sm pri" onclick="appealAccept(${r.id})">通过并撤销</button>
+           <button class="btn sm" onclick="appealReject(${r.id})">驳回</button>
+           <button class="btn sm" onclick="appealIgnore(${r.id})">忽略</button>`
+        : '<span style="color:var(--muted);font-size:12px">—</span>';
+      return `<tr>
+        <td style="color:var(--muted)">${ts(r.created_at)}</td>
+        <td title="${esc(r.group_openid || "")}">${esc(groupLabel({ title: r.group_title, group_openid: r.group_openid || "" }))}</td>
+        <td>${who(r.nickname, r.member_openid || "")}</td>
+        <td style="font-size:12.5px">${esc(r.reason || "")}${note}${res}</td>
+        <td style="font-size:12px">${esc(appealActionLabel(r.disposal_action || r.action))}
+          <div class="mono" style="color:var(--muted);font-size:11px;margin-top:3px">处置 #${esc(String(r.disposal_id || ""))} · ${ts(r.disposal_at)}</div></td>
+        <td>${APPEAL_STATUS[r.status] || esc(r.status || "")}</td>
+        <td>${ops}</td></tr>`;
+    }).join("")}
+  </tbody></table>`;
+}
+
+export async function appealAccept(id) {
+  const ok = await confirmBox("通过该申诉并撤销处罚",
+    "将通过并自动撤销原处罚：禁言会被解禁、拉黑会被移出黑名单、撤回类只能标记误判。操作不可撤销。", true);
+  if (!ok) return;
+  const j = await api("/panel/api/appeals/handle", { method: "POST", body: JSON.stringify({ id, op: "accept" }) });
+  if (j.ok) {
+    const d = j.data || {};
+    if (d.status === "accepted") toast("申诉已通过，处罚已撤销", "ok");
+    else toast("撤销未完成：" + ((d.failed || []).join("；") || "请检查平台权限后重试"), "bad");
+    loadAppeals();
+  } else toast("操作失败：" + j.error, "bad");
+}
+
+export function appealReject(id) {
+  const mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = `<div class="modal">
+    <h3>驳回申诉</h3>
+    <p>驳回理由会记录在案，供后续查看。必填，最多 200 字。</p>
+    <label class="field"><span>驳回理由</span>
+      <input id="apNote" maxlength="200" data-hint="例如：该消息确实包含广告链接"></label>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn ghost" data-x="0">取消</button>
+      <button class="btn pri" data-x="1">确认驳回</button>
+    </div></div>`;
+  const input = mask.querySelector("#apNote");
+  const close = () => { if (mask.parentNode) document.body.removeChild(mask); };
+  const submit = async () => {
+    const note = input.value.trim();
+    if (!note) { toast("请填写驳回理由", "bad"); input.focus(); return; }
+    close();
+    const j = await api("/panel/api/appeals/handle", { method: "POST", body: JSON.stringify({ id, op: "reject", note }) });
+    if (j.ok) { toast("已驳回", "ok"); loadAppeals(); }
+    else toast("操作失败：" + j.error, "bad");
+  };
+  mask.addEventListener("click", e => {
+    const b = e.target.closest("[data-x]");
+    if (b) { if (b.dataset.x === "1") submit(); else close(); return; }
+    if (e.target === mask) close();
+  });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+  document.body.appendChild(mask);
+  input.focus();
+}
+
+export async function appealIgnore(id) {
+  const ok = await confirmBox("忽略该申诉", "仅标记为已忽略，不撤销任何处罚。", false);
+  if (!ok) return;
+  const j = await api("/panel/api/appeals/handle", { method: "POST", body: JSON.stringify({ id, op: "ignore" }) });
+  if (j.ok) { toast("已忽略", "ok"); loadAppeals(); }
+  else toast("操作失败：" + j.error, "bad");
+}
+
+export async function appealRejectQuick(id) { appealReject(id); }

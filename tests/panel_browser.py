@@ -290,7 +290,7 @@ def run(base: str, insecure: bool = False) -> int:
         pages = [
             ("dashboard", "总览", "!!document.querySelector('#main .cards')"),
             ("groups", "群管理", "!!document.querySelector('#gsel') && [...document.querySelectorAll('#gtabs button')].some(b=>b.textContent.includes('策略')) && [...document.querySelectorAll('#gtabs button')].some(b=>b.textContent.includes('数据'))"),
-            ("reviews", "待复核", "!!document.querySelector('#rvTabs') && document.querySelectorAll('#rvTabs [data-rv]').length === 2"),
+            ("reviews", "待复核", "!!document.querySelector('#rvTabs') && document.querySelectorAll('#rvTabs [data-rv]').length === 3 && [...document.querySelectorAll('#rvTabs [data-rv]')].some(b=>b.dataset.rv==='appeals')"),
             ("gallery", "图片归档", "!!document.querySelector('#imgBox')"),
             ("sharedlists", "共享名单", "!!document.querySelector('#slBox') && !!document.querySelector('#slKind')"),
             ("approvals", "审批策略", "!!document.querySelector('#main h1')"),

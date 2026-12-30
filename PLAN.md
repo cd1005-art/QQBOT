@@ -715,3 +715,50 @@ keep_local = false      # 是否同时落盘一份
 ### 15.3 建议下一轮优先级
 
 ① 处罚申诉与复核闭环 → ② 违禁词词库管理 → ③ 规则试一试 + 时段 → ④ 消息/群规模板 → ⑤ 禁言列表与续期。前四项均为纯本地能力，不依赖平台新增权限，可立即开工；⑤~⑭ 需按官方能力与主体权限逐项评估。
+
+### 15.4 排期登记（2026-12-30）
+
+14 项全部登记在案，按批次推进；每批完成后在本节追加落地记录，未开工项保留原文以便追溯。
+
+| 批次 | 项目 | 状态 | 版本 |
+|---|---|---|---|
+| 第 1 批 | ① 处罚申诉与复核闭环 | ✅ 已完成（待独立审核） | v1.32.0 |
+| 第 2 批 | ② 违禁词词库管理 | 待开工 | — |
+| 第 2 批 | ③ 规则「试一试」与按时段生效 | 待开工 | — |
+| 第 3 批 | ④ 消息模板与群规模板 | 待开工 | — |
+| 第 3 批 | ⑤ 禁言列表与续期 | 待开工 | — |
+| 第 4 批 | ⑥ 群投票 / 活动报名 / 信息收集表 | 待评估 | — |
+| 第 4 批 | ⑦ 抽奖 | 待评估 | — |
+| 第 4 批 | ⑧ 通知中心 / 日报周报 | 待评估 | — |
+| 第 5 批 | ⑨ 成员档案增强（进出群次数 + CSV 导出） | 待评估 | — |
+| 第 5 批 | ⑩ 新版本提醒 | 待评估 | — |
+| 第 6 批 | ⑪ 表情包库 | 待评估 | — |
+| 第 6 批 | ⑫ WebSocket 长连接接收 | 待评估（依赖官方长连接通道） | — |
+| 第 6 批 | ⑬ 敏感词变体与伪装检测 | 待评估 | — |
+| 第 7 批 | ⑭ 举报/反馈工单（含状态流转与指派） | 待评估（私信受主体权限限制） | — |
+
+> 编号与 §15.1 一致（§15.1 按性价比排序，本节按推进批次重排）。批次划分原则：先做纯本地、零平台依赖、能立即闭环的项；涉及按钮交互或私信的项放后，需先确认平台权限。
+
+### 15.5 第 1 批落地：处罚申诉与复核闭环（v1.32.0）
+
+**目标**：被处置的当事人可以在群里发起申诉，管理员在面板统一审批；通过后自动撤销处罚（解禁 / 移出黑名单 / 标记误判回滚）。
+
+**范围**：
+- 群内指令：`/申诉 理由`（引用被处罚消息或直接说明），进入 `appeals` 表与待复核队列的「申诉」页签。
+- 面板：待复核页新增「申诉」页签，展示申诉原因、原处置动作与时间、当事人、证据消息；支持「通过（撤销处罚）」「驳回（附理由）」「忽略」。
+- 撤销动作按原处置类型分派：`mute` → 解禁；`blacklist-add` → 移出黑名单；`recall`/`warn` → 标记误判；`report` 类不适用。
+- 回执：受理与结果都在群内 @ 当事人；dry_run 下只留审计不发消息。
+- 防刷与去重：同一处置记录只能申诉一次，同一成员 10 秒防刷。
+
+**不做**：不开放普通成员查看他人处置记录；不做申诉升级到多级审批。
+
+**落地记录（2026-12-30，v1.32.0）**：
+- `qqbot/appeal.py` AppealEngine：`parse_appeal_command()`（`/申诉`、`／申诉`、`申诉 …`，单独「申诉」返回空理由）、`appealable()`（mute/recall/warn/kick/blacklist 语义放行，report/approve/join-* 排除）、异步队列受理、群内回执。
+- 防刷设计修正：冷却只对「已受理」计次——首版把格式提示与「无可申诉记录」也计入 10 秒冷却，导致用户按提示改正后立刻提交被静默丢弃；测试用例已固化该回归。
+- `qqbot/store.py`：新增 `appeals` 表（`UNIQUE(disposal_id)` 并发兜底）、`latest_appealable_disposal()`（7 天窗期 + 排除已回滚与非处罚类）、`add_appeal()/get_appeal()/list_appeals()/set_appeal_status()`（`WHERE status='open'` 保证只流转一次）、`count_open_appeals()`；`vision_alerts()` 的 pending/all 白名单加入 `appeal`。
+- `qqbot/bootstrap.py`：AppealEngine 接入分发（排在 checkin 之后，命中即 `return`，避免「申诉」二字被关键词规则处置）、`_start_services()`/`stop()` 成对注册。
+- `qqbot/panel/service.py`：`list_appeals()`（status 白名单校验）、`handle_appeal()`（accept 复用 `disposal_revert()`，撤销失败保持 open；reject 强制填理由；ignore 只标记）；`handle_review()` 拒绝处理申诉记录并提示到「申诉」页签；`disposal_revert()` 补 `blacklist-add` → `update_member_blacklist(del)`。
+- `qqbot/panel/http.py`：`GET /panel/api/appeals`、`POST /panel/api/appeals/handle`（403 dry_run / 400 参数 / 400 平台错误）。
+- 前端 `web/panel/js/views/reviews.js`：`RV_TABS` 增至 3 个（待复核 / 全部告警 / 申诉），新增 `loadAppeals()`、`appealAccept()`、`appealReject()`（弹窗填理由）、`appealIgnore()`、`appealActionLabel()`；`panel_browser` 页签断言改为 3 个且含 `appeals`。
+- 测试：`smoke.check_appeal`（解析 8 例 / 可申诉判定 15 例 / 入库 / 去重 / 7 天窗期 / 空理由提示 / 防刷只计受理 / 未受理不占配额 / dry_run 不回执）；`panel_http` 新增 12 组断言（列表、黑名单撤销、禁言解禁、重复处理 400、驳回必填理由、非法 op、不存在 id、status 校验、dry_run 403 且申诉保持 open、申诉不经普通复核）；`layers` 登记 `appeal` 为 L3（此前未登记会被静默跳过，契约形同虚设）。
+- 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。

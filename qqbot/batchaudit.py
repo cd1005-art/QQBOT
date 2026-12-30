@@ -170,7 +170,7 @@ class BatchAuditEngine:
             flagged = parse_batch_verdict(raw, valid_ids)
             stats["flagged"] += len(flagged)
             by_id = {m["message_id"]: m for m in batch}
-            muted_members: set[str] = set()
+            muted_members: dict[str, int] = {}
             for item in flagged:
                 m = by_id.get(item["id"])
                 if not m:
@@ -179,7 +179,7 @@ class BatchAuditEngine:
                 self._apply(group, m, item, now, muted_members)
         return stats
 
-    def _apply(self, group: str, msg: dict, verdict: dict, now: int, muted_members: set[str]):
+    def _apply(self, group: str, msg: dict, verdict: dict, now: int, muted_members: dict[str, int]):
         member = msg.get("member_openid") or ""
         mid = msg["message_id"]
         content = msg.get("content") or ""
@@ -207,12 +207,14 @@ class BatchAuditEngine:
         mute_id = None
         if action in ("mute", "recall_mute") and member:
             if member in muted_members:
+                # 本批已对该成员禁言：复用同一条 mute_id，避免后续行成为无关联的可申诉记录
+                mute_id = muted_members[member]
                 results.append("mute 跳过（本批已禁言）")
             else:
                 try:
                     st, _ = self.api.mute_member(group, member, minutes)
                     mute_id = self.store.add_mute(group, member, minutes, source="batchaudit")
-                    muted_members.add(member)
+                    muted_members[member] = mute_id
                     results.append(f"mute {minutes}min HTTP {st}")
                 except ApiError as exc:
                     ok_all = False

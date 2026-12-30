@@ -2407,8 +2407,14 @@ def check_appeal(store: Store):
     assert store.void_warning_by_id(w_orig) is True
     remaining = [r["id"] for r in store.recent_warnings(g, "M-WSEC", 20)]
     assert remaining == [w_later], f"只应保留后来的警告，实际 {remaining}"
-    # 旧数据无关联时的兜底：严格早于处置时间才冲销
-    assert store.void_latest_warning(g, "M-WSEC", int(time.time()) - 3600) is False
+    # 旧数据无关联时的兜底：严格小于，同秒的新警告不能被误删
+    store.touch_member(g, "M-WSEC2")
+    w_a = store.add_warning(g, "M-WSEC2", "同秒 A", "rule")
+    w_b = store.add_warning(g, "M-WSEC2", "同秒 B", "rule")  # 同一秒、id 更大
+    assert store.void_latest_warning(g, "M-WSEC2", int(time.time()) + 1) is True
+    left2 = [r["id"] for r in store.recent_warnings(g, "M-WSEC2", 20)]
+    assert left2 == [w_a], f"应删除 id 更大的同秒警告，实际剩余 {left2}"
+    assert store.void_latest_warning(g, "M-WSEC2", int(time.time()) - 3600) is False
 
     return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run / 直连关联）"
 

@@ -522,6 +522,26 @@ class Store:
         with self._conn() as conn:
             conn.execute(f"UPDATE disposals SET {', '.join(sets)} WHERE id=?", (*args, int(did)))
 
+    def mute_is_pending(self, mute_id: int) -> bool:
+        """该禁言记录是否仍未到期/未解除。"""
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM mutes WHERE id=? AND done=0",
+                               (int(mute_id),)).fetchone()
+        return bool(row)
+
+    def pending_mutes_after(self, group_openid: str, member_openid: str,
+                            mute_id: int) -> list[sqlite3.Row]:
+        """该成员在 `mute_id` 之后新增、且仍待解禁的记录（用于判断能否安全解禁）。
+
+        平台只能按「群 + 成员」解禁，无法只解某一条；存在更新的待解禁记录时必须放弃解禁，
+        否则会连带解除管理员后来施加的处罚。
+        """
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM mutes WHERE group_openid=? AND member_openid=? AND done=0 AND id>? "
+                "ORDER BY id",
+                (group_openid, member_openid, int(mute_id))).fetchall()
+
     def clear_mute_by_id(self, mute_id: int) -> bool:
         """只清指定 mutes 行（直连 id 优先，绝不影响其他禁言）。"""
         with self._conn() as conn:
@@ -1318,6 +1338,12 @@ class Store:
                 (group_openid, member_openid, reason[:200], source, message_id, created_by, int(time.time())))
             return int(cur.lastrowid)
 
+    def disposals_by_warning(self, warning_id: int) -> list[sqlite3.Row]:
+        """同一警告触发的全部处置行（含 warn-mute / warn-kick 升级行）。"""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT * FROM disposals WHERE warning_id=? ORDER BY id", (int(warning_id),)).fetchall()
+
     def latest_warning_id(self, group_openid: str, member_openid: str) -> int | None:
         """该成员最新一条警告的 id（供处置行回填直连关联）。"""
         with self._conn() as conn:
@@ -1349,9 +1375,10 @@ class Store:
         """
         with self._conn() as conn:
             if before_ts:
+                # 严格小于：同秒新增的警告不可被误删（旧数据兜底路径）
                 row = conn.execute(
                     "SELECT id FROM warnings WHERE group_openid=? AND member_openid=? "
-                    "AND created_at<=? ORDER BY id DESC LIMIT 1",
+                    "AND created_at<? ORDER BY id DESC LIMIT 1",
                     (group_openid, member_openid, int(before_ts))).fetchone()
             else:
                 row = conn.execute(

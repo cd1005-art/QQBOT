@@ -90,7 +90,10 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
             if not 1 <= minutes <= MAX_MUTE_MINUTES:
                 raise ValueError(f"minutes 取值 1~{MAX_MUTE_MINUTES}")
             st, _ = api.mute_member(g, m, minutes)
-            store.add_mute(g, m, minutes, source="manual")
+            mid = store.add_mute(g, m, minutes, source="manual")
+            # 手工禁言也写处置记录并关联禁言行，否则成员无法对人工处罚申诉
+            store.log_disposal(None, g, m, None, "mute", True,
+                               f"管理员手工禁言 {minutes} 分钟 HTTP {st}", mute_id=mid)
             body = {"members": [{"op": "add", "member_openid": m,
                                  "mute_expire_at": rfc3339(datetime.now(CST) + timedelta(minutes=minutes))}]}
         else:

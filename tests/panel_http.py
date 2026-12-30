@@ -174,11 +174,20 @@ def main() -> int:
             if extra_headers:
                 headers.update(extra_headers)
             req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
-            try:
-                with opener.open(req, timeout=5) as resp:
-                    return resp.status, json.loads(resp.read().decode()), resp.headers
-            except urllib.error.HTTPError as exc:
-                return exc.code, json.loads(exc.read().decode()), exc.headers
+            # Windows 上连续高频请求偶发 ConnectionReset（服务端已正常处理，连接被提前断开），
+            # 这类网络瞬断重试一次即可；业务错误仍按原样返回
+            last = None
+            for attempt in range(2):
+                try:
+                    with opener.open(req, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode()), resp.headers
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode()), exc.headers
+                except (ConnectionResetError, urllib.error.URLError, ConnectionAbortedError) as exc:
+                    last = exc
+                    if attempt == 0:
+                        continue
+            raise last
 
         # 未登录被拦
         st, j, _ = call("GET", "/panel/api/groups/G1/announces")
@@ -579,6 +588,54 @@ def main() -> int:
         assert st == 200 and j["data"]["status"] == "open", (st, j)
         assert len([c for c in fake.calls if c[0] == "unmute_member"]) == n_unmute, fake.calls
         assert store.get_appeal(a7)["status"] == "open"
+
+        # r4-B-01 回归（直连路径）：有 mute_id 但之后又有新禁言时，平台只能按群+成员解禁，
+        # 必须拒绝解禁并保持 open，不能把后续人工禁言一起解除
+        mid7b = store.add_mute("G1", "M12", 60, source="rule")
+        store.log_disposal(None, "G1", "M12", None, "mute", True, "刷屏", mute_id=mid7b)
+        did7b = store.recent_disposals(1)[0]["id"]
+        store.add_mute("G1", "M12", 1440, source="manual")  # 之后的人工禁言
+        a7b = store.add_appeal("G1", "M12", did7b, "误判", "mute")
+        n_unmute = len([c for c in fake.calls if c[0] == "unmute_member"])
+        pending_before = {r["id"] for r in store.pending_mutes("G1", 100)
+                          if r["member_openid"] == "M12"}
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a7b, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "open", (st, j)
+        assert j["data"]["failed"] and "未到期禁言" in j["data"]["failed"][0], j["data"]
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == n_unmute, "不得调解禁接口"
+        pending_after = {r["id"] for r in store.pending_mutes("G1", 100)
+                         if r["member_openid"] == "M12"}
+        assert pending_after == pending_before, (pending_before, pending_after)
+
+        # r4-H-01 回归：阶梯 warn-mute 的禁言必须随外层 warn 申诉一起撤销
+        store.touch_member("G1", "M13")
+        wid13 = store.add_warning("G1", "M13", "第二次违规", "rule")
+        mid13 = store.add_mute("G1", "M13", 30, source="warn")
+        esc13 = store.log_disposal(None, "G1", "M13", "MSG13A", "warn-mute", True,
+                                   "警告达阈值", mute_id=mid13, warning_id=wid13)
+        outer13 = store.log_disposal(None, "G1", "M13", "MSG13A", "recall_warn", True,
+                                     "外层 warn", warning_id=wid13)
+        a13 = store.add_appeal("G1", "M13", outer13, "警告有误", "recall_warn")
+        n_unmute = len([c for c in fake.calls if c[0] == "unmute_member"])
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a13, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "accepted", (st, j)
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == n_unmute + 1, "应解除阶梯禁言"
+        assert store.mute_is_pending(mid13) is False
+        assert store.get_disposal(esc13)["reverted"] == 1, "升级行应标记已回滚"
+        assert store.count_warnings("G1", "M13", 0) == 0, "警告应被冲销"
+
+        # r4-H-02 回归：白名单外群的驳回/忽略不得外发平台消息
+        store.log_disposal(None, "G2", "M14", None, "mute", True, "刷屏")
+        did14 = store.recent_disposals(1)[0]["id"]
+        a14 = store.add_appeal("G2", "M14", did14, "跨群驳回", "mute")
+        wl_backup3 = list(httpd.panel.cfg.allowed_groups)
+        httpd.panel.cfg.allowed_groups = ["G1"]
+        n_before14 = len(fake.calls)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {
+            "id": a14, "op": "reject", "note": "不在本群处理范围"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "rejected", (st, j)
+        assert len(fake.calls) == n_before14, "白名单外不得外发回执"
+        httpd.panel.cfg.allowed_groups = wl_backup3
 
         # H1' 回归：平台返回 fail_openids 时拉黑撤销不能标 reverted
         store.log_disposal(None, "G1", "M8", None, "blacklist-add", True, "广告")

@@ -238,11 +238,13 @@ class Engine:
                     ok_all = False
                     results.append(f"reply 失败: {exc.code} {exc.message}")
 
+        warn_id = None
         if action in ("warn", "recall_warn") and member:
             try:
                 wres = self.warnings.warn(group, member, rule.get("name") or f"规则#{rule.get('id')}",
                                           source="rule", message_id=message_id or None,
                                           rule_id=rule.get("id"))
+                warn_id = int(wres["id"])
                 note = f"warn #{wres['id']} count={wres['count']}"
                 if wres.get("escalations"):
                     note += "; " + "; ".join(wres["escalations"])
@@ -264,12 +266,11 @@ class Engine:
         result = "; ".join(results) or "无动作"
         did = self.store.log_disposal(rule.get("id"), group, member, message_id, action, ok_all, result,
                                       mute_id=mute_id)
-        # warn 阶梯处罚（含 mute/kick 升级）由 warnings 写自己的处置行，这里回填本处置行的警告 id
-        if "warn" in action and member:
+        # warn 阶梯处罚（含 mute/kick 升级）由 warnings 写自己的处置行；
+        # 这里用本次 warn 返回的 id 回填，避免并发时 latest_warning_id 取到别人的警告
+        if warn_id:
             try:
-                wid = self.store.latest_warning_id(group, member)
-                if wid:
-                    self.store.link_disposal(did, warning_id=wid)
+                self.store.link_disposal(did, warning_id=warn_id)
             except Exception:
                 pass
         print(f"[rules] 「{rule['name']}」命中 群={group[:8]}… {result}", flush=True)

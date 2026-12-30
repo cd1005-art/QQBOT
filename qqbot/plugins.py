@@ -95,7 +95,10 @@ class PluginContext:
             raise ValueError("缺少 member_openid")
         m = max(1, min(int(minutes), 43200))
         st, data = self._api.mute_member(group_openid, member_openid, m)
-        self._store.add_mute(group_openid, member_openid, m, source=f"plugin:{self.name}")
+        mid = self._store.add_mute(group_openid, member_openid, m, source=f"plugin:{self.name}")
+        # 插件禁言同样留处置记录并关联禁言行，保证成员可对插件处罚申诉
+        self._store.log_disposal(None, group_openid, member_openid, None, "mute", True,
+                                 f"插件 {self.name} 禁言 {m} 分钟 HTTP {st}", mute_id=mid)
         self._audit("mute", group_openid, member_openid, {"minutes": m}, st)
         return st, data
 

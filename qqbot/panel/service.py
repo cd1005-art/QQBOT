@@ -1351,6 +1351,14 @@ class PanelService:
         保证文档宣称的「dry_run 只留审计」真实成立。
         """
         try:
+            # 白名单外的群不允许外发平台消息（与通过分支同一守卫口径），
+            # 否则驳回/忽略会绕过 allowed_groups 往不受管的群发回执
+            if self.cfg.allowed_groups and g not in self.cfg.allowed_groups:
+                self.store.log_action("appeal-notify", g, m,
+                                      json.dumps({"status": status, "skipped": "allowed_groups"},
+                                                 ensure_ascii=False),
+                                      False, "群不在 allowed_groups 内，未发送回执")
+                return
             ok = notify_appeal_result(self.cfg, self.api, g, m, status, note, detail)
         except Exception as exc:  # 回执失败不得影响审批结果
             self.store.log_action("appeal-notify", g, m,
@@ -1504,13 +1512,24 @@ class PanelService:
         failed: list[str] = []
         if ("mute" in action) and m and g:
             if row["mute_id"]:
-                # 直连关联：只清这条处置的禁言行，绝不影响后续人工禁言
-                try:
-                    st, _ = self.api.unmute_member(g, m)
-                    cleared = self.store.clear_mute_by_id(int(row["mute_id"]))
-                    done.append(f"unmute HTTP {st}（清 {cleared} 条关联禁言）")
-                except ApiError as exc:
-                    failed.append(f"unmute 失败: {exc.code} {exc.message}")
+                # 平台只能按「群 + 成员」解禁，无法只解某一条；
+                # 因此先确认该禁言之后没有更新的待解禁记录，否则解禁必然连带解除后续处罚
+                later = [r for r in self.store.pending_mutes_after(g, m, int(row["mute_id"]))
+                         if int(r["id"]) > int(row["mute_id"])]
+                still_pending = self.store.mute_is_pending(int(row["mute_id"]))
+                if later:
+                    failed.append(
+                        f"该成员在原处罚之后还有 {len(later)} 条未到期禁言，"
+                        "平台无法只解除其中一条；请先确认是否一并解除，或等其到期后再处理")
+                elif not still_pending:
+                    done.append("无待解禁记录（原禁言已到期或已解除）")
+                else:
+                    try:
+                        st, _ = self.api.unmute_member(g, m)
+                        cleared = self.store.clear_mute_by_id(int(row["mute_id"]))
+                        done.append(f"unmute HTTP {st}（清 {cleared} 条关联禁言）")
+                    except ApiError as exc:
+                        failed.append(f"unmute 失败: {exc.code} {exc.message}")
             else:
                 # 旧数据无关联：只在最新待解禁记录时间严格早于处置时解禁，
                 # 同秒或更晚一律不解禁，避免连带解除同秒新加的人工禁言
@@ -1547,8 +1566,33 @@ class PanelService:
             else:
                 # 纯撤回类处置：撤回无法恢复，仅标记误判
                 done.append("已标记误判（撤回类处置不可恢复）")
-        # warn 类处置通过申诉时同步冲销对应警告，否则阶梯处罚计数不回退
-        if "warn" in action and not failed and m and g:
+        # warn 类处置：先按 warning_id 找同批升级处置（warn-mute / warn-kick）一并撤销，
+        # 再冲销警告；否则外层 warn 通过后阶梯禁言仍然生效（r4-H-01）
+        if "warn" in action and m and g:
+            esc_ids = []
+            if row["warning_id"]:
+                for esc in self.store.disposals_by_warning(int(row["warning_id"])):
+                    if int(esc["id"]) == int(did):
+                        continue
+                    esc_action = esc["action"] or ""
+                    if esc_action.endswith("-mute") and esc["mute_id"]:
+                        esc_ids.append(esc["id"])
+                        later = [r for r in self.store.pending_mutes_after(
+                            g, m, int(esc["mute_id"])) if int(r["id"]) > int(esc["mute_id"])]
+                        if later:
+                            failed.append(f"阶梯禁言之后还有 {len(later)} 条未到期禁言，未解禁")
+                        elif not self.store.mute_is_pending(int(esc["mute_id"])):
+                            done.append("阶梯禁言已到期，无需解禁")
+                        else:
+                            try:
+                                st, _ = self.api.unmute_member(g, m)
+                                self.store.clear_mute_by_id(int(esc["mute_id"]))
+                                done.append(f"已解除阶梯禁言（warn-mute #{esc['id']}，HTTP {st}）")
+                            except ApiError as exc:
+                                failed.append(f"阶梯禁言解禁失败: {exc.code} {exc.message}")
+                    elif esc_action.endswith("-kick"):
+                        esc_ids.append(esc["id"])
+                        done.append("阶梯移出不可恢复（已标记误判）")
             try:
                 if row["warning_id"]:
                     done.append("已冲销一条警告" if self.store.void_warning_by_id(int(row["warning_id"]))
@@ -1559,6 +1603,13 @@ class PanelService:
                     done.append("未找到可冲销的警告记录")
             except Exception as exc:
                 failed.append(f"冲销警告失败: {type(exc).__name__}: {exc}")
+            # 升级行一并标记已回滚，避免再次被申诉
+            for eid in esc_ids:
+                try:
+                    self.store.mark_disposal_mistaken(int(eid), True,
+                                                     reverted=not failed)
+                except Exception:
+                    pass
         self.store.mark_disposal_mistaken(did, True, reverted=bool(done and not failed))
         self.store.log_action("disposal-revert", g, m,
                               json.dumps({"disposal_id": did, "action": action}, ensure_ascii=False),

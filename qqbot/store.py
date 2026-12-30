@@ -1038,12 +1038,15 @@ class Store:
                "WHERE 1=1")
         args: list = []
         if scope == "all":
+            # 「全部告警」页签需要看到申诉痕迹的历史记录
             actions = self.VISION_ALERT_ACTIONS + ("manual", "report", "appeal")
             marks = ",".join("?" for _ in actions)
             sql += f" AND d.action IN ({marks})"
             args.extend(actions)
         else:
-            sql += " AND d.action IN ('vision-none','manual','report','appeal') AND d.reviewed=0"
+            # 待复核只处理可处置的告警：申诉走独立审批接口，不进这条队列
+            # （申诉痕迹的 reviewed 字段在结案时统一 mark_reviewed）
+            sql += " AND d.action IN ('vision-none','manual','report') AND d.reviewed=0"
         if group_openid:
             sql += " AND d.group_openid=?"
             args.append(group_openid)
@@ -1063,18 +1066,25 @@ class Store:
 
     # ---------------- 申诉（appeals） ----------------
 
-    def latest_appealable_disposal(self, group_openid: str, member_openid: str,
-                                   since_ts: int) -> sqlite3.Row | None:
-        """该成员在时间窗内最近一条可申诉的处置（跳过举报/审批类与已回滚项）。"""
+    def recent_disposals_for_member(self, group_openid: str, member_openid: str,
+                                    since_ts: int, limit: int = 5) -> list[sqlite3.Row]:
+        """该成员在时间窗内的最近几条处置（不做可申诉判定，由调用方按 `appealable()` 过滤）。
+
+        SQL 只排除明显不是处罚的记录：举报、审批、申诉痕迹、已回滚项与只记录类动作
+        （`*-none` / `*-record` / `*-only`）不再进入候选，避免挡住真正的处罚申诉。
+        """
         with self._conn() as conn:
             return conn.execute(
                 "SELECT * FROM disposals WHERE group_openid=? AND member_openid=? "
                 "AND created_at>=? AND ok=1 "
                 "AND action NOT IN ('report','approve','join-notify','join-approve','appeal') "
                 "AND action NOT LIKE 'join-%' "
+                "AND action NOT LIKE '%-none' AND action NOT LIKE '%-record' "
+                "AND action NOT LIKE '%-only' "
                 "AND IFNULL(reverted, 0)=0 "
-                "ORDER BY id DESC LIMIT 1",
-                (group_openid, member_openid, int(since_ts))).fetchone()
+                "ORDER BY id DESC LIMIT ?",
+                (group_openid, member_openid, int(since_ts),
+                 max(1, min(int(limit), 50)))).fetchall()
 
     def appeal_exists(self, disposal_id: int) -> bool:
         with self._conn() as conn:
@@ -1160,6 +1170,19 @@ class Store:
         with self._conn() as conn:
             conn.execute("UPDATE appeals SET status='open', handled_by=NULL WHERE id=? AND status='processing'",
                          (int(aid),))
+
+    def recover_stale_appeals(self, max_age: int = 600) -> int:
+        """把超时仍停在 processing 的申诉退回 open（进程在认领后崩溃/重启的兜底）。
+
+        正常路径下 processing 只存在于一次撤销调用期间；超过 max_age 秒仍未结案的
+        视为中断未完成。返回回收条数。
+        """
+        cutoff = int(time.time()) - max(60, int(max_age))
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE appeals SET status='open', handled_by=NULL "
+                "WHERE status='processing' AND IFNULL(handled_at, 0) <= ?", (cutoff,))
+            return int(cur.rowcount or 0)
 
     def count_open_appeals(self) -> int:
         with self._conn() as conn:
@@ -1552,6 +1575,7 @@ class Store:
         ("events", "raw_events", "received_at"),
         ("audit", "audit", "ts"),
         ("disposals", "disposals", "created_at"),
+        ("appeals", "appeals", "created_at"),
         ("chats", "chat_history", "created_at"),
     )
 

@@ -178,6 +178,7 @@ def main() -> int:
     ap.add_argument("--request", default="", help="请求文件名（位于 docs/独立审核/请求/），如 R-20261227-01.md")
     ap.add_argument("--diff", default="", help="审核范围的 git 版本区间，如 ca257ae^..ca257ae（写入快照 changes.diff）")
     ap.add_argument("--timeout", type=int, default=2400, help="Codex 超时秒数，默认 2400（首轮实测 max 推理约需 30~40 分钟）")
+    ap.add_argument("--model", default="", help="覆盖审核模型 slug（默认用 codex config.toml 里的 model）")
     ap.add_argument("--dry-run", action="store_true", help="只生成快照与自检，不调用 Codex")
     ap.add_argument("--selftest", action="store_true", help="对当前仓库执行一次快照生成+自检（不调用 Codex），返回 0/1")
     args = ap.parse_args()
@@ -236,6 +237,7 @@ def main() -> int:
            "-c", "approval_policy=\"never\"",
            "--disable", "multi_agent",
            "--skip-git-repo-check", "--ephemeral",
+           *(["-m", args.model] if args.model else []),
            "--color", "never", "-C", str(snap), "-o", str(out_tmp), prompt]
     env = dict(os.environ)
     env["NO_COLOR"] = "1"

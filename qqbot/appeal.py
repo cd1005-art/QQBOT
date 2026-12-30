@@ -3,12 +3,14 @@
 触发方式：`/申诉 理由`（也接受「／申诉」「申诉 理由」）。理由可为空，为空时提示补一句原因。
 
 设计要点：
-1. 申诉只能针对**本人**最近一次可申诉的处置（mute / blacklist-add / recall / warn 类），
-   不允许替他人申诉，也不允许无限回溯：默认只看最近 7 天、最近 5 条候选处置。
-2. 申诉写入 `appeals` 表，并在待复核队列中以 action='appeal' 呈现，管理员通过后调用
-   面板既有的 `disposal_revert()` 完成撤销（解禁 / 移出黑名单 / 标记误判），复用 dry_run、
-   群白名单、权限与审计守卫，本模块不直接调平台写接口。
-3. 受理与结果回执都在群内 @ 当事人；dry_run 下只留审计，不发群消息。
+1. 申诉只能针对**本人**最近 7 天内的可申诉处置（见 `appealable`），不允许替他人申诉；
+   取窗口内最近 5 条候选，逐条按 `appealable` 过滤，命中第一条可申诉的即受理。
+2. 申诉写入 `appeals` 表，并以 action='appeal' 写一条待复核痕迹；管理员通过后调用
+   面板既有的 `disposal_revert()` 完成撤销（解禁 / 移出黑名单 / 标记误判），
+   该函数先过 `actions._guard_dry_run` 与 `_guard_group`，dry_run、群白名单与审计由此复用，
+   本模块不直接调平台写接口。申诉痕迹结案时 `mark_reviewed`，不留在待复核队列。
+3. 受理与处理结果（通过 / 驳回 / 忽略）都由面板回执给当事人（见 `notify_appeal_result`）；
+   dry_run 下只留审计，不发群消息。
 4. 防刷：同一成员 10 秒内最多提交一次；同一处置记录只能申诉一次（UNIQUE 约束兜底）。
 """
 
@@ -24,33 +26,56 @@ from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
 
+# 群内 @ 机器人的标记会出现在 content 开头（<@!openid>），解析前必须剥离
+AT_TAG = re.compile(r"<@!?[0-9A-Za-z_\-]+>")
+LEADING_AT = re.compile(r"^\s*@\S+\s*")
 # 「/申诉」「／申诉」「申诉 xxx」；单独的“申诉一下”不带理由也算指令
 APPEAL_RE = re.compile(r"^\s*(?:[/／]\s*申诉|申诉(?=[\s@<:：]|$))\s*[:：,，]?\s*(.*)$", re.S)
 MIN_APPEAL_INTERVAL = 10  # 秒，同一成员防刷
 APPEALABLE_WINDOW = 7 * 86400  # 只允许申诉最近 7 天内的处置
 MAX_REASON = 200
+MAX_CANDIDATES = 5  # 窗口内最多查最近几条处置，逐条按 appealable 过滤
 
-# 可以申诉的处置动作（report 是举报、join-* 是审批，都不属于处罚）
+# 可以申诉的处置动作（report 是举报、join-* 是审批，vision/textai/batchaudit 的 *-none 只是
+# 记录告警不是处罚，都不属于可申诉的处罚）
 APPEALABLE_ACTIONS = ("mute", "recall_mute", "recall", "warn", "recall_warn",
-                      "blacklist-add", "kick", "vision-recall", "vision-mute",
-                      "vision-recall_mute", "flood-mute", "warn-mute", "warn-kick")
+                      "blacklist-add", "kick",
+                      "vision-recall", "vision-mute", "vision-recall_mute",
+                      "textai-recall", "textai-mute", "textai-recall_mute",
+                      "batchaudit-recall", "batchaudit-mute", "batchaudit-recall_mute",
+                      "flood-mute", "flood-recall_mute", "warn-mute", "warn-kick")
+
+
+def strip_mentions(content: str) -> str:
+    """剥离开头的 @ 标记与 @昵称，保留其余正文。"""
+    text = AT_TAG.sub("", content or "")
+    return LEADING_AT.sub("", text).strip()
 
 
 def parse_appeal_command(content: str) -> str | None:
-    """是申诉指令返回理由文本（可能为空串），否则返回 None。"""
-    m = APPEAL_RE.match(content or "")
+    """是申诉指令返回理由文本（可能为空串），否则返回 None。
+
+    先剥离 @ 标记：群里 @ 机器人时 content 开头就是 `<@!openid>`，若不剥离则解析直接失败。
+    """
+    m = APPEAL_RE.match(strip_mentions(content))
     if not m:
         return None
     return (m.group(1) or "").strip()
 
 
 def appealable(action: str) -> bool:
-    """该处置动作是否允许申诉。"""
+    """该处置动作是否允许申诉。
+
+    判定顺序：精确白名单优先，其次按语义子串兜底；但 `-none` / `-record` / `-only`
+    结尾的「只记录」类（vision-none、textai-none）不算处罚，一律排除。
+    """
     a = (action or "").strip()
     if not a:
         return False
     if a in APPEALABLE_ACTIONS:
         return True
+    if a.endswith(("-none", "-record", "-only")):
+        return False
     # 兜底：任何带 mute / recall / kick / blacklist 语义的处置都允许申诉
     return any(k in a for k in ("mute", "recall", "kick", "blacklist"))
 
@@ -66,6 +91,13 @@ class AppealEngine:
         self._last: dict[tuple[str, str], float] = {}
 
     def start(self):
+        # 启动自愈：上一轮进程在认领后崩溃时，processing 的申诉退回 open 供重试
+        try:
+            n = self.store.recover_stale_appeals()
+            if n:
+                print(f"[appeal] 启动回收 {n} 条超时 processing 申诉，退回 open", flush=True)
+        except Exception as exc:
+            print(f"[appeal] 启动回收申诉失败: {type(exc).__name__}: {exc}", flush=True)
         self._thread.start()
 
     def stop(self):
@@ -127,7 +159,15 @@ class AppealEngine:
                         message_id)
             return
 
-        target = self.store.latest_appealable_disposal(group, member, int(now) - APPEALABLE_WINDOW)
+        # 候选上限 5 条：窗口内先取最近几条，再按 appealable 过滤，
+        # 避免一条只提示/只记录的处置挡住更早的真实处罚
+        target = None
+        for row in self.store.recent_disposals_for_member(group, member,
+                                                          int(now) - APPEALABLE_WINDOW,
+                                                          MAX_CANDIDATES):
+            if appealable(row["action"] or "") and not row["reverted"]:
+                target = row
+                break
         if not target:
             self._reply(group, "最近 7 天内没有可申诉的处罚记录。如认为更早的处罚有误，请联系群管理员。",
                         message_id)
@@ -143,7 +183,7 @@ class AppealEngine:
         if not aid:
             self._reply(group, "这条处罚已经提交过申诉，管理员会尽快处理。", message_id)
             return
-        # 同时进待复核队列（action='appeal'），与图片告警/人工标记/举报统一呈现
+        # 同步写一条待复核痕迹（action='appeal'），便于面板检索；结案时 mark_reviewed
         self.store.log_disposal(None, group, member, target["message_id"],
                                "appeal", True, f"申诉 #{aid}：{reason[:120]}")
         self.store.log_action("appeal", group, member,
@@ -153,3 +193,32 @@ class AppealEngine:
                               True, f"已受理申诉 #{aid}")
         self._reply(group, f"已收到申诉（编号 #{aid}），管理员会尽快处理并在这里回复结果。", message_id)
         print(f"[appeal] 受理申诉 #{aid} 群={group[:8]}… 成员={member[:8]}… 处置=#{did}", flush=True)
+
+
+def notify_appeal_result(cfg: Config, api: QQOpenAPI, group: str, member: str,
+                         status: str, note: str = "", detail: str = "") -> None:
+    """审批结果回执给当事人：优先 @ 触发 markdown（失败退回纯文本），dry_run 只留审计。
+
+    本函数不返回成功与否——回执失败不影响申诉结案，只写审计留痕。
+    """
+    if not group or not member or not status:
+        return
+    label = {"accepted": "申诉已通过，处罚已撤销",
+             "rejected": "申诉未通过，处罚维持不变",
+             "ignored": "申诉已忽略，处罚维持不变"}.get(status)
+    if not label:
+        return
+    text = label
+    if status == "rejected" and note:
+        text += f"：{note[:120]}"
+    if status == "accepted" and detail:
+        text += f"（{detail[:80]}）"
+    if cfg.dry_run:
+        return
+    try:
+        api.send_message_at(group, text, member)
+    except ApiError as exc:
+        try:
+            api.send_message(group, text)
+        except ApiError as exc2:
+            print(f"[appeal] 结果回执失败 群={group[:8]}…: {exc2}", flush=True)

@@ -2239,7 +2239,10 @@ def check_appeal(store: Store):
     """申诉：指令解析、可申诉判定、受理入库、去重、窗期限制、dry_run 不回执。"""
     from qqbot.appeal import AppealEngine, appealable, parse_appeal_command
 
-    # --- 指令解析 ---
+    # --- 指令解析：@ 机器人时 content 带 <@!openid>，必须先剥离（r2-H4）---
+    assert parse_appeal_command("<@!BOT123> /申诉 我没错") == "我没错"
+    assert parse_appeal_command("@机器人 /申诉 我没错") == "我没错"
+    assert parse_appeal_command("<@!BOT123> /申诉") == ""
     assert parse_appeal_command("/申诉 我是新群友") == "我是新群友"
     assert parse_appeal_command("／申诉 冤枉") == "冤枉"
     assert parse_appeal_command("申诉") == ""
@@ -2247,12 +2250,16 @@ def check_appeal(store: Store):
     assert parse_appeal_command("我要申诉一下") is None
     assert parse_appeal_command("申诉成功了吗") is None
     assert parse_appeal_command("今天天气不错") is None
+    assert parse_appeal_command("<@!BOT123> 你好") is None
 
-    # --- 可申诉动作判定 ---
+    # --- 可申诉动作判定：真实处罚才算，只提示/只记录类一律不可申诉（r2-H2）---
     for a in ("mute", "recall_mute", "recall", "warn", "blacklist-add", "kick",
-              "vision-recall", "flood-mute", "warn-kick"):
+              "vision-recall", "vision-recall_mute", "textai-mute", "textai-recall_mute",
+              "batchaudit-recall", "batchaudit-mute", "flood-mute", "flood-recall_mute",
+              "warn-kick", "warn-mute"):
         assert appealable(a), a
-    for a in ("report", "approve", "join-notify", "join-approve", "", "appeal"):
+    for a in ("report", "approve", "join-notify", "join-approve", "", "appeal",
+              "vision-none", "textai-none", "batchaudit-none", "flood-none"):
         assert not appealable(a), a
 
     class FAPI:
@@ -2294,9 +2301,11 @@ def check_appeal(store: Store):
     assert a["disposal_id"] == did and a["member_openid"] == m, a
     assert "新群友" in a["reason"], a
     assert any(c[0] == "send" and "已收到申诉" in c[2] and c[3] == "MSG-AP2" for c in api.calls), api.calls
-    # 同时进入待复核队列（action=appeal）
+    # 申诉痕迹（action='appeal'）只在「全部告警」留档，不占用待复核队列（H3）
     pend = store.vision_alerts(limit=20, group_openid=g, scope="pending")
-    assert any(r["action"] == "appeal" for r in pend), pend
+    assert not any(r["action"] == "appeal" for r in pend), pend
+    all_rows = store.vision_alerts(limit=20, group_openid=g, scope="all")
+    assert any(r["action"] == "appeal" for r in all_rows), all_rows
 
     # 同一处置重复申诉：被唯一约束与前置检查拦下
     eng._last.clear()
@@ -2358,10 +2367,21 @@ def check_appeal(store: Store):
     assert api2.calls == [], api2.calls
     assert len(store.list_appeals("open", 50, g)) >= 2, store.list_appeals("open", 50, g)
 
-    # 举报/审批类处置不可申诉（latest_appealable_disposal 过滤）
+    # 只提示类处置（vision-none）不应挡住更早的真实处罚：取最近 5 条逐条按 appealable 过滤（r2-H2/M2）
+    store.touch_member(g, "M-MIX")
+    d_real = store.log_disposal(None, g, "M-MIX", "MSG-MIX1", "mute", True, "刷屏")
+    store.log_disposal(None, g, "M-MIX", "MSG-MIX2", "vision-none", True, "图片只提示")
+    cands = store.recent_disposals_for_member(g, "M-MIX", 0, 5)
+    assert [r["action"] for r in cands] == ["mute"], [dict(r) for r in cands]
+    eng._last.clear()
+    eng.handle({"group_openid": g, "author": {"member_openid": "M-MIX"}, "id": "MSG-MIX3",
+                "content": "<@!BOT99> /申诉 我只是发了表情包"})
+    assert any(a["disposal_id"] == d_real for a in store.list_appeals("open", 50, g)), \
+        "应申诉到真实处罚而非只提示记录"
+    # 举报/审批类处置不可申诉
     store.touch_member(g, "M-REP")
     store.log_disposal(None, g, "M-REP", None, "report", True, "他是举报人")
-    assert store.latest_appealable_disposal(g, "M-REP", 0) is None
+    assert store.recent_disposals_for_member(g, "M-REP", 0, 5) == []
 
     return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run）"
 

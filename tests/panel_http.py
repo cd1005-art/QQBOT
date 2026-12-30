@@ -131,6 +131,10 @@ class FakeApi:
         self._hit("send_message", g, text, msg_id)
         return 200, {"id": "FAKE-MSG"}
 
+    def send_message_at(self, g, text, member, msg_id=None, msg_seq=1, event_id=None):
+        self._hit("send_message_at", g, text, member)
+        return 200, {"id": "FAKE-AT"}
+
     def recall_message(self, g, mid):
         self._hit("recall_message", g, mid)
         return 200, {}
@@ -529,26 +533,32 @@ def main() -> int:
         assert st == 200 and len(j["data"]) == 2, j
         assert j["data"][0]["status"] == "open" and j["data"][0]["reason"], j["data"][0]
 
-        # 申诉记录不能被普通复核接口处理
+        # 申诉痕迹（action='appeal'）不能被普通复核接口当告警处理：必须用痕迹行本身断言
+        trace_id = store.log_disposal(None, "G1", "M9", "MSG-AP-T", "appeal", True,
+                                       f"申诉 #{a_bl}：测试")
         st, j, _ = call("POST", "/panel/api/reviews/handle", {
-            "id": store.recent_disposals(1)[0]["id"], "op": "ignore"}, cookie=cookie)
-        assert st == 400, (st, j)
+            "id": trace_id, "op": "ignore"}, cookie=cookie)
+        assert st == 400 and "申诉" in j["error"], (st, j)
 
-        # 通过拉黑申诉 → 调 update_member_blacklist(del)，状态 accepted
+        # 通过拉黑申诉 → 调 update_member_blacklist(del)，状态 accepted，并 @ 当事人回执
+        n_notify = len([c for c in fake.calls if c[0] == "send_message_at"])
         st, j, _ = call("POST", "/panel/api/appeals/handle", {
             "id": a_bl, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted" and j["data"]["reverted"] is True, (st, j)
-        assert fake.calls[-1] == ("update_member_blacklist", "G1", "del", ["M1"]), fake.calls[-1]
+        assert fake.calls[-2] == ("update_member_blacklist", "G1", "del", ["M1"]), fake.calls[-2:]
+        assert len([c for c in fake.calls if c[0] == "send_message_at"]) == n_notify + 1
+        assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M1", fake.calls[-1]
         assert store.get_appeal(a_bl)["status"] == "accepted"
         # 重复处理 → 400
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a_bl, "op": "accept"}, cookie=cookie)
         assert st == 400 and "已处理" in j["error"], (st, j)
 
-        # 通过禁言申诉 → 解禁
+        # 通过禁言申诉 → 解禁并回执
         st, j, _ = call("POST", "/panel/api/appeals/handle", {
             "id": a_mute, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted", (st, j)
-        assert fake.calls[-1] == ("unmute_member", "G1", "M2"), fake.calls[-1]
+        assert fake.calls[-2] == ("unmute_member", "G1", "M2"), fake.calls[-2:]
+        assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M2", fake.calls[-1]
 
         # 驳回必须带理由
         store.log_disposal(None, "G1", "M3", None, "mute", True, "刷屏")
@@ -559,7 +569,9 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/appeals/handle", {
             "id": a3, "op": "reject", "note": "消息确实含广告"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "rejected", (st, j)
-        # 驳回不触发任何平台调用
+        # 驳回要把理由回执给当事人（此前驳回完全静默，成员永远看不到结论）
+        assert fake.calls[-1][0] == "send_message_at" and fake.calls[-1][3] == "M3", fake.calls[-1]
+        assert "消息确实含广告" in fake.calls[-1][2], fake.calls[-1]
         st, j, _ = call("GET", "/panel/api/appeals?status=rejected", cookie=cookie)
         assert st == 200 and j["data"][0]["note"] == "消息确实含广告", j
 
@@ -585,20 +597,33 @@ def main() -> int:
         # 撤销失败时申诉保持 open，可重试
         assert store.get_appeal(a4)["status"] == "open"
 
-        # 并发认领：同一申诉第二次通过不会重复调平台接口
+        # 并发认领：同一申诉第二次通过不会重复解禁/重复回执
         store.log_disposal(None, "G1", "M5", None, "mute", True, "刷屏")
         did5 = store.recent_disposals(1)[0]["id"]
         a5 = store.add_appeal("G1", "M5", did5, "再申诉", "mute")
-        n_calls = len(fake.calls)
+        unmute_before = len([c for c in fake.calls if c[0] == "unmute_member"])
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a5, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted", (st, j)
-        after_first = len(fake.calls)
-        assert after_first == n_calls + 1, fake.calls[n_calls:]
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == unmute_before + 1
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a5, "op": "accept"}, cookie=cookie)
         assert st == 400 and "已处理" in j["error"], (st, j)
-        assert len(fake.calls) == after_first, fake.calls[after_first:]
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == unmute_before + 1
 
-        # 原处置已被误判回滚：申诉通过直接结案，不再重复调平台
+        # allowed_groups 白名单：不在白名单内的群，通过申诉必须被拒且不调平台
+        store.log_disposal(None, "G2", "M7", None, "mute", True, "刷屏")
+        did7 = store.recent_disposals(1)[0]["id"]
+        a7 = store.add_appeal("G2", "M7", did7, "误判", "mute")
+        wl_backup = list(httpd.panel.cfg.allowed_groups)
+        httpd.panel.cfg.allowed_groups = ["G1"]
+        unmute_before = len([c for c in fake.calls if c[0] == "unmute_member"])
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a7, "op": "accept"}, cookie=cookie)
+        httpd.panel.cfg.allowed_groups = wl_backup
+        assert st == 403 and "白名单" in j["error"], (st, j)
+        assert len([c for c in fake.calls if c[0] == "unmute_member"]) == unmute_before
+        # 认领已回退 open，可在解除白名单后重试
+        assert store.get_appeal(a7)["status"] == "open"
+
+        # 原处置已被误判回滚：申诉通过直接结案，不再重复调平台，但仍回执当事人
         store.log_disposal(None, "G1", "M6", None, "mute", True, "刷屏")
         did6 = store.recent_disposals(1)[0]["id"]
         st, j, _ = call("POST", "/panel/api/disposals/revert", {"id": did6}, cookie=cookie)
@@ -606,7 +631,17 @@ def main() -> int:
         a6 = store.add_appeal("G1", "M6", did6, "已回滚", "mute")
         n2 = len(fake.calls)
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a6, "op": "accept"}, cookie=cookie)
-        assert st == 200 and j["data"]["status"] == "accepted" and len(fake.calls) == n2, (st, j)
+        assert st == 200 and j["data"]["status"] == "accepted", (st, j)
+        assert len(fake.calls) == n2 + 1 and fake.calls[-1][0] == "send_message_at", fake.calls[n2:]
+
+        # processing 超时回收：进程崩溃后残留的认领可退回 open
+        store.log_disposal(None, "G1", "M8", None, "mute", True, "刷屏")
+        did8 = store.recent_disposals(1)[0]["id"]
+        a8 = store.add_appeal("G1", "M8", did8, "回收测试", "mute")
+        assert store.claim_appeal(a8, "panel")
+        assert store.get_appeal(a8)["status"] == "processing"
+        assert store.recover_stale_appeals(max_age=10) == 1
+        assert store.get_appeal(a8)["status"] == "open"
 
         st, j, _ = call("GET", "/panel/api/plugins", cookie=cookie)
         assert st == 200 and j["data"]["enabled"] is False and j["data"]["plugins"] == [], (st, j)
@@ -648,7 +683,8 @@ def main() -> int:
         store.log_disposal(None, "G1", "M2", "MSG-V2", "vision-none", True, "违规图2: notice")
         store.log_disposal(None, "G1", "M3", "MSG-V3", "vision-none", True, "违规图3: notice")
         st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
-        rv = j.get("data") or []
+        rv = [r for r in (j.get("data") or []) if r["action"] != "appeal"]
+        # 申诉痕迹（action='appeal'）只做留档，不进入待复核队列（H3：此前会长期堆积且无操作按钮）
         assert st == 200 and len(rv) == 3 and rv[0]["action"] == "vision-none", (st, j)
         by_member = {r["member_openid"]: r["id"] for r in rv}
         # 忽略
@@ -667,6 +703,7 @@ def main() -> int:
         assert st == 200 and fake.calls[-1] == ("mute_member", "G1", "M3", 5), (st, j, fake.calls[-1])
         # 已处理完 → 队列为空；重复处理 / 非复核项 / 非法 op → 400
         st, j, _ = call("GET", "/panel/api/reviews", cookie=cookie)
+        assert st == 200 and all(r["action"] != "appeal" for r in j["data"]), (st, j)
         assert st == 200 and j["data"] == [], (st, j)
         st, j, _ = call("POST", "/panel/api/reviews/handle", {
             "id": by_member["M3"], "op": "ignore"}, cookie=cookie)
@@ -693,7 +730,9 @@ def main() -> int:
         assert st == 200 and len(j["data"]) == 1 and j["data"][0]["action"] == "vision-none", (st, j)
         st, j, _ = call("GET", "/panel/api/reviews?scope=all", cookie=cookie)
         all_rows = j.get("data") or []
-        assert st == 200 and len(all_rows) == 5, (st, len(all_rows))
+        # 全部告警包含申诉痕迹（历史留档），而「待复核」只返回可处置的告警
+        assert st == 200 and len(all_rows) == 6, (st, len(all_rows))
+        assert any(r["action"] == "appeal" for r in all_rows), all_rows
         assert any(r["action"] == "vision-recall" for r in all_rows), all_rows
         assert any(r["action"] == "vision-none" and r["reviewed"] == 1
                    and r["review_note"] == "recall" for r in all_rows), all_rows

@@ -73,9 +73,12 @@ def bind_engines(cfg: Config, store: Store, api: QQOpenAPI):
             if checkin.is_command(data.get("content") or ""):
                 checkin.submit(data)
                 return
-            # 申诉指令：单独受理，不进规则/审核/对话（否则「申诉」二字会被关键词规则处置）
+            # 申诉指令：单独受理，不进规则/审核/对话（否则「申诉」二字会被关键词规则处置）。
+            # 但申诉理由本身可能夹带链接/广告，故仍投文本审核（引擎内部预筛，不命中不送模型）；
+            # 审核结论写处置记录，不会干预申诉本身
             if appeal.is_command(data.get("content") or ""):
                 appeal.submit(data)
+                textaudit.submit(group, member, data.get("id") or "", data.get("content") or "")
                 return
             author_role = (data.get("author") or {}).get("member_role") or ""
             engine.submit(group, member, data.get("id") or "", data.get("content") or "", author_role)

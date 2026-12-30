@@ -765,6 +765,19 @@ keep_local = false      # 是否同时落盘一份
 - 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。
 
 **v1.32.0 部署记录（2026-12-30）**：独立审核 `R-20261230-01` 连续 3 次被上游模型服务打断（`hollowapi: last user message is empty`、`duck.ai ERR_BN_LIMIT`，备用模型 Cloudflare 403，单条 `reply OK` 探活同样重连 5 次耗时 4m56s），确认非代码问题；经用户明确「允许部署」先行上线，**遗留待补审**（上游恢复后补跑 R-20261230-01）。
+
+**R-20261230-01 独立审核结果（2026-12-30，报告 `docs/独立审核/报告/R-20261230-01-codex.md`）→ BLOCK**（阻断 1 / 高危 6 / 建议 10，UX 高 2 中 3 低 4）。根因：工作区内有未提交的违禁词词库改动，快照混入了未送审内容（M10），且模型 `capy/zai/glm-5.3-flash-ads` 曾把工具调用以 JSON 形式写进报告文件，需用 `marvis/auto` 重跑；已给 `tools/codex_review.py` 加 `--model` 覆盖参数。
+
+- B1（阻断）：`disposal_revert` 直调 `api.unmute_member` / `update_member_blacklist`，未过 `actions._guard_group`，`allowed_groups` 白名单不生效。
+- H1（高危）：`handle_appeal` 全程不往群里回执，承诺的「结果回执」未实现，驳回理由传不出去。
+- H2（高危）：可申诉口径是「最近一条 `ok=1` 且未回滚的处置」，未用 `appealable()`（生产路径死代码），`vision-none` / `textai-none` 等只提示类也被当成处罚。
+- H3（高危）：申诉痕迹 `action='appeal'` 长期堆积在待复核队列，且无任何操作按钮。
+- H4（高危）：`@机器人 /申诉` 解析失败（`^\s*` 无法容忍 `<@!openid>` 前导标记），且命中申诉即 `return`，申诉理由里的链接/广告完全绕过审核。
+- H5（高危）：测试断言取错对象（`recent_disposals(1)[0]` 恰为 `recall_mute`，删掉拦截仍绿），属假通过。
+- H6（高危）：`kick` 类后端只返回「已标记误判」，前端却统一 toast「处罚已撤销」。
+- M1-M10：`appealable()` 未接入、只取最近 1 条、文档口径与实现不符、`processing` 无自愈、处理人由请求体自填、清理未覆盖 `appeals` 表、版本/资源版本漂移等。
+
+**v1.32.2 修复记录（2026-12-30）**：上述 B1、H1-H6、M1-M10 全部处理：`strip_mentions()` 剥离前导 @ 标记；`recent_disposals_for_member()` 取最近 5 条候选逐条按 `appealable()` 过滤且 SQL 排除 `*-none`/`*-record`/`*-only`；新增 `notify_appeal_result()`（通过/驳回均 @ 当事人回执，dry_run 只审计）；`vision_alerts` 的 pending 队列排除 `appeal`；`actions.guard_group_action()` 抽出共用守卫，`disposal_revert` 先过守卫；`handled_by` 改为服务端固定标记；`recover_stale_appeals()` 启动回收 + `_CLEANUP_TABLES` 加入 `appeals`；申诉消息并行送 `textaudit` 预筛；前端按 `done` 区分「不可恢复」文案；测试全部改为真实对象断言。版本 1.32.1 → 1.32.2，资源版本 `20261230c`，送 `R-20261230-01-r2` 复核。
 服务器已重装（CentOS Stream 9，Docker 29.10.2 / Compose v5.8.1，数据与配置随站点目录保留）。部署链：push main（经 ssh.github.com:443，22 端口被环境拦截）→ CI 构建 `sha-2b48dc8` / `latest` → 首次 `docker compose pull` 经 IPv6 被 reset，重试成功 → 容器重建。验证：容器 healthy、面板与回调 HTTP 200、静态 23/23、`index v=20261230a`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）通过、`panel_browser` 13 页 + 主题切换通过（首次冷启动 1 次偶发 FAIL，复跑通过）、`/panel/js/views/reviews.js` 已含申诉页签逻辑。
 
 ### 15.6 第 2 批落地：违禁词词库管理（v1.32.1）

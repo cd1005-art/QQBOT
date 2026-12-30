@@ -33,6 +33,16 @@ def _guard_group(cfg: Config, group: str):
         raise PermissionError(f"群 {group} 不在 allowed_groups 白名单")
 
 
+def guard_group_action(cfg: Config, group: str) -> None:
+    """写操作的公共前置：dry_run 硬锁 + allowed_groups 白名单。
+
+    与 run_group_action 的前两道守卫同源，供不走 run_group_action 的回滚路径
+    （如面板处置回滚）复用，避免同一套规则在不同入口各自实现出现分歧。
+    """
+    _guard_dry_run(cfg)
+    _guard_group(cfg, group)
+
+
 _perm_caches: dict[int, PermissionCache] = {}
 
 

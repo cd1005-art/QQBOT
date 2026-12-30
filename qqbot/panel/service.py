@@ -16,7 +16,8 @@ import time
 from pathlib import Path
 
 from .. import cfgedit
-from ..actions import run_group_action, run_strategy_action
+from ..actions import guard_group_action, run_group_action, run_strategy_action
+from ..appeal import notify_appeal_result
 from ..api import ApiError, QQOpenAPI, friendly_error
 from ..auth import AuthError, TokenManager
 from ..config import Config
@@ -1337,6 +1338,20 @@ class PanelService:
                                        limit, group or None)
         return [dict(r) for r in rows]
 
+    def _appeal_result_notify(self, g: str, m: str, status: str, note: str = "", detail: str = ""):
+        """申诉处理结果回执给当事人：失败只记审计，不影响结案。"""
+        try:
+            notify_appeal_result(self.cfg, self.api, g, m, status, note, detail)
+        except Exception as exc:  # 回执失败不得影响审批结果
+            self.store.log_action("appeal-notify", g, m,
+                                  json.dumps({"status": status}, ensure_ascii=False),
+                                  False, f"回执失败: {type(exc).__name__}: {exc}")
+            return
+        if status in ("accepted", "rejected"):
+            self.store.log_action("appeal-notify", g, m,
+                                  json.dumps({"status": status}, ensure_ascii=False),
+                                  True, f"已回执{status}结果")
+
     def handle_appeal(self, body: dict) -> dict:
         """审批申诉：accept 撤销原处罚 / reject 驳回 / ignore 忽略。
 
@@ -1363,7 +1378,8 @@ class PanelService:
         g = row["group_openid"]
         m = row["member_openid"]
         did = int(row["disposal_id"] or 0)
-        handled_by = str(body.get("by") or "panel")
+        # 处理人取服务端 session 的不可伪造标记，请求体里的 by 不可信
+        handled_by = "panel"
 
         if op == "ignore":
             if not self.store.set_appeal_status(aid, "ignored", note, handled_by, "ignored"):
@@ -1380,6 +1396,7 @@ class PanelService:
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "note": note}, ensure_ascii=False),
                                   True, f"rejected: {note[:60]}")
+            self._appeal_result_notify(g, m, "rejected", note)
             return {"id": aid, "op": op, "status": "rejected", "note": note}
 
         # accept：先原子认领（防并发重复撤销），再撤销，成功后才标 accepted；
@@ -1395,6 +1412,7 @@ class PanelService:
                                   json.dumps({"appeal_id": aid, "disposal_id": did,
                                               "already_reverted": True}, ensure_ascii=False),
                                   True, detail)
+            self._appeal_result_notify(g, m, "accepted", note, detail)
             return {"id": aid, "op": op, "status": "accepted", "reverted": True,
                     "done": [detail], "failed": []}
         try:
@@ -1416,13 +1434,19 @@ class PanelService:
         self.store.log_action("appeal-accept", g, m,
                               json.dumps({"appeal_id": aid, "disposal_id": did},
                                          ensure_ascii=False), True, detail[:300])
+        self._appeal_result_notify(g, m, "accepted", note, detail)
         return {"id": aid, "op": op, "status": "accepted", "reverted": True,
                 "done": res.get("done") or [], "failed": res.get("failed") or []}
 
     # ---------------- 处置误判标记与回滚 ----------------
 
     def disposal_revert(self, body: dict) -> dict:
-        """标记误判并执行回滚（解禁 / 不再恢复已撤回消息）。"""
+        """标记误判并执行回滚（解禁 / 不再恢复已撤回消息）。
+
+        先过 `actions.guard_group_action`：dry_run 硬锁 + allowed_groups 白名单
+        与 run_group_action 同源。回滚动作本身不走 run_group_action，因为
+        unmute / blacklist-del 需要返回部分成功的明细（done / failed）。
+        """
         did = int(body.get("id") or 0)
         if not did:
             raise ValueError("缺少处置记录 id")
@@ -1431,12 +1455,11 @@ class PanelService:
             raise ValueError("处置记录不存在")
         if row["reverted"]:
             raise ValueError("该处置已回滚过")
-        if self.cfg.dry_run:
-            raise PermissionError("dry_run 硬锁开启，写操作被拒绝。到「设置 → 安全」点「解除锁定」即可，无需改文件")
         action = row["action"] or ""
+        g, m = row["group_openid"], row["member_openid"]
+        guard_group_action(self.cfg, g)
         done: list[str] = []
         failed: list[str] = []
-        g, m = row["group_openid"], row["member_openid"]
         if ("mute" in action) and m and g:
             try:
                 st, _ = self.api.unmute_member(g, m)

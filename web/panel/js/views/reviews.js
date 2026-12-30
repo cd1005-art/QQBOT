@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230b";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230c";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
 export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
@@ -161,7 +161,7 @@ export function appealActionLabel(action) {
   if (a.includes("recall")) return "撤回";
   if (a.includes("kick")) return "移出成员";
   if (a.includes("warn")) return "警告";
-  return a;
+  return "其他处罚";
 }
 
 export async function loadAppeals() {
@@ -172,7 +172,7 @@ export async function loadAppeals() {
   if (!j.ok) { box.innerHTML = empty("读取失败", j.error || "接口错误"); return; }
   const rows = j.data || [];
   if (!rows.length) {
-    box.innerHTML = empty("暂无申诉", "被处罚的成员在群里发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");
+    box.innerHTML = empty("暂无申诉", "被处罚的成员在群里 @机器人 发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");
     return;
   }
   box.innerHTML = `<table><thead><tr>
@@ -204,13 +204,16 @@ export async function loadAppeals() {
 
 export async function appealAccept(id) {
   const ok = await confirmBox("通过该申诉并撤销处罚",
-    "将通过并自动撤销原处罚：禁言会被解禁、拉黑会被移出黑名单、撤回类只能标记误判。操作不可撤销。", true);
+    "将通过并自动撤销原处罚：禁言会被解禁、拉黑会被移出黑名单、撤回类只能标记误判、移出成员无法恢复。操作不可撤销。",
+    true);
   if (!ok) return;
   const j = await api("/panel/api/appeals/handle", { method: "POST", body: JSON.stringify({ id, op: "accept" }) });
   if (j.ok) {
     const d = j.data || {};
-    if (d.status === "accepted") toast("申诉已通过，处罚已撤销", "ok");
-    else toast("撤销未完成：" + ((d.failed || []).join("；") || "请检查平台权限后重试"), "bad");
+    if (d.status === "accepted") {
+      const irreversible = (d.done || []).some(x => /不可恢复/.test(String(x)));
+      toast(irreversible ? "申诉已通过，已标记误判（该类处罚无法恢复）" : "申诉已通过，处罚已撤销", "ok");
+    } else toast("撤销未完成：" + ((d.failed || []).join("；") || "请检查平台权限后重试"), "bad");
     loadAppeals();
   } else toast("操作失败：" + j.error, "bad");
 }
@@ -220,7 +223,7 @@ export function appealReject(id) {
   mask.className = "mask";
   mask.innerHTML = `<div class="modal">
     <h3>驳回申诉</h3>
-    <p>驳回理由会记录在案，供后续查看。必填，最多 200 字。</p>
+    <p>驳回理由会同步回执给当事人，必填，最多 200 字。</p>
     <label class="field"><span>驳回理由</span>
       <input id="apNote" maxlength="200" data-hint="例如：该消息确实包含广告链接"></label>
     <div class="row" style="justify-content:flex-end">

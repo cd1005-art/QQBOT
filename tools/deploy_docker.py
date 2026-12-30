@@ -42,6 +42,7 @@ SITE_PANEL_DIR = f"{SITE_ROOT_DIR}/panel"
 LOCAL_PANEL_DIR = ROOT / "web" / "panel"
 # 站点根目录下的页面：(本地文件, 远端相对路径)
 SITE_ROOT_FILES = [
+    (ROOT / "web" / "landing.html", "index.html"),
     (ROOT / "web" / "landing.html", "landing.html"),
     (ROOT / "web" / "docs.html", "docs.html"),
     (ROOT / "web" / "docs.html", "docs/index.html"),

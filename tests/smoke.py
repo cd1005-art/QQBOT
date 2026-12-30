@@ -2239,6 +2239,18 @@ def check_appeal(store: Store):
     """申诉：指令解析、可申诉判定、受理入库、去重、窗期限制、dry_run 不回执。"""
     from qqbot.appeal import AppealEngine, appealable, parse_appeal_command
 
+    # --- 开关：默认关闭时不认指令，开启后才受理 ---
+    _cfg_off = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+    _eng_off = AppealEngine(_cfg_off, store, None)
+    store.set_kv("appeal_enabled", "0")
+    _eng_off._enabled_at = 0.0
+    assert _eng_off.enabled() is False
+    assert _eng_off.is_command("/申诉 我没错") is False
+    store.set_kv("appeal_enabled", "1")
+    _eng_off._enabled_at = 0.0
+    assert _eng_off.enabled() is True
+    assert _eng_off.is_command("/申诉 我没错") is True
+
     # --- 指令解析：@ 机器人时 content 带 <@!openid>，必须先剥离（r2-H4）---
     assert parse_appeal_command("<@!BOT123> /申诉 我没错") == "我没错"
     assert parse_appeal_command("@机器人 /申诉 我没错") == "我没错"

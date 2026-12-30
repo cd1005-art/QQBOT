@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230f";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20261230g";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
 export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
@@ -188,7 +188,7 @@ export async function loadAppeals() {
   refreshAppealBadge(Number(j.open_count) || 0);
   const rows = j.data || [];
   if (!rows.length) {
-    box.innerHTML = empty("暂无申诉", "被处罚的成员在群里 @机器人 发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");
+    box.innerHTML = empty("暂无申诉", "处罚申诉功能当前未启用（群内 /申诉 不会响应）。启用后，被处罚成员可通过「/申诉 理由」发起，管理员在此审批");
     return;
   }
   box.innerHTML = `<table><thead><tr>

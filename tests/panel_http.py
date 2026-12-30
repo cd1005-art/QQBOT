@@ -527,6 +527,11 @@ def main() -> int:
         assert fake.calls[-1] == ("unmute_member", "G1", "M1"), fake.calls[-1]
 
         # ---------------- 申诉审批 ----------------
+        # 功能开关默认关闭：未启用时审批接口必须明确拒绝（避免半成品外露）
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": 1, "op": "ignore"}, cookie=cookie)
+        assert st == 400 and "尚未启用" in j["error"], (st, j)
+        store.set_kv("appeal_enabled", "1")
+        httpd.panel.store = store
         # 造一条拉黑处置 + 一条禁言处置，并各建一条申诉
         store.log_disposal(None, "G1", "M1", None, "blacklist-add", True, "广告")
         did_bl = store.recent_disposals(1)[0]["id"]

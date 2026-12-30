@@ -103,6 +103,22 @@ class AppealEngine:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="appeal", daemon=True)
         self._last: dict[tuple[str, str], float] = {}
+        self._enabled_at = 0.0
+        self._enabled = False
+
+    def enabled(self) -> bool:
+        """功能开关（kv: appeal_enabled，默认关闭）。
+
+        审批路径存在平台侧未闭环的风险（自动解禁会连带解除后续禁言、
+        禁言/解禁存在并发竞态），在架构级重构完成前默认不对外开放，
+        避免把半成品暴露给群成员。每 5 秒刷新一次缓存。
+        """
+        now = time.time()
+        if now - self._enabled_at < 5:
+            return self._enabled
+        self._enabled_at = now
+        self._enabled = self.store.get_kv("appeal_enabled", "0") not in ("0", "false", "False", "")
+        return self._enabled
 
     def start(self):
         # 启动自愈：上一轮进程在认领后崩溃时，processing 的申诉退回 open 供重试
@@ -117,11 +133,15 @@ class AppealEngine:
     def stop(self):
         self._stop.set()
 
-    @staticmethod
-    def is_command(content: str) -> bool:
+    def is_command(self, content: str) -> bool:
+        """功能关闭时不认指令，消息走正常流程（不会被误当成申诉吞掉）。"""
+        if not self.enabled():
+            return False
         return parse_appeal_command(content) is not None
 
     def submit(self, data: dict):
+        if not self.enabled():
+            return
         try:
             self.q.put_nowait(dict(data))
         except queue.Full:

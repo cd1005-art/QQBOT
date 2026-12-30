@@ -1397,7 +1397,10 @@ class PanelService:
         """审批申诉：accept 撤销原处罚 / reject 驳回 / ignore 忽略。
 
         通过时复用 disposal_revert（解禁、移出黑名单、标记误判），受 dry_run 与群白名单约束。
+        功能开关关闭时直接拒绝：审批链路存在平台侧未闭环风险，重构完成前不对外开放。
         """
+        if self.store.get_kv("appeal_enabled", "0") in ("0", "false", "False", ""):
+            raise ValueError("处罚申诉功能尚未启用（设置 → 功能 中开启后才可使用）")
         try:
             aid = int(body.get("id") or 0)
         except (TypeError, ValueError):

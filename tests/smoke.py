@@ -2386,7 +2386,31 @@ def check_appeal(store: Store):
     store.log_disposal(None, g, "M-REP", None, "report", True, "他是举报人")
     assert store.recent_disposals_for_member(g, "M-REP", 0, 5) == []
 
-    return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run）"
+    # 直连关联（r3-B1 根因）：同一秒内先后两条禁言，撤销只清关联的那一条
+    store.touch_member(g, "M-SEC")
+    m_orig = store.add_mute(g, "M-SEC", 120, source="rule")
+    d_orig = store.log_disposal(None, g, "M-SEC", "MSG-SEC1", "mute", True, "刷屏", mute_id=m_orig)
+    m_later = store.add_mute(g, "M-SEC", 1440, source="manual")  # 同一秒的新人工禁言
+    assert store.clear_mute_by_id(m_orig) is True
+    left = [r["id"] for r in store.pending_mutes(g, 50)
+            if r["member_openid"] == "M-SEC"]
+    assert left == [m_later], f"只应保留后来的人工禁言，实际 {left}"
+    assert store.get_disposal(d_orig)["mute_id"] == m_orig
+
+    # 同秒警告：直连 warning_id 只冲销自己那条，不误删后来新增的警告
+    store.touch_member(g, "M-WSEC")
+    w_orig = store.add_warning(g, "M-WSEC", "原处罚", "rule")
+    d_w = store.log_disposal(None, g, "M-WSEC", "MSG-WS1", "warn", True, "警告一次",
+                             warning_id=w_orig)
+    w_later = store.add_warning(g, "M-WSEC", "后续违规", "rule")
+    assert store.get_disposal(d_w)["warning_id"] == w_orig
+    assert store.void_warning_by_id(w_orig) is True
+    remaining = [r["id"] for r in store.recent_warnings(g, "M-WSEC", 20)]
+    assert remaining == [w_later], f"只应保留后来的警告，实际 {remaining}"
+    # 旧数据无关联时的兜底：严格早于处置时间才冲销
+    assert store.void_latest_warning(g, "M-WSEC", int(time.time()) - 3600) is False
+
+    return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run / 直连关联）"
 
 def check_lexicon(store: Store):
     """违禁词词库：解析去重、大小写不敏感入库、引擎命中统一动作、总开关与停用生效。"""

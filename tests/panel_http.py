@@ -673,6 +673,27 @@ def main() -> int:
         n2 = len(fake.calls)
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a6, "op": "accept"}, cookie=cookie)
         assert st == 200 and j["data"]["status"] == "accepted", (st, j)
+
+        # r3-H1：已回滚的捷径分支也必须过守卫——白名单外群不能借此结案/回执
+        store.log_disposal(None, "G2", "M11", None, "mute", True, "刷屏")
+        did11 = store.recent_disposals(1)[0]["id"]
+        st, j, _ = call("POST", "/panel/api/disposals/revert", {"id": did11}, cookie=cookie)
+        assert st == 200 and j["data"]["reverted"] is True, (st, j)
+        a11 = store.add_appeal("G2", "M11", did11, "已回滚但跨群", "mute")
+        wl_backup2 = list(httpd.panel.cfg.allowed_groups)
+        httpd.panel.cfg.allowed_groups = ["G1"]
+        n_before11 = len(fake.calls)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a11, "op": "accept"}, cookie=cookie)
+        httpd.panel.cfg.allowed_groups = wl_backup2
+        assert st == 403 and "白名单" in j["error"], (st, j)
+        assert len(fake.calls) == n_before11, fake.calls[n_before11:]
+        assert store.get_appeal(a11)["status"] == "open", store.get_appeal(a11)["status"]
+        # dry_run 下同样不得结案
+        httpd.panel.cfg.dry_run = True
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a11, "op": "accept"}, cookie=cookie)
+        httpd.panel.cfg.dry_run = False
+        assert st == 403 and "dry_run" in j["error"], (st, j)
+        assert store.get_appeal(a11)["status"] == "open"
         assert len(fake.calls) == n2 + 1 and fake.calls[-1][0] == "send_message_at", fake.calls[n2:]
 
         # processing 超时回收：进程崩溃后残留的认领可退回 open

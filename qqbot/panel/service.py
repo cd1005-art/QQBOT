@@ -1436,15 +1436,14 @@ class PanelService:
             self._appeal_result_notify(g, m, "rejected", note)
             return {"id": aid, "op": op, "status": "rejected", "note": note}
 
-        # accept：先原子认领（防并发重复撤销），再撤销，成功后才标 accepted；
-        # 撤销失败则把认领退回 open，允许管理员重试
+        # accept：先过守卫（dry_run / allowed_groups），再原子认领，再撤销，成功后才标 accepted；
+        # 守卫必须在认领之前，否则 403 会把申诉卡在 processing
+        guard_group_action(self.cfg, g)
         if not self.store.claim_appeal(aid, handled_by):
             raise ValueError("该申诉已处理")
         disp = self.store.get_disposal(did)
         if disp and disp["reverted"]:
-            # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口。
-            # 仍先过守卫：dry_run / 白名单外的群不能经此捷径结案并回执。
-            guard_group_action(self.cfg, g)
+            # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口
             detail = "原处置已回滚，无需重复撤销"
             self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail)
             self._mark_appeal_trace_reviewed(row, "appeal:accepted")

@@ -819,3 +819,11 @@ keep_local = false      # 是否同时落盘一份
 3. `warn-mute` / `warn-kick` 与外层 `warn` 合并为单一处罚实体，撤销要么全成要么全不成。
 4. 回归覆盖：调度器多禁言、并发屏障、阶梯处罚完整撤销、`kick` 不可恢复的独立状态表达。
 5. 重新送独立审核并达到 PASS。
+
+### 15.7 v1.32.5 部署记录（2026-12-31）
+
+- **审核**：`R-20261230-01`（r1~r5）五轮 BLOCK，结论与未闭环项已在 §15.6 登记；上线批次 `R-20261230-02` 结论 **PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 4），报告 `docs/独立审核/报告/R-20261230-02-codex.md`。
+- **警告处理（提交 `2928bc9`）**：新增 `appeal.feature_on()` 统一开关判定（引擎与面板审批共用）；修「设置 → 功能」死链文案；`/panel/api/appeals` 返回 `enabled`，前端区分「未启用」与「暂无申诉」；`handle()` 补开关守卫（此前被直接调用仍会入库，「默认关闭」不彻底）。
+- **部署**：服务器 192.168.5.17（CentOS Stream 9，Docker 29.10.2）。推送 main → CI 构建 `sha-2928bc9` / `latest` → 容器重建。验证：容器 healthy、容器内 `__version__ == 1.32.5`、面板与回调 200、静态 23/23 一致、`index v=20261230g`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换通过。
+- **发版**：tag `v1.32.5` 已推送，Release 附件 `qqbot-1.32.5.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `deb6f935…7a691` 与 `SHA256SUMS` 一致，包内 148 文件、含 CHANGELOG/lexicon/appeal、已排除 config.toml 与 data/。GHCR 另有 `v1.32.5` 标签。
+- **申诉开关**：线上 `appeal_enabled` 未设置 → 默认关闭，群内 `/申诉` 不响应。重构满足 §15.6 前置条件后再启用。

@@ -1,4 +1,4 @@
-# QQBOT 架构与分层说明（2026-12-27 更新）
+# QQBOT 架构与分层说明（2026-12-28 更新）
 
 > 对应重构提交：分层解耦（actions / star / matching / bootstrap / panel 包）。
 > 契约测试：`python tests/layers.py`（任何向上依赖或循环依赖都会直接 FAIL）。
@@ -11,12 +11,16 @@ L6 入口           cli.py · __main__.py
 L5 进程装配       bootstrap.py  （构造 api / 引擎 / 调度 / 面板，绑定消息分发）
                       │
 L4 适配层         webhook.py          验签 + 入队 + 异步落库，不反向依赖引擎
-                  panel/http.py      HTTP 路由 / 登录限流 / Cookie / 请求体上限 / 备份下载，不做业务
-                  panel/service.py   面板业务（查询 / 策略 / 批量 / 备份清理 / 配置读写 / 调 actions·star）
+                  panel/http.py      HTTP 路由 / 登录限流 / Cookie / 请求体上限 / CSRF+Origin 校验 / 备份下载，不做业务
+                  panel/service.py   面板业务（查询 / 策略 / 批量 / 备份清理 / 配置读写 / 初始化令牌 / 调 actions·star）
                       │
 L3 业务           rules.py            关键词自动处置（支持按成员角色生效）
                   moderation.py       图片审核 + 文本广告 AI 审核
-                  chat.py             大模型对话（含限流兜底回复）
+                  batchaudit.py       整窗批量 AI 审核
+                  chat.py             大模型对话（含限流兜底回复与管理员自然语言群管）
+                  group_tools.py      管理员自然语言群管的受控执行（复用 actions / warnings）
+                  report.py           群内成员举报（/举报）进入待复核队列
+                  warnings.py         警告记录与阶梯处罚累计
                   scheduler.py        定时任务 + 自动解禁 + 每日数据清理
                   actions.py          群管理写操作（dry_run / 白名单 / 权限校验 / 审计唯一入口）
                   permissions.py      管理员权限前置校验（TTL 缓存，fail-open）
@@ -96,8 +100,15 @@ L6: cli        → api auth bootstrap config ingest sign store webhook | __main_
 修复：`tools/deploy_docker.py` 每次部署后用 SFTP 同步 `web/panel/*` 到站点目录（内容相同跳过，改动前备份 `.bak-时间戳`），
 `--check` 会打印静态一致性。
 
-## 6. 后续可继续拆的点
+## 6. 面板安全与首次初始化热启动（1.31.x）
 
-- `panel/service.py` 仍约 480 行，`settings` / `overview` / 各配置 save 可再按域拆（`settings_service` / `vision_service`）。
+- **写接口双重校验**：`panel/http.py` 对所有非 GET 面板接口校验 `X-CSRF-Token`（登录后下发、绑定会话）与同源 `Origin`/`Referer`（协议 + 主机 + 端口，反代读 `X-Forwarded-Proto`）。
+- **初始化一次性令牌**：未初始化时 `data/panel_setup_token.txt`（`0600`）保存随机令牌并打印到启动日志，`do_setup()` 在锁内常量时间比对，成功后作废并删除；写入异常包装为 `SetupWriteError` 返回 500 并保留令牌。
+- **热启动 `BotRuntime.activate()`**：保存配置后按「校验凭证 → 构建 Signer → 绑定 pipeline 回调 → `_start_services()` 启动各服务与调度器 → 发布 signer 并回写 webhook 路由 → `_started = True`」执行；任一步失败调用 `_rollback_services()` 逆序 `stop()` 已启动服务并回滚回调，接口返回 `restart_required`。
+- **星标守卫 `StarService`**：`status(force)` 只读缓存、`refresh(force)` 带 5 秒冷却与单飞锁、12 小时 TTL 统一由 `_fresh_cache()` 校验；错误文案不回显内部配置键。
+
+## 7. 后续可继续拆的点
+
+- `panel/service.py` 已约 1450 行，可按域拆（`settings_service` / `vision_service` / `inactive_service`）。
 - ~~前端 `app.js` 单文件~~ → 2026-12-25 已拆为原生 ES module（`web/panel/app.js` 入口 + `js/core.js` + `js/views/*.js`），入口用 `Object.assign(window, ...)` 暴露内联 onclick 所需函数。
 - `store.py` 605 行、14 张表，可拆按域 repository（groups / rules / schedules / chat），目前查询为面板直接调用。

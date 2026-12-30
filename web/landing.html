@@ -95,8 +95,9 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--muted);f
     <div class="card"><b>进退群播报</b><p>入群欢迎与退群播报按群配置，文案支持 {name} 昵称占位。</p></div>
     <div class="card"><b>入群审批与验证</b><p>自动审批策略；入群申请群内「同意 / 拒绝」按钮审批（仅管理员可点）；入群后数字 / 算式 / 按钮验证，超时自动移出。</p></div>
     <div class="card"><b>图片 / 文本 AI 审核</b><p>图片识别广告、二维码、群号；文本预筛 + 模型判定广告引流，按群策略处置。</p></div>
-    <div class="card"><b>待复核与成员画像</b><p>只提示的告警与人工标记消息进入待复核队列；成员发言、禁言、处置一屏看全。</p></div>
+    <div class="card"><b>待复核与成员画像</b><p>只提示的告警、人工标记消息与群内 <code>/举报</code> 进入待复核队列；成员发言、禁言、处置一屏看全。</p></div>
     <div class="card"><b>多群批量与备份</b><p>群策略一键复制、批量开关自动处置；数据库在线备份与按保留天数清理。</p></div>
+    <div class="card"><b>控制台安全加固</b><p>写接口 CSRF Token + 同源校验，初始化一次性令牌与自动热启动，登录防爆破，改密即失效。</p></div>
   </div>
 </div></section>
 
@@ -121,10 +122,10 @@ QQ 平台 ──HTTPS POST──> https://你的域名/qqbot/webhook
   <div class="two">
     <div>
       <pre><code>git clone https://github.com/cd1005-art/QQBOT.git
-cd qqbot
+cd QQBOT
 python -m pip install -r requirements.txt
 cp config.example.toml config.toml
-# 或直接启动，首次访问会引导填写
+# 或直接启动，首次访问会引导填写（令牌见启动日志）
 python -m qqbot serve</code></pre>
       <p class="lead">启动后访问 <code>http://127.0.0.1:18901/panel/</code>，首次会进入初始化引导。</p>
     </div>
@@ -135,7 +136,7 @@ docker run -d --name qqbot \
   -p 127.0.0.1:18901:18901 \
   -v $PWD/data:/app/data \
   -v $PWD/config.toml:/app/config.toml \
-  ghcr.io/&lt;you&gt;/qqbot:latest</code></pre>
+  ghcr.io/cd1005-art/qqbot:latest</code></pre>
       <p class="lead">镜像里已包含 Python 运行时与依赖，配置与数据挂载到宿主机。</p>
     </div>
   </div>

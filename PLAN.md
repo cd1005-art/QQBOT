@@ -761,4 +761,8 @@ keep_local = false      # 是否同时落盘一份
 - `qqbot/panel/http.py`：`GET /panel/api/appeals`、`POST /panel/api/appeals/handle`（403 dry_run / 400 参数 / 400 平台错误）。
 - 前端 `web/panel/js/views/reviews.js`：`RV_TABS` 增至 3 个（待复核 / 全部告警 / 申诉），新增 `loadAppeals()`、`appealAccept()`、`appealReject()`（弹窗填理由）、`appealIgnore()`、`appealActionLabel()`；`panel_browser` 页签断言改为 3 个且含 `appeals`。
 - 测试：`smoke.check_appeal`（解析 8 例 / 可申诉判定 15 例 / 入库 / 去重 / 7 天窗期 / 空理由提示 / 防刷只计受理 / 未受理不占配额 / dry_run 不回执）；`panel_http` 新增 12 组断言（列表、黑名单撤销、禁言解禁、重复处理 400、驳回必填理由、非法 op、不存在 id、status 校验、dry_run 403 且申诉保持 open、申诉不经普通复核）；`layers` 登记 `appeal` 为 L3（此前未登记会被静默跳过，契约形同虚设）。
-- 并发修复（提交 `9a7797b`）：通过申诉改为「原子认领 → 撤销 → 结案」（`claim_appeal` / `finish_claimed_appeal` / `release_appeal`），两人同时点「通过」只执行一次撤销；原处置已回滚时直接结案；`kick` 类通过时明确提示不可恢复；修 accept 分支残留变量名 `status` 的 NameError。\n- 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。
+- 并发修复（提交 `9a7797b`）：通过申诉改为「原子认领 → 撤销 → 结案」（`claim_appeal` / `finish_claimed_appeal` / `release_appeal`），两人同时点「通过」只执行一次撤销；原处置已回滚时直接结案；`kick` 类通过时明确提示不可恢复；修 accept 分支残留变量名 `status` 的 NameError。
+- 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。
+
+**v1.32.0 部署记录（2026-12-30）**：独立审核 `R-20261230-01` 连续 3 次被上游模型服务打断（`hollowapi: last user message is empty`、`duck.ai ERR_BN_LIMIT`，备用模型 Cloudflare 403，单条 `reply OK` 探活同样重连 5 次耗时 4m56s），确认非代码问题；经用户明确「允许部署」先行上线，**遗留待补审**（上游恢复后补跑 R-20261230-01）。
+服务器已重装（CentOS Stream 9，Docker 29.10.2 / Compose v5.8.1，数据与配置随站点目录保留）。部署链：push main（经 ssh.github.com:443，22 端口被环境拦截）→ CI 构建 `sha-2b48dc8` / `latest` → 首次 `docker compose pull` 经 IPv6 被 reset，重试成功 → 容器重建。验证：容器 healthy、面板与回调 HTTP 200、静态 23/23、`index v=20261230a`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）通过、`panel_browser` 13 页 + 主题切换通过（首次冷启动 1 次偶发 FAIL，复跑通过）、`/panel/js/views/reviews.js` 已含申诉页签逻辑。

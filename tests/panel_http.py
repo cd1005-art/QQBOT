@@ -556,6 +556,29 @@ def main() -> int:
         # 撤销失败时申诉保持 open，可重试
         assert store.get_appeal(a4)["status"] == "open"
 
+        # 并发认领：同一申诉第二次通过不会重复调平台接口
+        store.log_disposal(None, "G1", "M5", None, "mute", True, "刷屏")
+        did5 = store.recent_disposals(1)[0]["id"]
+        a5 = store.add_appeal("G1", "M5", did5, "再申诉", "mute")
+        n_calls = len(fake.calls)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a5, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "accepted", (st, j)
+        after_first = len(fake.calls)
+        assert after_first == n_calls + 1, fake.calls[n_calls:]
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a5, "op": "accept"}, cookie=cookie)
+        assert st == 400 and "已处理" in j["error"], (st, j)
+        assert len(fake.calls) == after_first, fake.calls[after_first:]
+
+        # 原处置已被误判回滚：申诉通过直接结案，不再重复调平台
+        store.log_disposal(None, "G1", "M6", None, "mute", True, "刷屏")
+        did6 = store.recent_disposals(1)[0]["id"]
+        st, j, _ = call("POST", "/panel/api/disposals/revert", {"id": did6}, cookie=cookie)
+        assert st == 200 and j["data"]["reverted"] is True, (st, j)
+        a6 = store.add_appeal("G1", "M6", did6, "已回滚", "mute")
+        n2 = len(fake.calls)
+        st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": a6, "op": "accept"}, cookie=cookie)
+        assert st == 200 and j["data"]["status"] == "accepted" and len(fake.calls) == n2, (st, j)
+
         st, j, _ = call("GET", "/panel/api/plugins", cookie=cookie)
         assert st == 200 and j["data"]["enabled"] is False and j["data"]["plugins"] == [], (st, j)
 

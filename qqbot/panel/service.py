@@ -1328,20 +1328,41 @@ class PanelService:
                                   True, f"rejected: {note[:60]}")
             return {"id": aid, "op": op, "status": "rejected", "note": note}
 
-        # accept：先撤销处罚，成功后才把申诉标为已通过（撤销失败保持 open，可重试）
-        res = self.disposal_revert({"id": did})
+        # accept：先原子认领（防并发重复撤销），再撤销，成功后才标 accepted；
+        # 撤销失败则把认领退回 open，允许管理员重试
+        if not self.store.claim_appeal(aid, handled_by):
+            raise ValueError("该申诉已处理")
+        disp = self.store.get_disposal(did)
+        if disp and disp["reverted"]:
+            # 该处置已在别处（误判回滚）撤销过：直接结案，不再重复调平台接口
+            detail = "原处置已回滚，无需重复撤销"
+            self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail)
+            self.store.log_action("appeal-accept", g, m,
+                                  json.dumps({"appeal_id": aid, "disposal_id": did,
+                                              "already_reverted": True}, ensure_ascii=False),
+                                  True, detail)
+            return {"id": aid, "op": op, "status": "accepted", "reverted": True,
+                    "done": [detail], "failed": []}
+        try:
+            res = self.disposal_revert({"id": did})
+        except Exception:
+            self.store.release_appeal(aid)
+            raise
         detail = "; ".join(res.get("done") or []) + ("；" if res.get("failed") else "") \
             + "; ".join(res.get("failed") or [])
-        status = "accepted" if res.get("reverted") else "open"
-        if status == "accepted":
-            if not self.store.set_appeal_status(aid, "accepted", note, handled_by, detail[:400]):
-                raise ValueError("该申诉已处理")
-        self.store.log_action("appeal-accept" if status == "accepted" else "appeal-accept-failed",
-                              g, m,
+        if not res.get("reverted"):
+            self.store.release_appeal(aid)
+            self.store.log_action("appeal-accept-failed", g, m,
+                                  json.dumps({"appeal_id": aid, "disposal_id": did},
+                                             ensure_ascii=False), False, detail[:300])
+            return {"id": aid, "op": op, "status": "open", "reverted": False,
+                    "done": res.get("done") or [], "failed": res.get("failed") or []}
+        # 认领后状态是 processing，set_appeal_status 只接受 open，这里直接置 accepted
+        self.store.finish_claimed_appeal(aid, "accepted", note, handled_by, detail[:400])
+        self.store.log_action("appeal-accept", g, m,
                               json.dumps({"appeal_id": aid, "disposal_id": did},
-                                         ensure_ascii=False),
-                              bool(res.get("reverted")), detail[:300])
-        return {"id": aid, "op": op, "status": status, "reverted": bool(res.get("reverted")),
+                                         ensure_ascii=False), True, detail[:300])
+        return {"id": aid, "op": op, "status": "accepted", "reverted": True,
                 "done": res.get("done") or [], "failed": res.get("failed") or []}
 
     # ---------------- 处置误判标记与回滚 ----------------
@@ -1377,8 +1398,11 @@ class PanelService:
             except ApiError as exc:
                 failed.append(f"blacklist-del 失败: {exc.code} {exc.message}")
         if not done and not failed:
-            # 纯撤回类处置：撤回无法恢复，仅标记误判
-            done.append("已标记误判（撤回类处置不可恢复）")
+            if "kick" in action:
+                done.append("已标记误判（移出成员不可恢复，如需请让成员重新加群）")
+            else:
+                # 纯撤回类处置：撤回无法恢复，仅标记误判
+                done.append("已标记误判（撤回类处置不可恢复）")
         self.store.mark_disposal_mistaken(did, True, reverted=bool(done and not failed))
         self.store.log_action("disposal-revert", g, m,
                               json.dumps({"disposal_id": did, "action": action}, ensure_ascii=False),

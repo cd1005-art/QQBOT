@@ -1123,6 +1123,33 @@ class Store:
                 (status, note, handled_by, int(time.time()), result, int(aid)))
             return cur.rowcount > 0
 
+    def claim_appeal(self, aid: int, handled_by: str = "") -> bool:
+        """原子认领：仅当 status='open' 时改为 processing，返回是否抢到。
+
+        用于「通过」流程先占位再执行撤销，避免两个管理员并发点击时重复解禁/重复移出黑名单。
+        """
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE appeals SET status='processing', handled_by=? WHERE id=? AND status='open'",
+                (handled_by, int(aid)))
+            return cur.rowcount > 0
+
+    def finish_claimed_appeal(self, aid: int, status: str, note: str = "",
+                              handled_by: str = "", result: str = "") -> bool:
+        """把已认领（processing）的申诉落为终态；非 processing 时不生效。"""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE appeals SET status=?, note=?, handled_by=?, handled_at=?, result=? "
+                "WHERE id=? AND status='processing'",
+                (status, note, handled_by, int(time.time()), result, int(aid)))
+            return cur.rowcount > 0
+
+    def release_appeal(self, aid: int):
+        """撤销失败时把 processing 退回 open，允许重试。"""
+        with self._conn() as conn:
+            conn.execute("UPDATE appeals SET status='open', handled_by=NULL WHERE id=? AND status='processing'",
+                         (int(aid),))
+
     def count_open_appeals(self) -> int:
         with self._conn() as conn:
             row = conn.execute("SELECT COUNT(*) FROM appeals WHERE status='open'").fetchone()

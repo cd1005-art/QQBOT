@@ -241,6 +241,17 @@ CREATE TABLE IF NOT EXISTS appeals (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_appeals_disposal ON appeals(disposal_id);
 CREATE INDEX IF NOT EXISTS idx_appeals_status ON appeals(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS lexicon (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    word        TEXT NOT NULL,
+    category    TEXT NOT NULL DEFAULT 'custom',   -- dirty 脏话 / ads 广告 / custom 自定义
+    note        TEXT,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    hits        INTEGER NOT NULL DEFAULT 0,
+    last_hit_at INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lexicon_word ON lexicon(word COLLATE NOCASE);
 """
 
 
@@ -1154,6 +1165,52 @@ class Store:
         with self._conn() as conn:
             row = conn.execute("SELECT COUNT(*) FROM appeals WHERE status='open'").fetchone()
         return int(row[0] if row else 0)
+
+    # ---------------- 违禁词词库（lexicon） ----------------
+
+    def list_lexicon(self, enabled_only: bool = False) -> list[sqlite3.Row]:
+        sql = "SELECT * FROM lexicon"
+        if enabled_only:
+            sql += " WHERE enabled=1"
+        sql += " ORDER BY id DESC"
+        with self._conn() as conn:
+            return conn.execute(sql).fetchall()
+
+    def add_lexicon_words(self, words: list[str], category: str = "custom",
+                          note: str = "") -> tuple[int, int]:
+        """批量写入词条，返回 (新增数, 已存在数)。word 唯一（不区分大小写）。"""
+        now = int(time.time())
+        added = skipped = 0
+        with self._conn() as conn:
+            for w in words:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO lexicon(word, category, note, created_at) VALUES(?,?,?,?)",
+                    (w, category, note or None, now))
+                if cur.rowcount:
+                    added += 1
+                else:
+                    skipped += 1
+        return added, skipped
+
+    def set_lexicon_enabled(self, lid: int, enabled: bool):
+        with self._conn() as conn:
+            conn.execute("UPDATE lexicon SET enabled=? WHERE id=?", (int(enabled), int(lid)))
+
+    def delete_lexicon(self, lid: int):
+        with self._conn() as conn:
+            conn.execute("DELETE FROM lexicon WHERE id=?", (int(lid),))
+
+    def bump_lexicon(self, lid: int):
+        with self._conn() as conn:
+            conn.execute("UPDATE lexicon SET hits=hits+1, last_hit_at=? WHERE id=?",
+                         (int(time.time()), int(lid)))
+
+    def lexicon_stats(self) -> dict:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM lexicon"
+            ).fetchone()
+        return {"total": int(row["total"] or 0), "enabled": int(row["enabled"] or 0)}
 
     # ---------------- 警告（warn）与阶梯处罚 ----------------
 

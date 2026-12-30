@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/sharedlists（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261230a";
+import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20261230b";
 
 export async function viewSharedLists() {
   $("#main").innerHTML = `<div class="topbar"><h1>共享名单</h1><span class="sp"></span>

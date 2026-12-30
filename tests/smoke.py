@@ -2365,6 +2365,59 @@ def check_appeal(store: Store):
 
     return "申诉受理通过（解析 / 可申诉判定 / 入库 / 去重 / 窗期 / 防刷 / dry_run）"
 
+def check_lexicon(store: Store):
+    """违禁词词库：解析去重、大小写不敏感入库、引擎命中统一动作、总开关与停用生效。"""
+    from qqbot.lexicon import MAX_IMPORT, match_word, normalize_word, parse_import
+
+    assert normalize_word("  加  微信 ") == "加 微信"
+    assert match_word("加微信", "快来加微信领福利") and not match_word("加微信", "今天天气不错")
+    assert not match_word("", "任意文本")
+    assert parse_import("加微信\n刷单, 代开发票、加微信；\n\n") == ["加微信", "刷单", "代开发票"]
+    assert len(parse_import("\n".join(str(i) for i in range(3000)))) == MAX_IMPORT
+
+    added, skipped = store.add_lexicon_words(["加微信", "刷单"], "ads")
+    assert (added, skipped) == (2, 0), (added, skipped)
+    assert store.add_lexicon_words(["加微信"], "ads") == (0, 1), "同一词重复导入应被忽略"
+    assert store.lexicon_stats() == {"total": 2, "enabled": 2}, store.lexicon_stats()
+    hit_id = [dict(r) for r in store.list_lexicon() if r["word"] == "加微信"][0]["id"]
+
+    cfg = Config(app_id="x", app_secret="y", dry_run=True)
+    eng = Engine(cfg, store, api=None)  # dry_run 下不会调用 api
+    eng._evaluate("G-LEX", "M-LEX", "MSG-LEX1", "宝宝们快加微信领福利")
+    ds = store.recent_disposals(5)
+    assert ds and ds[0]["rule_id"] is None and "dry_run" in (ds[0]["result"] or ""), ds
+    assert [dict(r) for r in store.list_lexicon() if r["id"] == hit_id][0]["hits"] == 1
+
+    def hits() -> int:
+        return [dict(r) for r in store.list_lexicon() if r["id"] == hit_id][0]["hits"]
+
+    # 停用词条 → 不再命中
+    store.set_lexicon_enabled(hit_id, False)
+    eng.invalidate()
+    eng._evaluate("G-LEX", "M-LEX", "MSG-LEX2", "加微信领福利")
+    assert hits() == 1, "停用的词条不应再命中"
+
+    # 词库总开关关闭 → 不再命中
+    store.set_lexicon_enabled(hit_id, True)
+    store.set_kv("lexicon_on", "0")
+    eng.invalidate()
+    eng._evaluate("G-LEX", "M-LEX", "MSG-LEX3", "加微信领福利")
+    assert hits() == 1, "总开关关闭时不应命中"
+
+    # 适用角色：仅普通成员时跳过管理员
+    store.set_kv("lexicon_on", "1")
+    store.set_kv("lexicon_role_scope", "member")
+    eng.invalidate()
+    eng._evaluate("G-LEX", "M-LEX", "MSG-LEX4", "加微信领福利", "admin")
+    assert hits() == 1, "管理员不应被「仅普通成员」命中"
+    eng._evaluate("G-LEX", "M-LEX", "MSG-LEX5", "加微信领福利", "member")
+    assert hits() == 2, "普通成员应被命中"
+
+    store.delete_lexicon(hit_id)
+    assert store.lexicon_stats() == {"total": 1, "enabled": 1}, store.lexicon_stats()
+    return "违禁词词库 通过（解析去重 / 入库 / 命中处置 / 停用与总开关 / 角色范围 / 删除）"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -2395,6 +2448,7 @@ def main() -> int:
         msg_lv = check_leave_notice(store)
         msg_ck = check_insights_and_checkin(store)
         msg_ap = check_appeal(store)
+        msg_lex = check_lexicon(store)
     print(msg1)
     print(msg2)
     print(msg3)
@@ -2422,6 +2476,7 @@ def main() -> int:
     print(msg_lv)
     print(msg_ck)
     print(msg_ap)
+    print(msg_lex)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

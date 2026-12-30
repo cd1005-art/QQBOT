@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import matching
+from .lexicon import match_word
 from .api import ApiError, QQOpenAPI
 from .config import Config
 from .store import Store
@@ -31,6 +32,9 @@ class Engine:
         self.q: queue.Queue = queue.Queue(maxsize=5000)
         self._rules: list[dict] = []
         self._rules_at = 0.0
+        self._lex: dict = {"on": False, "action": "recall", "minutes": 10,
+                           "role_scope": "all", "entries": []}
+        self._lex_at = 0.0
         self._seen: dict[str, float] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="rules", daemon=True)
@@ -44,6 +48,7 @@ class Engine:
     def invalidate(self):
         """规则变更后立即失效缓存（面板新建规则时调用）。"""
         self._rules_at = 0.0
+        self._lex_at = 0.0
 
     def stop(self):
         self._stop.set()
@@ -78,6 +83,49 @@ class Engine:
             out.append(d)
         self._rules = out
         return out
+
+    def _load_lexicon(self) -> dict:
+        """词库缓存（同一 TTL）：启用开关、动作、时长、适用角色与词条列表。"""
+        now = time.time()
+        if now - self._lex_at < CACHE_TTL:
+            return self._lex
+        self._lex_at = now
+        on = self.store.get_kv("lexicon_on", "1") not in ("0", "false", "False", "")
+        action = self.store.get_kv("lexicon_action", "recall") or "recall"
+        if action not in ("recall", "mute", "recall_mute", "warn", "recall_warn"):
+            action = "recall"
+        try:
+            minutes = int(self.store.get_kv("lexicon_minutes", "10") or 10)
+        except ValueError:
+            minutes = 10
+        if not 1 <= minutes <= 43200:
+            minutes = 10
+        scope = self.store.get_kv("lexicon_role_scope", "all") or "all"
+        if scope not in ("all", "member", "admin"):
+            scope = "all"
+        entries = [dict(r) for r in self.store.list_lexicon(enabled_only=True)] if on else []
+        self._lex = {"on": on, "action": action, "minutes": minutes,
+                     "role_scope": scope, "entries": entries}
+        return self._lex
+
+    def _eval_lexicon(self, group: str, member: str, message_id: str, content: str, role: str):
+        """词库命中：按词库统一动作处置，同一条消息只处置第一个命中的词。"""
+        lex = self._load_lexicon()
+        if not lex["on"] or not lex["entries"]:
+            return
+        if not self.role_allowed(role, lex["role_scope"]):
+            return
+        for e in lex["entries"]:
+            if not match_word(e.get("word") or "", content):
+                continue
+            if not self._dedup(f"lx{e['id']}:{message_id}"):
+                continue
+            self._apply({"id": None, "lexicon_id": e["id"],
+                         "name": f"违禁词「{e['word']}」",
+                         "action": lex["action"],
+                         "params_obj": {"minutes": lex["minutes"]}},
+                        group, member, message_id, content)
+            return
 
     @staticmethod
     def matches(rule: dict, text: str) -> bool:
@@ -134,16 +182,20 @@ class Engine:
             if not self._dedup(f"{rule['id']}:{message_id}"):
                 continue
             self._apply(rule, group, member, message_id, content)
+        self._eval_lexicon(group, member, message_id, content, role)
 
     def _apply(self, rule: dict, group: str, member: str, message_id: str, content: str):
         action = rule.get("action") or "recall"
         params = rule.get("params_obj") or {}
         minutes = int(params.get("minutes") or 10)
         reply_text = (params.get("reply") or "").strip()
-        self.store.bump_rule(rule["id"])
+        if rule.get("lexicon_id"):
+            self.store.bump_lexicon(rule["lexicon_id"])
+        else:
+            self.store.bump_rule(rule["id"])
 
         if self.cfg.dry_run:
-            self.store.log_disposal(rule["id"], group, member, message_id, action, False,
+            self.store.log_disposal(rule.get("id"), group, member, message_id, action, False,
                                     "dry_run 锁定，未执行")
             print(f"[rules] 命中「{rule['name']}」但 dry_run 锁定", flush=True)
             return
@@ -209,5 +261,5 @@ class Engine:
                 print(f"[rules] 写对话历史失败: {exc}", flush=True)
 
         result = "; ".join(results) or "无动作"
-        self.store.log_disposal(rule["id"], group, member, message_id, action, ok_all, result)
+        self.store.log_disposal(rule.get("id"), group, member, message_id, action, ok_all, result)
         print(f"[rules] 「{rule['name']}」命中 群={group[:8]}… {result}", flush=True)

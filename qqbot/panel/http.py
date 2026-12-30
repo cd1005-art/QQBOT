@@ -305,6 +305,8 @@ class _Handler(BaseHTTPRequestHandler):
                                                  p.store.recent_chats(int(qs.get("limit", ["40"])[0]))]})
             elif path == "/panel/api/rules":
                 self._json({"ok": True, "data": [dict(r) for r in p.store.list_rules()]})
+            elif path == "/panel/api/lexicon":
+                self._json({"ok": True, "data": p.lexicon_list()})
             elif path == "/panel/api/disposals":
                 self._json({"ok": True, "data": [dict(r) for r in
                                                  p.store.recent_disposals(int(qs.get("limit", ["60"])[0]))]})
@@ -510,6 +512,34 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
                 return
             self._json({"ok": True, "data": {"hit": hit}})
+            return
+
+        if path == "/panel/api/lexicon/import":
+            try:
+                self._json({"ok": True, "data": p.lexicon_import(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/lexicon/settings":
+            try:
+                self._json({"ok": True, "data": p.save_lexicon_settings(self._body())})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path == "/panel/api/lexicon/toggle":
+            body = self._body()
+            p.store.set_lexicon_enabled(int(body.get("id") or 0), bool(body.get("enabled")))
+            self._json({"ok": True})
+            return
+
+        if path == "/panel/api/lexicon/delete":
+            body = self._body()
+            lid = int(body.get("id") or 0)
+            p.store.delete_lexicon(lid)
+            p.store.log_action("lexicon-del", None, str(lid), "{}", True, "deleted")
+            self._json({"ok": True})
             return
 
         if path == "/panel/api/schedules":

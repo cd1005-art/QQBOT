@@ -21,6 +21,7 @@ from ..api import ApiError, QQOpenAPI, friendly_error
 from ..auth import AuthError, TokenManager
 from ..config import Config
 from ..imagegen import ImageGenClient
+from ..lexicon import CATEGORIES, parse_import
 from ..llm import LLMClient
 from ..scheduler import CronError, next_after, parse as cron_parse
 from ..star import StarService
@@ -505,6 +506,59 @@ class PanelService:
         self.store.log_action("rule-update", None, str(rid),
                               json.dumps(body, ensure_ascii=False), True, "updated")
         return {"id": rid}
+
+    # ---------------- 违禁词词库 ----------------
+
+    def _lexicon_settings(self) -> dict:
+        try:
+            minutes = int(self.store.get_kv("lexicon_minutes", "10") or 10)
+        except ValueError:
+            minutes = 10
+        action = self.store.get_kv("lexicon_action", "recall") or "recall"
+        scope = self.store.get_kv("lexicon_role_scope", "all") or "all"
+        return {
+            "enabled": self.store.get_kv("lexicon_on", "1") not in ("0", "false", "False", ""),
+            "action": action,
+            "minutes": minutes,
+            "role_scope": scope,
+            "categories": CATEGORIES,
+        }
+
+    def lexicon_list(self) -> dict:
+        return {"settings": self._lexicon_settings(),
+                "stats": self.store.lexicon_stats(),
+                "words": [dict(r) for r in self.store.list_lexicon()]}
+
+    def lexicon_import(self, body: dict) -> dict:
+        category = str(body.get("category") or "custom")
+        if category not in CATEGORIES:
+            raise ValueError("类别只能是 " + " / ".join(CATEGORIES))
+        note = str(body.get("note") or "").strip()[:80]
+        words = parse_import(str(body.get("text") or ""))
+        if not words:
+            raise ValueError("没有可导入的词条（每行一个，或用逗号 / 顿号分隔）")
+        added, skipped = self.store.add_lexicon_words(words, category, note)
+        self.store.log_action("lexicon-import", None, None,
+                              json.dumps({"category": category, "added": added, "skipped": skipped},
+                                         ensure_ascii=False), True, f"新增 {added} 条")
+        return {"added": added, "skipped": skipped, "stats": self.store.lexicon_stats()}
+
+    def save_lexicon_settings(self, body: dict) -> dict:
+        action = str(body.get("action") or "recall")
+        minutes = int(body.get("minutes") or 10)
+        scope = str(body.get("role_scope") or "all")
+        if action not in ("recall", "mute", "recall_mute", "warn", "recall_warn"):
+            raise ValueError("动作只能是 recall / mute / recall_mute / warn / recall_warn")
+        if not 1 <= minutes <= 43200:
+            raise ValueError("禁言时长 1~43200 分钟")
+        if scope not in ("all", "member", "admin"):
+            raise ValueError("role_scope 只能是 all / member / admin")
+        self.store.set_kv("lexicon_on", "1" if body.get("enabled") else "0")
+        self.store.set_kv("lexicon_action", action)
+        self.store.set_kv("lexicon_minutes", str(minutes))
+        self.store.set_kv("lexicon_role_scope", scope)
+        self.store.log_action("lexicon-settings", None, None, json.dumps(body, ensure_ascii=False), True, "saved")
+        return self._lexicon_settings()
 
     def create_schedule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()

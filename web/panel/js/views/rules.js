@@ -1,11 +1,49 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261230a";
-import { disposalTable } from "./groups.js?v=20261230a";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261230b";
+import { disposalTable } from "./groups.js?v=20261230b";
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
     <span class="meta">命中即处置，处置结果写入「处置记录」</span>
     <button class="btn pri" onclick="toggleRuleForm()">新建规则</button></div>
+    <div class="panel" id="lexCard"><div class="panel-h">违禁词词库<span class="sp"></span>
+      <span class="hint" id="lexStat">一次粘几十个脏话 / 广告词，命中即按统一动作处置</span></div>
+      <div class="panel-b">
+        <div class="row" style="align-items:flex-end;margin-bottom:10px">
+          <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px">
+            <input type="checkbox" id="lexOn" style="width:auto"> 启用</label>
+          <label class="field" style="margin:0;width:180px"><span>命中动作</span>
+            <select id="lexAction">
+              <option value="recall">仅撤回</option>
+              <option value="mute">仅禁言</option>
+              <option value="recall_mute">撤回 + 禁言</option>
+              <option value="warn">警告（累计阶梯）</option>
+              <option value="recall_warn">撤回 + 警告</option>
+            </select></label>
+          <label class="field" style="margin:0;width:110px"><span>禁言分钟</span>
+            <input id="lexMinutes" type="number" min="1" max="43200" value="10"></label>
+          <label class="field" style="margin:0;width:200px"><span>适用成员</span>
+            <select id="lexRole">
+              <option value="all">全部成员</option>
+              <option value="member">仅普通成员（跳过管理员/群主）</option>
+              <option value="admin">仅管理员/群主</option>
+            </select></label>
+          <button class="btn pri" onclick="saveLexicon()">保存配置</button>
+        </div>
+        <div class="row" style="align-items:flex-end">
+          <label class="field grow" style="margin:0"><span>批量导入（每行一个词，也支持逗号 / 顿号 / 分号分隔，单次最多 2000 条）</span>
+            <textarea id="lexWords" style="min-height:74px" placeholder="加微信&#10;刷单返现&#10;代开发票"></textarea></label>
+          <label class="field" style="margin:0;width:130px"><span>类别</span>
+            <select id="lexCat">
+              <option value="dirty">脏话</option>
+              <option value="ads">广告</option>
+              <option value="custom" selected>自定义</option>
+            </select></label>
+          <button class="btn" id="lexImportBtn" onclick="importLexicon()">导入词条</button>
+        </div>
+      </div>
+      <div class="flush" id="lexBox">${skeleton(3)}</div>
+    </div>
     <div class="panel" id="visionChatCard"><div class="panel-h">图片识别<span class="sp"></span>
       <span class="hint">让模型看懂图，参与群聊回答</span></div>
       <div class="panel-b" style="border-bottom:1px solid var(--line)">
@@ -170,6 +208,7 @@ export async function viewRules() {
         <span>${esc(groupLabel(x))}</span></label>`).join("")
     : '<span class="hint" style="color:var(--muted);font-size:12px">暂无群</span>';
   loadRules();
+  loadLexicon();
   loadVision();
   loadTextMod();
   loadBatchAudit();
@@ -444,6 +483,83 @@ export async function delRule(id, name) {
   if (!await confirmBox("删除规则", `确认删除「${name}」？历史处置记录保留。`, true)) return;
   const j = await api("/panel/api/rules/delete", { method: "POST", body: JSON.stringify({ id }) });
   if (j.ok) { toast("已删除", "ok"); loadRules(); } else toast(j.error || "失败", "bad");
+}
+
+/* ---------------- 违禁词词库 ---------------- */
+
+const LEX_CAT = { dirty: "脏话", ads: "广告", custom: "自定义" };
+
+export async function loadLexicon() {
+  const j = await api("/panel/api/lexicon");
+  if (!j.ok || !$("#lexOn")) return;
+  const d = j.data || {};
+  const s = d.settings || {};
+  $("#lexOn").checked = !!s.enabled;
+  $("#lexAction").value = s.action || "recall";
+  $("#lexMinutes").value = s.minutes || 10;
+  $("#lexRole").value = s.role_scope || "all";
+  const st = d.stats || {};
+  $("#lexStat").textContent = `共 ${st.total || 0} 条词条，已启用 ${st.enabled || 0} 条`
+    + (s.enabled ? "" : "（词库总开关未开，命中不处置）");
+  const rows = d.words || [];
+  if (!rows.length) {
+    $("#lexBox").innerHTML = empty("词库还是空的", "把脏话 / 广告词粘到上面批量导入");
+    return;
+  }
+  const shown = rows.slice(0, 300);
+  $("#lexBox").innerHTML = `<table><thead><tr>
+    <th>词条</th><th style="width:1%;white-space:nowrap">类别</th>
+    <th style="width:1%;white-space:nowrap">命中</th><th style="width:1%;white-space:nowrap">最近</th>
+    <th style="width:1%;white-space:nowrap">操作</th></tr></thead><tbody>
+    ${shown.map(r => `<tr>
+      <td class="mono" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.word)}">${esc(r.word)}${r.enabled ? "" : ' <span class="badge">已停用</span>'}</td>
+      <td style="white-space:nowrap">${esc(LEX_CAT[r.category] || r.category || "自定义")}</td>
+      <td class="num" style="white-space:nowrap">${r.hits || 0}</td>
+      <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" onclick="toggleLexicon(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
+        <button class="btn sm bad" onclick="delLexicon(${r.id},'${esc(r.word).replace(/'/g, "")}')">删除</button></td>
+    </tr>`).join("")}
+  </tbody></table>${rows.length > shown.length
+    ? `<div class="hint" style="padding:8px 12px;color:var(--muted);font-size:12px">仅显示最近 ${shown.length} 条（共 ${rows.length} 条）</div>` : ""}`;
+}
+
+export async function saveLexicon() {
+  const body = {
+    enabled: $("#lexOn").checked,
+    action: $("#lexAction").value,
+    minutes: parseInt($("#lexMinutes").value || "10", 10),
+    role_scope: $("#lexRole").value,
+  };
+  const j = await api("/panel/api/lexicon/settings", { method: "POST", body: JSON.stringify(body) });
+  if (j.ok) { toast("词库配置已保存", "ok"); loadLexicon(); }
+  else toast("保存失败：" + (j.error || ""), "bad");
+}
+
+export async function importLexicon() {
+  const text = ($("#lexWords").value || "").trim();
+  if (!text) { toast("先粘贴要导入的词", "bad"); return; }
+  const btn = $("#lexImportBtn");
+  if (btn) btn.disabled = true;
+  const j = await api("/panel/api/lexicon/import", { method: "POST", body: JSON.stringify({
+    text, category: $("#lexCat").value }) });
+  if (btn) btn.disabled = false;
+  if (!j.ok) { toast("导入失败：" + (j.error || ""), "bad"); return; }
+  const d = j.data || {};
+  $("#lexWords").value = "";
+  toast(`已导入 ${d.added || 0} 条${d.skipped ? `，${d.skipped} 条已存在` : ""}`, "ok");
+  loadLexicon();
+}
+
+export async function toggleLexicon(id, enabled) {
+  const j = await api("/panel/api/lexicon/toggle", { method: "POST", body: JSON.stringify({ id, enabled: !!enabled }) });
+  if (j.ok) { toast("已更新", "ok"); loadLexicon(); } else toast(j.error || "失败", "bad");
+}
+
+export async function delLexicon(id, word) {
+  if (!await confirmBox("删除词条", `确认从词库删除「${word}」？`, true)) return;
+  const j = await api("/panel/api/lexicon/delete", { method: "POST", body: JSON.stringify({ id }) });
+  if (j.ok) { toast("已删除", "ok"); loadLexicon(); } else toast(j.error || "失败", "bad");
 }
 
 /* ---------------- 定时 ---------------- */

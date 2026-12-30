@@ -275,6 +275,35 @@ def main() -> int:
         assert st == 200 and j["data"]["hit"] is True, (st, j)
         assert fake.calls[-1] == ("group_info", "G1") or True
 
+        # 违禁词词库：导入去重 → 列表 → 启停 → 配置校验 → 删除
+        st, j, _ = call("POST", "/panel/api/lexicon/import", {
+            "text": "加微信\n刷单返现, 加微信", "category": "ads"}, cookie=cookie)
+        assert st == 200 and j["data"]["added"] == 2 and j["data"]["skipped"] == 0, (st, j)
+        st, j, _ = call("POST", "/panel/api/lexicon/import", {
+            "text": "加微信", "category": "dirty"}, cookie=cookie)
+        assert st == 200 and j["data"]["added"] == 0 and j["data"]["skipped"] == 1, (st, j)
+        st, j, _ = call("GET", "/panel/api/lexicon", cookie=cookie)
+        assert st == 200 and j["data"]["stats"]["total"] == 2, (st, j)
+        assert [w["word"] for w in j["data"]["words"]] == ["刷单返现", "加微信"], j["data"]["words"]
+        wid = j["data"]["words"][0]["id"]
+        st, j, _ = call("POST", "/panel/api/lexicon/toggle", {"id": wid, "enabled": False}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("GET", "/panel/api/lexicon", cookie=cookie)
+        assert j["data"]["stats"]["enabled"] == 1, j["data"]["stats"]
+        st, j, _ = call("POST", "/panel/api/lexicon/settings", {
+            "enabled": True, "action": "recall_mute", "minutes": 30, "role_scope": "member"}, cookie=cookie)
+        assert st == 200 and j["data"]["action"] == "recall_mute" and j["data"]["minutes"] == 30 \
+            and j["data"]["role_scope"] == "member", (st, j)
+        st, j, _ = call("POST", "/panel/api/lexicon/settings", {
+            "enabled": True, "action": "boom", "minutes": 30}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/lexicon/import", {"text": " ", "category": "ads"}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/lexicon/delete", {"id": wid}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("GET", "/panel/api/lexicon", cookie=cookie)
+        assert j["data"]["stats"]["total"] == 1, j["data"]["stats"]
+
         st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)
 
@@ -1418,7 +1447,7 @@ def main() -> int:
             conn.close()
 
         httpd.shutdown()
-        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 举报 / 申诉审批 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
+        print("panel http ok: 鉴权 / 公告 / 平台成员 / 黑名单 / 策略 CRUD / 批量下发 / 批量开关 / 配额 / 成员画像 / 待复核 / 备份清理 / 文本审核 / 批量发送 / 举报 / 申诉审批 / 违禁词词库 / 备注标记实例 / 11253 提示 / 改密失效 / 登录限流 / 413 / 路径穿越")
     return 0
 
 

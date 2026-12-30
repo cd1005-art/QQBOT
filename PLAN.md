@@ -723,7 +723,7 @@ keep_local = false      # 是否同时落盘一份
 | 批次 | 项目 | 状态 | 版本 |
 |---|---|---|---|
 | 第 1 批 | ① 处罚申诉与复核闭环 | ✅ 已完成（待独立审核） | v1.32.0 |
-| 第 2 批 | ② 违禁词词库管理 | 待开工 | — |
+| 第 2 批 | ② 违禁词词库管理 | ✅ 已完成（待独立审核） | v1.32.1 |
 | 第 2 批 | ③ 规则「试一试」与按时段生效 | 待开工 | — |
 | 第 3 批 | ④ 消息模板与群规模板 | 待开工 | — |
 | 第 3 批 | ⑤ 禁言列表与续期 | 待开工 | — |
@@ -766,3 +766,23 @@ keep_local = false      # 是否同时落盘一份
 
 **v1.32.0 部署记录（2026-12-30）**：独立审核 `R-20261230-01` 连续 3 次被上游模型服务打断（`hollowapi: last user message is empty`、`duck.ai ERR_BN_LIMIT`，备用模型 Cloudflare 403，单条 `reply OK` 探活同样重连 5 次耗时 4m56s），确认非代码问题；经用户明确「允许部署」先行上线，**遗留待补审**（上游恢复后补跑 R-20261230-01）。
 服务器已重装（CentOS Stream 9，Docker 29.10.2 / Compose v5.8.1，数据与配置随站点目录保留）。部署链：push main（经 ssh.github.com:443，22 端口被环境拦截）→ CI 构建 `sha-2b48dc8` / `latest` → 首次 `docker compose pull` 经 IPv6 被 reset，重试成功 → 容器重建。验证：容器 healthy、面板与回调 HTTP 200、静态 23/23、`index v=20261230a`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）通过、`panel_browser` 13 页 + 主题切换通过（首次冷启动 1 次偶发 FAIL，复跑通过）、`/panel/js/views/reviews.js` 已含申诉页签逻辑。
+
+### 15.6 第 2 批落地：违禁词词库管理（v1.32.1）
+
+**目标**：管理员把几十上百个脏话 / 广告词一次粘进面板，命中任意一个就按词库统一动作处置，不必为每个词各建一条规则。
+
+**范围**：
+- 面板「规则」页新增「违禁词词库」面板：批量导入（换行 / 逗号 / 顿号 / 分号分隔，单次最多 2000 条，导入时去重并忽略大小写）、词条列表（词条 / 类别 / 命中次数 / 最近命中 / 启停 / 删除）、词库统一配置（总开关、命中动作、禁言分钟、适用成员）。
+- 词库作为「规则的快车道」接入规则引擎：命中后按词库统一动作处置，同一条消息只处置第一个命中的词；受群白名单、`auto_rules` 开关、dry_run 与角色范围约束。
+- 词条类别：脏话 / 广告 / 自定义。
+
+**不做**：不做变体与伪装检测（拆字、谐音、火星文），那是第 6 批 ⑬ 的范围；不做按群分别设定词库。
+
+**落地记录（2026-12-30，v1.32.1）**：
+- 新增 `qqbot/lexicon.py`（L0 纯函数）：`normalize_word()`（去首尾空白 / 压缩内部空白 / 截断 40 字）、`parse_import()`（多分隔符拆分、按小写去重、上限 2000 条）、`match_word()`（包含匹配，忽略大小写）、`CATEGORIES`。
+- `qqbot/store.py`：新增 `lexicon` 表（`word` 唯一 NOCASE 索引，含 `category`/`note`/`enabled`/`hits`/`last_hit_at`/`created_at`）与 `list_lexicon()`、`add_lexicon_words()`（INSERT OR IGNORE，返回新增 / 跳过数）、`set_lexicon_enabled()`、`delete_lexicon()`、`bump_lexicon()`、`lexicon_stats()`。
+- `qqbot/rules.py`：`Engine._load_lexicon()`（与规则同 TTL 的配置 + 词条缓存，动作 / 时长 / 角色范围白名单校验）、`_eval_lexicon()`（命中即 `_apply`，按 `lexicon_id` 走 `bump_lexicon`）、`invalidate()` 同时清词库缓存；`_apply` 兼容无规则 id 的词库处置（处置记录 `rule_id` 为 NULL）。
+- `qqbot/panel/service.py` / `http.py`：`GET /panel/api/lexicon`（配置 + 统计 + 词条）、`POST /panel/api/lexicon/import`、`/lexicon/settings`、`/lexicon/toggle`、`/lexicon/delete`；参数非法一律 400，写操作进审计。
+- 前端 `web/panel/js/views/rules.js`：词库面板 + `loadLexicon()` / `saveLexicon()` / `importLexicon()` / `toggleLexicon()` / `delLexicon()`。
+- 测试：`smoke.check_lexicon`（解析去重 / 2000 上限 / 大小写不敏感入库 / 命中处置与计数 / 停用与总开关 / 角色范围 / 删除）；`panel_http` 新增 8 组断言（导入去重、列表顺序、启停统计、配置保存与非法动作 400、空导入 400、删除）；`layers` 登记 `lexicon` 为 L0。
+- 版本 1.32.0 → 1.32.1，资源版本 `20261230b`。

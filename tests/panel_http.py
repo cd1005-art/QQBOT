@@ -288,6 +288,53 @@ def main() -> int:
         assert st == 200 and j["data"]["hit"] is True, (st, j)
         assert fake.calls[-1] == ("group_info", "G1") or True
 
+        # 规则「试一试」完整预演：建一条全天 + 一条夜间 + 一条仅管理员
+        import time as _pt
+        import datetime as _pdt
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "预演全天", "match_type": "contains", "pattern": "加微信",
+            "action": "mute", "minutes": 30, "role_scope": "all"}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "预演夜间", "match_type": "contains", "pattern": "加微信",
+            "action": "recall", "role_scope": "member",
+            "active_hours": {"start": "23:00", "end": "07:00"}}, cookie=cookie)
+        assert st == 200, (st, j)
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "预演管理员", "match_type": "contains", "pattern": "加微信",
+            "action": "warn", "role_scope": "admin"}, cookie=cookie)
+        assert st == 200, (st, j)
+        # 时段非法 → 400
+        st, j, _ = call("POST", "/panel/api/rules", {
+            "name": "时段坏", "match_type": "contains", "pattern": "x",
+            "action": "recall", "active_hours": {"start": "09:00"}}, cookie=cookie)
+        assert st == 400 and "不完整" in j["error"], (st, j)
+
+        noon = int(_pdt.datetime(2026, 12, 31, 4, 0, tzinfo=_pdt.timezone.utc).timestamp())
+        night = int(_pdt.datetime(2026, 12, 30, 15, 30, tzinfo=_pdt.timezone.utc).timestamp())
+        # 顶层 hit 只针对表单当前填写的 pattern（此处未传 → False）；
+        # 预演结果看全部启用规则，两者语义不同，分别断言
+        st, j, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": noon, "group": "G1"}, cookie=cookie)
+        assert st == 200 and j["data"]["hit"] is False, (st, j)
+        pv = {x["name"]: x for x in j["data"]["rules"]}
+        assert pv["预演全天"]["matched"] is True
+        assert pv["预演夜间"]["matched"] is False and "时段" in pv["预演夜间"]["skip_reason"]
+        assert pv["预演管理员"]["matched"] is False and "角色" in pv["预演管理员"]["skip_reason"]
+        assert isinstance(j["data"]["dry_run"], bool), (st, j)
+        st, j, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": night, "group": "G1"}, cookie=cookie)
+        pv2 = {x["name"]: x for x in j["data"]["rules"]}
+        assert pv2["预演夜间"]["matched"] is True, "夜间时段应命中"
+        # 空文本 / 超长 → 400
+        st, j, _ = call("POST", "/panel/api/rules/test", {"text": "  "}, cookie=cookie)
+        assert st == 400, (st, j)
+        st, j, _ = call("POST", "/panel/api/rules/test", {"text": "x" * 2001}, cookie=cookie)
+        assert st == 400, (st, j)
+        # 预演是只读的：不产生处置记录、不调平台写接口
+        assert not any(c[0] in ("mute_member", "recall_message", "unmute_member") for c in fake.calls)
+        _ = _pt
+
         # 违禁词词库：导入去重 → 列表 → 启停 → 配置校验 → 删除
         st, j, _ = call("POST", "/panel/api/lexicon/import", {
             "text": "加微信\n刷单返现, 加微信", "category": "ads"}, cookie=cookie)

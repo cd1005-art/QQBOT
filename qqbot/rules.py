@@ -174,6 +174,9 @@ class Engine:
             scope = rule.get("groups_obj") or []
             if scope and group not in scope:
                 continue
+            # 生效时段：不在时段内的规则本轮跳过（配置为空 = 全天）
+            if not matching.active_in_window(rule.get("active_hours")):
+                continue
             role_scope = (rule.get("params_obj") or {}).get("role_scope") or "all"
             if not self.role_allowed(role, role_scope):
                 continue

@@ -26,11 +26,45 @@ from ..imagegen import ImageGenClient
 from ..lexicon import CATEGORIES, parse_import
 from ..llm import LLMClient
 from ..scheduler import CronError, next_after, parse as cron_parse
+from ..matching import active_in_window, matches as matching_matches, normalize_hours
+from ..rules import Engine as RuleEngine
 from ..star import StarService
 from ..store import Store
 from ..wordcloud import word_freq
 
 SESSION_TTL = 12 * 3600
+
+
+def _role_ok(role: str, scope: str) -> bool:
+    """角色判定直接复用规则引擎的实现，避免面板预演与线上引擎口径分叉。"""
+    return RuleEngine.role_allowed(role, scope)
+
+
+def _active_hours_json(body: dict) -> str:
+    """校验并序列化规则的生效时段。
+
+    接受 {"all": true} 或 {"start":"23:00","end":"07:00","days":[...],"tz":"..."}。
+    非法输入抛 ValueError（面板要告诉管理员哪里写错了），空输入返回 ""（全天）。
+    """
+    raw = body.get("active_hours")
+    if raw in (None, "", {}, {"all": True}, {"all": "true"}):
+        return ""
+    if not isinstance(raw, dict):
+        raise ValueError("生效时段格式不正确")
+    if raw.get("all") is True or str(raw.get("all")).lower() in ("true", "1", "on"):
+        return ""
+    days = raw.get("days")
+    if days is not None and not isinstance(days, list):
+        raise ValueError("生效日必须是数组")
+    cfg = normalize_hours(raw)
+    if not cfg["valid"]:
+        raise ValueError("生效时段不完整：起始与结束时间都要填，格式 HH:MM")
+    if not cfg["enabled"]:
+        # 起止相同或只填一端 → 按全天理解，避免存下一个永不生效的配置
+        return ""
+    return json.dumps({"start": raw.get("start"), "end": raw.get("end"),
+                       "days": cfg["days"], "tz": cfg.get("tz") or "Asia/Shanghai"},
+                      ensure_ascii=False)
 
 
 class SetupWriteError(RuntimeError):
@@ -431,6 +465,61 @@ class PanelService:
             self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
             return {"ok": True, "activated": activated, "restart_required": not activated}
 
+    def preview_rules(self, body: dict) -> dict:
+        """规则「试一试」：用一段文本预演所有启用规则，说明谁会命中、会做什么。
+
+        与引擎同源的判定顺序（群范围 → 生效时段 → 角色 → 匹配），
+        但不执行任何动作、不写处置记录，纯只读。
+        """
+        text = str(body.get("text") or "")
+        if not text.strip():
+            raise ValueError("请填写要测试的文本")
+        if len(text) > 2000:
+            raise ValueError("测试文本不超过 2000 字")
+        role = str(body.get("role") or "")
+        group = str(body.get("group") or "")
+        try:
+            at = float(body.get("at") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("at 必须是时间戳") from None
+        now_ts = at or time.time()
+
+        rules = []
+        hit_count = 0
+        for r in self.store.list_rules(enabled_only=True):
+            d = dict(r)
+            try:
+                params = json.loads(d.get("params") or "{}")
+            except json.JSONDecodeError:
+                params = {}
+            try:
+                scope = json.loads(d.get("groups") or "[]")
+            except json.JSONDecodeError:
+                scope = []
+            item = {"id": d["id"], "name": d.get("name") or "",
+                    "action": d.get("action") or "", "minutes": params.get("minutes"),
+                    "role_scope": params.get("role_scope") or "all",
+                    "groups_count": len(scope), "matched": False, "skip_reason": ""}
+            if scope and group and group not in scope:
+                item["skip_reason"] = "该规则未勾选当前测试群"
+            elif scope and not group:
+                item["skip_reason"] = ""  # 未指定群时不按群范围过滤，只提示
+            elif not active_in_window(d.get("active_hours"), now_ts):
+                item["skip_reason"] = "当前不在规则生效时段内"
+            elif not _role_ok(role, item["role_scope"]):
+                item["skip_reason"] = "当前测试角色不适用该规则"
+            elif not matching_matches({"match_type": d.get("match_type"),
+                                       "pattern": d.get("pattern")}, text):
+                item["skip_reason"] = "文本未命中匹配内容"
+            else:
+                item["matched"] = True
+                hit_count += 1
+            item["active_hours"] = normalize_hours(d.get("active_hours"))
+            rules.append(item)
+        return {"text_len": len(text), "role": role, "group": group,
+                "at": int(now_ts), "dry_run": bool(self.cfg.dry_run),
+                "hit_count": hit_count, "total": len(rules), "rules": rules}
+
     def create_rule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()
         match_type = body.get("match_type") or "contains"
@@ -464,7 +553,8 @@ class PanelService:
         rid = self.store.add_rule(name, match_type, pattern, action,
                                   json.dumps({"minutes": minutes, "reply": reply,
                                               "role_scope": role_scope}, ensure_ascii=False),
-                                  json.dumps(groups, ensure_ascii=False))
+                                  json.dumps(groups, ensure_ascii=False),
+                                  active_hours=_active_hours_json(body))
         self.store.log_action("rule-add", None, str(rid), json.dumps(body, ensure_ascii=False), True, "created")
         return {"id": rid}
 
@@ -486,8 +576,9 @@ class PanelService:
             raise ValueError("名称与匹配内容必填")
         if match_type not in ("contains", "regex"):
             raise ValueError("match_type 只能是 contains 或 regex")
-        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply"):
-            raise ValueError("动作不合法")
+        if action not in ("recall", "mute", "recall_mute", "reply", "recall_reply",
+                          "warn", "recall_warn"):
+            raise ValueError("action 只能是 recall / mute / recall_mute / reply / recall_reply / warn / recall_warn")
         if action in ("reply", "recall_reply") and not reply:
             raise ValueError("回复类规则必须填写回复内容")
         if len(reply) > 400:
@@ -504,7 +595,8 @@ class PanelService:
         self.store.update_rule(rid, name, match_type, pattern, action,
                                json.dumps({"minutes": minutes, "reply": reply,
                                            "role_scope": role_scope}, ensure_ascii=False),
-                               json.dumps(groups, ensure_ascii=False))
+                               json.dumps(groups, ensure_ascii=False),
+                               active_hours=_active_hours_json(body))
         self.store.log_action("rule-update", None, str(rid),
                               json.dumps(body, ensure_ascii=False), True, "updated")
         return {"id": rid}

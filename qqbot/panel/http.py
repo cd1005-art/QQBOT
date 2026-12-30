@@ -514,7 +514,16 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
                 return
-            self._json({"ok": True, "data": {"hit": hit}})
+            # 新增：完整预演（哪条规则命中、会执行什么、是否被时段/角色/群范围挡掉）
+            try:
+                preview = p.preview_rules(body)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
+                return
+            self._json({"ok": True, "data": {"hit": hit, **preview}})
             return
 
         if path == "/panel/api/lexicon/import":

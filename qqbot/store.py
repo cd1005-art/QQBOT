@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS rules (
     action      TEXT NOT NULL,              -- recall | mute | recall_mute
     params      TEXT NOT NULL DEFAULT '{}', -- {"minutes": 10}
     groups      TEXT NOT NULL DEFAULT '[]', -- 空数组 = 全部群
+    active_hours TEXT NOT NULL DEFAULT '',  -- {"start":"23:00","end":"07:00","days":[0-6],"tz":"Asia/Shanghai"}；空 = 全天
     enabled     INTEGER NOT NULL DEFAULT 1,
     hits        INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
@@ -279,6 +280,9 @@ class Store:
             if "scene" not in ccols:
                 conn.execute("ALTER TABLE chat_history ADD COLUMN scene TEXT")
             dcols = [r["name"] for r in conn.execute("PRAGMA table_info(disposals)").fetchall()]
+            rcols = [r["name"] for r in conn.execute("PRAGMA table_info(rules)").fetchall()]
+            if "active_hours" not in rcols:
+                conn.execute("ALTER TABLE rules ADD COLUMN active_hours TEXT NOT NULL DEFAULT ''")
             if "mistaken" not in dcols:
                 conn.execute("ALTER TABLE disposals ADD COLUMN mistaken INTEGER NOT NULL DEFAULT 0")
             if "mistaken_at" not in dcols:
@@ -468,21 +472,23 @@ class Store:
             return conn.execute(sql).fetchall()
 
     def add_rule(self, name: str, match_type: str, pattern: str, action: str,
-                 params: str = "{}", groups: str = "[]", enabled: bool = True) -> int:
+                 params: str = "{}", groups: str = "[]", enabled: bool = True,
+                 active_hours: str = "") -> int:
         with self._conn() as conn:
             cur = conn.execute(
-                "INSERT INTO rules(name, match_type, pattern, action, params, groups, enabled, created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (name, match_type, pattern, action, params, groups, int(enabled), int(time.time())))
+                "INSERT INTO rules(name, match_type, pattern, action, params, groups, active_hours, "
+                "enabled, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (name, match_type, pattern, action, params, groups, active_hours or "",
+                 int(enabled), int(time.time())))
             return int(cur.lastrowid)
 
     def update_rule(self, rule_id: int, name: str, match_type: str, pattern: str,
-                    action: str, params: str, groups: str):
+                    action: str, params: str, groups: str, active_hours: str = ""):
         with self._conn() as conn:
             conn.execute(
-                "UPDATE rules SET name=?, match_type=?, pattern=?, action=?, params=?, groups=? "
-                "WHERE id=?",
-                (name, match_type, pattern, action, params, groups, rule_id))
+                "UPDATE rules SET name=?, match_type=?, pattern=?, action=?, params=?, groups=?, "
+                "active_hours=? WHERE id=?",
+                (name, match_type, pattern, action, params, groups, active_hours or "", rule_id))
 
     def set_rule_enabled(self, rule_id: int, enabled: bool):
         with self._conn() as conn:

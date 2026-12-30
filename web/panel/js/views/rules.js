@@ -1,6 +1,9 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261230g";
-import { disposalTable } from "./groups.js?v=20261230g";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261231a";
+import { disposalTable } from "./groups.js?v=20261231a";
+
+export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
+                      reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
 
 export async function viewRules() {
   $("#main").innerHTML = `<div class="topbar"><h1>规则</h1><span class="sp"></span>
@@ -189,11 +192,30 @@ export async function viewRules() {
       </div>
       <label class="field mt12 hide" id="rReplyWrap"><span>回复内容（被动回复，随原消息发出）</span>
         <textarea id="rReply" placeholder="例如：本群禁止发广告，请自重。"></textarea></label>
+      <div class="row mt12" style="align-items:flex-end">
+        <label class="field" style="margin:0;width:170px"><span>生效时段</span>
+          <select id="rHoursMode" onchange="syncHours()">
+            <option value="all">全天生效</option>
+            <option value="custom">仅指定时段</option>
+          </select></label>
+        <div id="rHoursWrap" class="row hide" style="gap:8px;align-items:flex-end;margin:0">
+          <label class="field" style="margin:0;width:104px"><span>开始</span>
+            <input id="rHoursStart" type="time" value="23:00" onchange="syncHours()"></label>
+          <label class="field" style="margin:0;width:104px"><span>结束</span>
+            <input id="rHoursEnd" type="time" value="07:00" onchange="syncHours()"></label>
+        </div>
+        <div class="hint" id="rHoursHint" style="font-size:11.5px;color:var(--muted);padding-bottom:6px"></div>
+      </div>
       <div class="mt12" style="font-size:12px;color:var(--sub);margin-bottom:6px">作用群（不勾选 = 全部群）</div>
       <div id="rGroups" class="row" style="gap:14px"></div>
       <div class="row mt12">
         <input id="rTestText" class="grow" placeholder="测试文本：粘贴一段话验证是否命中">
-        <button class="btn" onclick="testRule()">测试命中</button>
+        <label class="field" style="margin:0;width:132px"><span>以谁的身份测</span>
+          <select id="rTestRole">
+            <option value="member">普通成员</option>
+            <option value="admin">管理员/群主</option>
+          </select></label>
+        <button class="btn" onclick="testRule()">试一试</button>
         <button class="btn pri" id="ruleSaveBtn" onclick="saveRule()">保存规则</button>
         <button class="btn hide" id="ruleCancelBtn" onclick="cancelRuleEdit()">取消编辑</button>
       </div>
@@ -383,12 +405,59 @@ export function syncMinutes() {
 
 export function ruleGroups() { return $$(".rg:checked").map(x => x.value); }
 
+const DAY_TEXT = ["一", "二", "三", "四", "五", "六", "日"];
+
+export function syncHours() {
+  const mode = ($("#rHoursMode") || {}).value || "all";
+  const wrap = $("#rHoursWrap");
+  const hint = $("#rHoursHint");
+  if (wrap) wrap.classList.toggle("hide", mode !== "custom");
+  if (!hint) return;
+  if (mode !== "custom") { hint.textContent = ""; return; }
+  const s = ($("#rHoursStart") || {}).value || "";
+  const e = ($("#rHoursEnd") || {}).value || "";
+  if (!s || !e) { hint.textContent = "请填写开始与结束时间"; return; }
+  hint.textContent = s > e ? `跨零点：${s} 到次日 ${e}` : `当天 ${s} 到 ${e}`;
+}
+
+export function hoursPayload() {
+  const mode = ($("#rHoursMode") || {}).value || "all";
+  if (mode !== "custom") return { all: true };
+  return { start: ($("#rHoursStart") || {}).value || "",
+           end: ($("#rHoursEnd") || {}).value || "",
+           days: [0, 1, 2, 3, 4, 5, 6], tz: "Asia/Shanghai" };
+}
+
 export async function testRule() {
-  const j = await api("/panel/api/rules/test", { method: "POST", body: JSON.stringify({
-    match_type: $("#rType").value, pattern: $("#rPattern").value, text: $("#rTestText").value }) });
-  $("#rTestOut").innerHTML = j.ok
-    ? (j.data.hit ? '<span class="badge ok">命中</span>' : '<span class="badge">未命中</span>')
-    : `<span class="badge bad">${esc(j.error)}</span>`;
+  const text = $("#rTestText").value;
+  const body = { text, role: ($("#rTestRole") || {}).value || "member",
+                 match_type: $("#rType").value, pattern: $("#rPattern").value,
+                 active_hours: hoursPayload() };
+  const groups = ruleGroups();
+  if (groups.length === 1) body.group = groups[0];
+  const j = await api("/panel/api/rules/test", { method: "POST", body: JSON.stringify(body) });
+  const out = $("#rTestOut");
+  if (!j.ok) { out.innerHTML = `<span class="badge bad">${esc(j.error)}</span>`; return; }
+  const d = j.data || {};
+  if (!d.rules || !d.rules.length) {
+    out.innerHTML = j.data.hit ? '<span class="badge ok">当前填写内容会命中</span>'
+      : '<span class="badge">未命中</span>';
+    return;
+  }
+  const hit = d.rules.filter(r => r.matched);
+  const act = (r) => ACTION_TEXT[r.action] || r.action;
+  const lines = hit.length
+    ? hit.map(r => `<span class="badge ok">会命中：${esc(r.name)} → ${esc(act(r))}${
+        ["mute", "recall_mute"].includes(r.action) ? ` ${r.minutes || 10} 分钟` : ""}</span>`)
+        .join(" ")
+    : `<span class="badge">当前条件下没有规则会命中</span>`;
+  const skipped = d.rules.filter(r => !r.matched && r.skip_reason)
+    .map(r => `<div style="color:var(--muted);font-size:11.5px">· ${esc(r.name)}：${esc(r.skip_reason)}</div>`)
+    .join("");
+  out.innerHTML = `${lines}
+    <div style="margin-top:4px;font-size:11.5px;color:var(--muted)">
+      共 ${d.total} 条启用规则，${d.hit_count} 条会命中${d.dry_run ? "（当前为 dry_run，不会真的执行）" : ""}
+    </div>${skipped}`;
 }
 
 export function cancelRuleEdit() {
@@ -398,6 +467,11 @@ export function cancelRuleEdit() {
   $("#ruleCancelBtn").classList.add("hide");
   $("#ruleForm").classList.add("hide");
   ["rName", "rPattern", "rReply", "rTestText"].forEach(id => { const el = $("#" + id); if (el) el.value = ""; });
+  if ($("#rHoursMode")) $("#rHoursMode").value = "all";
+  if ($("#rHoursStart")) $("#rHoursStart").value = "23:00";
+  if ($("#rHoursEnd")) $("#rHoursEnd").value = "07:00";
+  syncHours();
+  const out = $("#rTestOut"); if (out) out.innerHTML = "";
 }
 
 export async function editRule(id) {
@@ -420,6 +494,15 @@ export async function editRule(id) {
   $("#rMinutes").value = params.minutes || 10;
   $("#rReply").value = params.reply || "";
   $("#rRole").value = params.role_scope || "all";
+  // 生效时段回填：有配置即「仅指定时段」
+  const hours = safeJson(rule.active_hours, null);
+  const mode = (hours && hours.start && hours.end) ? "custom" : "all";
+  $("#rHoursMode").value = mode;
+  if (mode === "custom") {
+    $("#rHoursStart").value = hours.start;
+    $("#rHoursEnd").value = hours.end;
+  }
+  syncHours();
   syncMinutes();
   $$(".rg").forEach(box => { box.checked = groups.includes(box.value); });
   $("#ruleForm").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -430,7 +513,8 @@ export async function saveRule() {
     pattern: $("#rPattern").value.trim(), action: $("#rAction").value,
     minutes: parseInt($("#rMinutes").value || "10", 10),
     reply: $("#rReply").value.trim(), groups: ruleGroups(),
-    role_scope: ($("#rRole") || {}).value || "all" };
+    role_scope: ($("#rRole") || {}).value || "all",
+    active_hours: hoursPayload() };
   const editing = state.editingRule;
   if (editing) body.id = editing;
   const j = await api(editing ? "/panel/api/rules/update" : "/panel/api/rules",
@@ -442,8 +526,12 @@ export async function saveRule() {
   } else toast(j.error || "保存失败", "bad");
 }
 
-export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
-                      reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
+export function hoursTag(raw) {
+  const h = safeJson(raw, null);
+  if (!h || !h.start || !h.end) return "";
+  const cross = h.start > h.end;
+  return ` <span class="badge info" title="仅在 ${h.start}~${h.end}${cross ? "（跨零点）" : ""} 生效">${h.start}~${h.end}</span>`;
+}
 
 export async function loadRules() {
   const j = await api("/panel/api/rules");
@@ -463,7 +551,7 @@ export async function loadRules() {
         <td style="white-space:nowrap">${r.match_type === "regex" ? "正则" : "包含"}</td>
         <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.pattern)}">${esc(r.pattern)}</td>
         <td style="white-space:nowrap">${ACTION_TEXT[r.action] || esc(r.action)}${["mute", "recall_mute"].includes(r.action) ? `<span class="muted" style="font-size:11px"> ${params.minutes || 10}m</span>` : ""}${["reply", "recall_reply"].includes(r.action) ? `<div class="muted" style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">“${esc(params.reply || "")}”</div>` : ""}</td>
-        <td style="color:var(--muted);font-size:12px;white-space:nowrap">${groups.length ? groups.length + " 个群" : "全部"}${params.role_scope === "member" ? ' <span class="badge info">仅普通成员</span>' : params.role_scope === "admin" ? ' <span class="badge info">仅管理员</span>' : ""}</td>
+        <td style="color:var(--muted);font-size:12px;white-space:nowrap">${groups.length ? groups.length + " 个群" : "全部"}${params.role_scope === "member" ? ' <span class="badge info">仅普通成员</span>' : params.role_scope === "admin" ? ' <span class="badge info">仅管理员</span>' : ""}${hoursTag(r.active_hours)}</td>
         <td class="num" style="white-space:nowrap">${r.hits}</td>
         <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
         <td style="white-space:nowrap"><button class="btn sm" onclick="editRule(${r.id})">编辑</button>

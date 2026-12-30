@@ -2489,6 +2489,129 @@ def check_lexicon(store: Store):
     return "违禁词词库 通过（解析去重 / 入库 / 命中处置 / 停用与总开关 / 角色范围 / 删除）"
 
 
+def check_rule_hours():
+    """规则生效时段：跨零点、工作日/周末、非法输入降级、时区回落。"""
+    import datetime as _dt
+    from qqbot.matching import active_in_window, normalize_hours, tz_offset
+
+    def ts(y, mo, d, h, mi):
+        # UTC 时间戳；北京时间 = UTC + 8
+        return _dt.datetime(y, mo, d, h, mi, tzinfo=_dt.timezone.utc).timestamp()
+
+    night = '{"start":"23:00","end":"07:00","days":[0,1,2,3,4,5,6],"tz":"Asia/Shanghai"}'
+    # 北京 23:30（UTC 15:30，周三）/ 北京 06:30（UTC 前一日 22:30）应命中
+    assert active_in_window(night, ts(2026, 12, 30, 15, 30)) is True
+    assert active_in_window(night, ts(2026, 12, 30, 22, 30)) is True
+    # 北京 12:00 不应命中
+    assert active_in_window(night, ts(2026, 12, 31, 4, 0)) is False
+    # 边界：07:00 恰好不在窗口内（end 为开区间）
+    assert active_in_window(night, ts(2026, 12, 30, 23, 0)) is False
+    assert active_in_window(night, ts(2026, 12, 30, 22, 59)) is True
+
+    # 仅工作日 09:00~18:00
+    wd = '{"start":"09:00","end":"18:00","days":[0,1,2,3,4]}'
+    assert active_in_window(wd, ts(2026, 12, 31, 1, 0)) is True    # 北京 09:00 周四
+    assert active_in_window(wd, ts(2027, 1, 2, 1, 0)) is False     # 北京 09:00 周六
+
+    # 未配置 / 非法 / 只填一端 / 起止相同 → 一律按全天，绝不静默停摆
+    for raw in ("", None, "{}", "{bad json", '{"start":"09:00"}',
+                '{"start":"09:00","end":"09:00"}', '["x"]', 123):
+        assert active_in_window(raw, ts(2026, 12, 31, 4, 0)) is True, raw
+
+    # 时区：未知回落 +08:00；东京 +09:00 让同一 UTC 时刻落在不同结果
+    assert tz_offset("Mars/Olympus") == 8 * 3600
+    assert tz_offset("Asia/Tokyo") == 9 * 3600
+    tk = '{"start":"12:00","end":"13:00","tz":"Asia/Tokyo"}'
+    # UTC 03:00 → 北京 11:00（不在窗口）/ 东京 12:00（在窗口）
+    at = ts(2026, 12, 31, 3, 0)
+    assert active_in_window(tk, at) is True
+    assert active_in_window('{"start":"12:00","end":"13:00","tz":"Asia/Shanghai"}', at) is False
+
+    # 规范化：脏数据不抛错
+    c = normalize_hours('{"start":"7:30","end":"07:31","days":[0,0,7,"x"],"tz":"bad"}')
+    assert c["days"] == [0], c["days"]
+    assert c["tz"] == "bad" and c["enabled"] is True
+    return "规则生效时段 通过（跨零点 / 边界 / 工作日 / 非法降级 / 时区）"
+
+
+def check_rule_preview():
+    """规则试一试：预演返回命中与跳过原因，且与引擎判定同源。"""
+    import datetime as _dt
+    from qqbot.auth import TokenManager
+    from qqbot.panel.service import PanelService, _active_hours_json
+
+    class NoNet:
+        def request(self, *a, **k):
+            raise RuntimeError("no network")
+
+        def bot_self(self):
+            raise RuntimeError("no network")
+
+    # 时段入参校验
+    assert _active_hours_json({}) == ""
+    assert _active_hours_json({"active_hours": {"all": True}}) == ""
+    ok = _active_hours_json({"active_hours": {"start": "23:00", "end": "07:00", "days": [0, 1]}})
+    assert "23:00" in ok and '"days": [0, 1]' in ok, ok
+    for bad, why in [({"active_hours": "x"}, "格式"),
+                     ({"active_hours": {"start": "09:00"}}, "不完整"),
+                     ({"active_hours": {"days": "abc"}}, "数组"),
+                     ({"active_hours": {"start": "25:00", "end": "07:00"}}, "不完整")]:
+        try:
+            _active_hours_json(bad)
+            raise AssertionError(f"未拦截: {why}")
+        except ValueError:
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "t.db")
+        cfg = Config(app_id="x", app_secret="y", dry_run=False, llm_enabled=False)
+        svc = PanelService(cfg, store, TokenManager("x", "y"), NoNet())
+        svc.create_rule({"name": "广告全天", "match_type": "contains", "pattern": "加微信",
+                         "action": "mute", "minutes": 30, "role_scope": "all"})
+        svc.create_rule({"name": "夜间严管", "match_type": "contains", "pattern": "加微信",
+                         "action": "recall", "role_scope": "member",
+                         "active_hours": {"start": "23:00", "end": "07:00"}})
+        svc.create_rule({"name": "仅管理员", "match_type": "contains", "pattern": "加微信",
+                         "action": "warn", "role_scope": "admin"})
+        svc.create_rule({"name": "别的群", "match_type": "contains", "pattern": "加微信",
+                         "action": "recall", "groups": ["G-OTHER"]})
+        # 编辑动作白名单：warn / recall_warn 必须能保存（此前 update 漏了）
+        wid = next(r["id"] for r in store.list_rules(True) if r["name"] == "广告全天")
+        svc.update_rule({"id": wid, "name": "改成警告", "match_type": "contains",
+                         "pattern": "加微信", "action": "recall_warn", "minutes": 10})
+        assert next(r for r in store.list_rules(True) if r["id"] == wid)["action"] == "recall_warn"
+
+        def ts(y, mo, d, h, mi):
+            return _dt.datetime(y, mo, d, h, mi, tzinfo=_dt.timezone.utc).timestamp()
+
+        noon = ts(2026, 12, 31, 4, 0)     # 北京 12:00 周四
+        night = ts(2026, 12, 30, 15, 30)  # 北京 23:30 周三
+
+        r = svc.preview_rules({"text": "来加微信", "role": "member", "at": noon, "group": "G1"})
+        by = {x["name"]: x for x in r["rules"]}
+        assert by["改成警告"]["matched"] is True
+        assert by["改成警告"]["action"] == "recall_warn"
+        assert by["夜间严管"]["matched"] is False and "时段" in by["夜间严管"]["skip_reason"]
+        assert by["仅管理员"]["matched"] is False and "角色" in by["仅管理员"]["skip_reason"]
+        assert by["别的群"]["matched"] is False and "测试群" in by["别的群"]["skip_reason"]
+        assert r["hit_count"] == 1 and r["total"] == 4 and r["dry_run"] is False
+
+        r2 = svc.preview_rules({"text": "来加微信", "role": "member", "at": night, "group": "G1"})
+        by2 = {x["name"]: x for x in r2["rules"]}
+        assert by2["夜间严管"]["matched"] is True and by2["改成警告"]["matched"] is True
+        assert r2["hit_count"] == 2
+
+        # 空文本 / 超长 / 非法 at → 明确报错
+        for bad, why in [({"text": "   "}, "请填写"), ({"text": "x" * 2001}, "2000"),
+                         ({"text": "x", "at": "abc"}, "时间戳")]:
+            try:
+                svc.preview_rules(bad)
+                raise AssertionError(f"未拦截: {why}")
+            except ValueError:
+                pass
+    return "规则试一试 通过（命中 / 时段 / 角色 / 群范围 / 入参校验 / warn 动作可编辑）"
+
+
 def main() -> int:
     msg1 = check_signature()
     msg_cron = check_cron()
@@ -2520,6 +2643,8 @@ def main() -> int:
         msg_ck = check_insights_and_checkin(store)
         msg_ap = check_appeal(store)
         msg_lex = check_lexicon(store)
+        msg_rh = check_rule_hours()
+        msg_rp = check_rule_preview()
     print(msg1)
     print(msg2)
     print(msg3)
@@ -2548,6 +2673,8 @@ def main() -> int:
     print(msg_ck)
     print(msg_ap)
     print(msg_lex)
+    print(msg_rh)
+    print(msg_rp)
     print(check_send_at())
     print(check_c2c_queue())
     print(check_verdict())

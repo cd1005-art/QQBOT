@@ -761,4 +761,4 @@ keep_local = false      # 是否同时落盘一份
 - `qqbot/panel/http.py`：`GET /panel/api/appeals`、`POST /panel/api/appeals/handle`（403 dry_run / 400 参数 / 400 平台错误）。
 - 前端 `web/panel/js/views/reviews.js`：`RV_TABS` 增至 3 个（待复核 / 全部告警 / 申诉），新增 `loadAppeals()`、`appealAccept()`、`appealReject()`（弹窗填理由）、`appealIgnore()`、`appealActionLabel()`；`panel_browser` 页签断言改为 3 个且含 `appeals`。
 - 测试：`smoke.check_appeal`（解析 8 例 / 可申诉判定 15 例 / 入库 / 去重 / 7 天窗期 / 空理由提示 / 防刷只计受理 / 未受理不占配额 / dry_run 不回执）；`panel_http` 新增 12 组断言（列表、黑名单撤销、禁言解禁、重复处理 400、驳回必填理由、非法 op、不存在 id、status 校验、dry_run 403 且申诉保持 open、申诉不经普通复核）；`layers` 登记 `appeal` 为 L3（此前未登记会被静默跳过，契约形同虚设）。
-- 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。
+- 并发修复（提交 `9a7797b`）：通过申诉改为「原子认领 → 撤销 → 结案」（`claim_appeal` / `finish_claimed_appeal` / `release_appeal`），两人同时点「通过」只执行一次撤销；原处置已回滚时直接结案；`kick` 类通过时明确提示不可恢复；修 accept 分支残留变量名 `status` 的 NameError。\n- 版本 1.31.10 → 1.32.0，资源版本 `20261230a`。

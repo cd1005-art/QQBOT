@@ -263,7 +263,8 @@ class _Handler(BaseHTTPRequestHandler):
                     qs.get("status", ["open"])[0], min(int(qs.get("limit", ["50"])[0]), 200),
                     qs.get("group", [""])[0])
                 self._json({"ok": True, "data": res["rows"],
-                            "open_count": res["open_count"]})
+                            "open_count": res["open_count"],
+                            "enabled": res["enabled"]})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
                 n = int(qs.get("limit", ["50"])[0])

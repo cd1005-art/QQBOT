@@ -188,7 +188,9 @@ export async function loadAppeals() {
   refreshAppealBadge(Number(j.open_count) || 0);
   const rows = j.data || [];
   if (!rows.length) {
-    box.innerHTML = empty("暂无申诉", "处罚申诉功能当前未启用（群内 /申诉 不会响应）。启用后，被处罚成员可通过「/申诉 理由」发起，管理员在此审批");
+    box.innerHTML = j.enabled === false
+      ? empty("处罚申诉未启用", "该功能当前未开放，群内 /申诉 不会响应；启用后管理员可在此审批成员申诉")
+      : empty("暂无申诉", "被处罚的成员在群里 @机器人 发送「/申诉 理由」后会出现在这里，通过即自动撤销原处罚");
     return;
   }
   box.innerHTML = `<table><thead><tr>

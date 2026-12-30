@@ -32,6 +32,14 @@ LEADING_AT = re.compile(r"^\s*@\S+\s*")
 # 「/申诉」「／申诉」「申诉 xxx」；单独的“申诉一下”不带理由也算指令
 APPEAL_RE = re.compile(r"^\s*(?:[/／]\s*申诉|申诉(?=[\s@<:：]|$))\s*[:：,，]?\s*(.*)$", re.S)
 MIN_APPEAL_INTERVAL = 10  # 秒，同一成员防刷
+
+# 功能开关的「开」值：只有 0 / false / 空 视为关闭，其余一律视为开启。
+# 引擎、面板与列表接口共用这一份判定，避免同一 kv 出现语义分叉。
+def feature_on(value: str | None) -> bool:
+    return str(value if value is not None else "").strip().lower() not in (
+        "0", "false", "off", "no", "")
+
+
 APPEALABLE_WINDOW = 7 * 86400  # 只允许申诉最近 7 天内的处置
 MAX_REASON = 200
 MAX_CANDIDATES = 5  # 窗口内最多查最近几条处置，逐条按 appealable 过滤
@@ -117,7 +125,7 @@ class AppealEngine:
         if now - self._enabled_at < 5:
             return self._enabled
         self._enabled_at = now
-        self._enabled = self.store.get_kv("appeal_enabled", "0") not in ("0", "false", "False", "")
+        self._enabled = feature_on(self.store.get_kv("appeal_enabled", "0"))
         return self._enabled
 
     def start(self):
@@ -185,6 +193,9 @@ class AppealEngine:
         member = author.get("member_openid") or author.get("id") or ""
         message_id = data.get("id") or ""
         content = data.get("content") or ""
+        # 功能关闭时不受理：即使被直接调用也不入库，保证「默认关闭」是真的关闭
+        if not self.enabled():
+            return
         if not group or not member or author.get("bot"):
             return
         reason = parse_appeal_command(content)

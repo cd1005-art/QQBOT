@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .. import cfgedit
 from ..actions import guard_group_action, run_group_action, run_strategy_action
-from ..appeal import notify_appeal_result
+from ..appeal import feature_on, notify_appeal_result
 from ..api import ApiError, QQOpenAPI, friendly_error
 from ..auth import AuthError, TokenManager
 from ..config import Config
@@ -1341,7 +1341,8 @@ class PanelService:
         rows = self.store.list_appeals("" if st in ("", "all") else st,
                                        limit, group or None)
         return {"rows": [dict(r) for r in rows],
-                "open_count": self.store.count_open_appeals()}
+                "open_count": self.store.count_open_appeals(),
+                "enabled": feature_on(self.store.get_kv("appeal_enabled", "0"))}
 
     def _appeal_result_notify(self, g: str, m: str, status: str, note: str = "", detail: str = ""):
         """申诉处理结果回执给当事人：失败只记审计，不影响结案。
@@ -1399,8 +1400,8 @@ class PanelService:
         通过时复用 disposal_revert（解禁、移出黑名单、标记误判），受 dry_run 与群白名单约束。
         功能开关关闭时直接拒绝：审批链路存在平台侧未闭环风险，重构完成前不对外开放。
         """
-        if self.store.get_kv("appeal_enabled", "0") in ("0", "false", "False", ""):
-            raise ValueError("处罚申诉功能尚未启用（设置 → 功能 中开启后才可使用）")
+        if not feature_on(self.store.get_kv("appeal_enabled", "0")):
+            raise ValueError("处罚申诉功能当前未开放，面板暂未提供开关；如需启用请联系部署者")
         try:
             aid = int(body.get("id") or 0)
         except (TypeError, ValueError):

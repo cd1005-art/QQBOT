@@ -2246,6 +2246,12 @@ def check_appeal(store: Store):
     _eng_off._enabled_at = 0.0
     assert _eng_off.enabled() is False
     assert _eng_off.is_command("/申诉 我没错") is False
+    # submit() 关闭时不入队（公开接口断言，不依赖私有缓存字段）
+    _eng_off.submit({"group_openid": "G-OFF", "author": {"member_openid": "M-OFF"},
+                     "id": "MSG-OFF", "content": "/申诉 关闭态"})
+    assert _eng_off.q.qsize() == 0, "功能关闭时 submit 不应入队"
+    assert _eng_off.handle({"group_openid": "G-OFF", "author": {"member_openid": "M-OFF"},
+                            "id": "MSG-OFF2", "content": "/申诉 关闭态"}) is None
     store.set_kv("appeal_enabled", "1")
     _eng_off._enabled_at = 0.0
     assert _eng_off.enabled() is True

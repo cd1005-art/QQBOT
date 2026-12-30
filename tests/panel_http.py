@@ -529,9 +529,14 @@ def main() -> int:
         # ---------------- 申诉审批 ----------------
         # 功能开关默认关闭：未启用时审批接口必须明确拒绝（避免半成品外露）
         st, j, _ = call("POST", "/panel/api/appeals/handle", {"id": 1, "op": "ignore"}, cookie=cookie)
-        assert st == 400 and "尚未启用" in j["error"], (st, j)
+        assert st == 400 and "未开放" in j["error"], (st, j)
+        # 列表接口如实返回 enabled=false，供前端区分「未启用」与「暂无申诉」
+        st, j, _ = call("GET", "/panel/api/appeals?status=all", cookie=cookie)
+        assert st == 200 and j.get("enabled") is False, (st, j)
         store.set_kv("appeal_enabled", "1")
         httpd.panel.store = store
+        st, j, _ = call("GET", "/panel/api/appeals?status=all", cookie=cookie)
+        assert st == 200 and j.get("enabled") is True, (st, j)
         # 造一条拉黑处置 + 一条禁言处置，并各建一条申诉
         store.log_disposal(None, "G1", "M1", None, "blacklist-add", True, "广告")
         did_bl = store.recent_disposals(1)[0]["id"]

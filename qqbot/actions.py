@@ -105,7 +105,7 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
         try:
             st, data = api.send_message(g, text, p.get("message_id"))
         except ApiError as exc:
-            if exc.code == 40034105:
+            if exc.has_code(40034105):
                 raise ValueError("该群未开启「允许机器人主动在群聊内发言」，"
                                  "请到手机 QQ 群设置里打开后再试") from None
             raise
@@ -119,9 +119,9 @@ def run_group_action(cfg: Config, store: Store, api: QQOpenAPI,
         try:
             st, data = api.send_message(g, content)
         except ApiError as exc:
-            if exc.code == 40034105:
+            if exc.has_code(40034105):
                 raise ValueError("该群未开启「允许机器人主动在群聊内发言」，请先到群设置打开") from None
-            if exc.code == 40034142:
+            if exc.has_code(40034142):
                 raise ValueError("该群今日 @全体成员 配额已用完（每群每天 1 次），明天再试") from None
             raise
         store.log_action("at-all", g, None, json.dumps({"content": content}, ensure_ascii=False),

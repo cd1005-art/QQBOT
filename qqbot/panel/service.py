@@ -728,7 +728,7 @@ class PanelService:
             _, data = self.api.group_members(g, cursor)
             return data or {}
         except ApiError as exc:
-            if exc.code != ERR_NO_PERMISSION:
+            if not exc.has_code(ERR_NO_PERMISSION):
                 raise
             rows = [dict(r) for r in self.store.recent_active_members(g, hours=24, limit=30)]
             return {"members": rows, "next_cursor": "", "fallback": True,

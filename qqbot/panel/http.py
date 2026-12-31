@@ -492,15 +492,19 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/panel/api/rules/toggle":
             body = self._body()
-            p.store.set_rule_enabled(int(body.get("id") or 0), bool(body.get("enabled")))
-            self._json({"ok": True})
+            try:
+                self._json({"ok": True, "data": p.toggle_rule(
+                    int(body.get("id") or 0), bool(body.get("enabled")))})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/rules/delete":
             body = self._body()
-            p.store.delete_rule(int(body.get("id") or 0))
-            p.store.log_action("rule-del", None, str(body.get("id")), "{}", True, "deleted")
-            self._json({"ok": True})
+            try:
+                self._json({"ok": True, "data": p.delete_rule(int(body.get("id") or 0))})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/rules/test":
@@ -845,10 +849,11 @@ class _Server(ThreadingHTTPServer):
 
 
 def build_server(cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
-                 plugins=None, on_initialized=None) -> ThreadingHTTPServer:
+                 plugins=None, on_initialized=None, on_rules_changed=None) -> ThreadingHTTPServer:
     """构造面板服务（不启动），由主进程负责线程与关停。"""
     panel = PanelService(cfg, store, tokens, api, plugins=plugins,
-                         on_initialized=on_initialized)
+                         on_initialized=on_initialized,
+                         on_rules_changed=on_rules_changed)
     httpd = _Server((cfg.panel_host, cfg.panel_port), _Handler, panel)
     if not cfg.panel_password:
         print("[panel] 警告：未设置 panel.password，登录会被拒绝", flush=True)

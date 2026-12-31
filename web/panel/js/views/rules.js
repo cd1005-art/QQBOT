@@ -430,8 +430,9 @@ export function hoursPayload() {
 
 export async function testRule() {
   const text = $("#rTestText").value;
+  const pattern = ($("#rPattern") || {}).value || "";
   const body = { text, role: ($("#rTestRole") || {}).value || "member",
-                 match_type: $("#rType").value, pattern: $("#rPattern").value,
+                 match_type: $("#rType").value, pattern,
                  active_hours: hoursPayload() };
   const groups = ruleGroups();
   if (groups.length === 1) body.group = groups[0];
@@ -439,9 +440,19 @@ export async function testRule() {
   const out = $("#rTestOut");
   if (!j.ok) { out.innerHTML = `<span class="badge bad">${esc(j.error)}</span>`; return; }
   const d = j.data || {};
+  // 当前填写内容的命中结果：即使已有别的启用规则也必须显示，
+  // 否则管理员新建/修改规则时看不到自己写的匹配内容是否会命中
+  const draft = pattern.trim()
+    ? (d.hit ? '<span class="badge ok">当前填写的内容会命中</span>'
+             : '<span class="badge">当前填写的内容未命中</span>')
+    : "";
+  const notes = [];
+  if (d.group_auto_rules === false) notes.push("该群已关闭自动处置，线上不会执行任何规则");
+  if (d.whitelisted === true) notes.push("该成员在共享白名单中，线上会豁免全部规则");
+  const noteHtml = notes.length
+    ? `<div style="margin-top:4px"><span class="badge warn">${esc(notes.join("；"))}</span></div>` : "";
   if (!d.rules || !d.rules.length) {
-    out.innerHTML = j.data.hit ? '<span class="badge ok">当前填写内容会命中</span>'
-      : '<span class="badge">未命中</span>';
+    out.innerHTML = `${draft || '<span class="badge">暂无启用的规则可预演</span>'}${noteHtml}`;
     return;
   }
   const hit = d.rules.filter(r => r.matched);
@@ -454,10 +465,10 @@ export async function testRule() {
   const skipped = d.rules.filter(r => !r.matched && r.skip_reason)
     .map(r => `<div style="color:var(--muted);font-size:11.5px">· ${esc(r.name)}：${esc(r.skip_reason)}</div>`)
     .join("");
-  out.innerHTML = `${lines}
+  out.innerHTML = `${draft ? draft + " " : ""}${lines}
     <div style="margin-top:4px;font-size:11.5px;color:var(--muted)">
       共 ${d.total} 条启用规则，${d.hit_count} 条会命中${d.dry_run ? "（当前为 dry_run，不会真的执行）" : ""}
-    </div>${skipped}`;
+    </div>${noteHtml}${skipped}`;
 }
 
 export function cancelRuleEdit() {

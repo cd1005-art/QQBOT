@@ -14,7 +14,8 @@ L4 适配层         webhook.py          验签 + 入队 + 异步落库，不反
                   panel/http.py      HTTP 路由 / 登录限流 / Cookie / 请求体上限 / CSRF+Origin 校验 / 备份下载，不做业务
                   panel/service.py   面板业务（查询 / 策略 / 批量 / 备份清理 / 配置读写 / 初始化令牌 / 调 actions·star）
                       │
-L3 业务           rules.py            关键词自动处置（支持按成员角色生效）
+L3 业务           rules.py            关键词自动处置（支持按成员角色与生效时段）
+                  lexicon.py          违禁词词库（面板导入 / 命中通道）
                   moderation.py       图片审核 + 文本广告 AI 审核
                   batchaudit.py       整窗批量 AI 审核
                   chat.py             大模型对话（含限流兜底回复与管理员自然语言群管）
@@ -57,12 +58,14 @@ L0 纯函数 / 叶子  matching · textutil · llm · vision · imagegen · imag
 ## 3. 依赖方向（契约测试输出）
 
 ```
-L0: __init__ cfgedit imagegen imagepick imagesink linkpeek llm matching sign textutil vision
+L0: __init__ cfgedit imagegen imagepick imagesink lexicon linkpeek llm matching sign textutil vision wordcloud
 L1: auth config store
 L2: api        → auth config
 L3: actions    → api config ingest permissions store
+    appeal     → api config store
     batchaudit → api config llm store
     chat       → api config group_tools imagegen imagesink llm store vision
+    checkin    → api config store
     flood      → api config store
     group_tools→ actions api config store warnings
     ingest     → store textutil
@@ -71,16 +74,16 @@ L3: actions    → api config ingest permissions store
     permissions→ api
     plugins    → api config ingest store
     report     → api config store
-    rules      → api config store warnings
+    rules      → api config lexicon store warnings
     scheduler  → api config store
     star       → config store
-    verify     → api config store
+    verify     → actions api config store
     warnings   → api config store
     welcome    → api config store
 L4: panel.http    → api auth config imagegen llm matching panel.service scheduler store
-    panel.service → actions api auth config imagegen imagepick ingest llm scheduler star store
+    panel.service → actions api appeal auth config imagegen imagepick ingest lexicon llm matching rules scheduler star store wordcloud
     webhook       → config ingest sign store
-L5: bootstrap  → api auth batchaudit chat config flood joinflow moderation panel plugins report rules scheduler sign store verify webhook welcome
+L5: bootstrap  → api appeal auth batchaudit chat checkin config flood joinflow moderation panel plugins report rules scheduler sign store verify webhook welcome
 L6: cli        → api auth bootstrap config ingest sign store webhook | __main__ → cli
 ```
 （以上来自 `python tests/layers.py` 实际输出，修改模块依赖后请同步本表。）

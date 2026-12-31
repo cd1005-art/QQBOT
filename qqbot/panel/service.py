@@ -54,8 +54,14 @@ def _active_hours_json(body: dict) -> str:
     if raw.get("all") is True or str(raw.get("all")).lower() in ("true", "1", "on"):
         return ""
     days = raw.get("days")
-    if days is not None and not isinstance(days, list):
-        raise ValueError("生效日必须是数组")
+    if days is not None:
+        if not isinstance(days, list):
+            raise ValueError("生效日必须是数组")
+        # 元素逐个校验：之前 ["x"] / [9] 会被 normalize_hours 静默过滤成全周，
+        # 等于管理员写了错配置却毫无提示，必须显式报错
+        for d in days:
+            if isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6:
+                raise ValueError("生效日只能是 0~6 的整数（0=周一 … 6=周日）")
     cfg = normalize_hours(raw)
     if not cfg["valid"]:
         raise ValueError("生效时段不完整：起始与结束时间都要填，格式 HH:MM")
@@ -73,7 +79,7 @@ class SetupWriteError(RuntimeError):
 
 class PanelService:
     def __init__(self, cfg: Config, store: Store, tokens: TokenManager, api: QQOpenAPI,
-                 plugins=None, on_initialized=None):
+                 plugins=None, on_initialized=None, on_rules_changed=None):
         self.cfg = cfg
         self.store = store
         self.tokens = tokens
@@ -81,6 +87,9 @@ class PanelService:
         self.plugins = plugins
         # 首次初始化成功后的热启动回调（由装配层 bootstrap 注入；None 表示只落配置不启动进程）
         self.on_initialized = on_initialized
+        # 规则 / 词库变更后的缓存失效回调：引擎侧有 2 秒规则缓存，
+        # 面板改完规则要立刻生效，不能让管理员等一个 TTL 周期
+        self.on_rules_changed = on_rules_changed
         self._title_fail: dict[str, float] = {}
         # 不活跃清理按群互斥：面板是多线程 HTTP，两个并发请求可能对同一批成员重复移出
         self._inactive_busy: set[str] = set()
@@ -478,11 +487,17 @@ class PanelService:
             raise ValueError("测试文本不超过 2000 字")
         role = str(body.get("role") or "")
         group = str(body.get("group") or "")
+        member = str(body.get("member") or "")
         try:
             at = float(body.get("at") or 0)
         except (TypeError, ValueError):
             raise ValueError("at 必须是时间戳") from None
         now_ts = at or time.time()
+
+        # 群级「自动处置」开关与共享白名单：线上引擎在规则循环之前就短路，
+        # 预演必须同样处理，否则会出现「预演说会命中、线上却不执行」的误导
+        auto_off = bool(group) and self.store.get_group_setting(group).get("auto_rules", 1) == 0
+        whitelisted = bool(self.store.is_whitelisted(group, member)) if (group and member) else None
 
         rules = []
         hit_count = 0
@@ -500,7 +515,11 @@ class PanelService:
                     "action": d.get("action") or "", "minutes": params.get("minutes"),
                     "role_scope": params.get("role_scope") or "all",
                     "groups_count": len(scope), "matched": False, "skip_reason": ""}
-            if scope and group and group not in scope:
+            if auto_off:
+                item["skip_reason"] = "该群已关闭自动处置，线上不会执行"
+            elif whitelisted:
+                item["skip_reason"] = "该成员在共享白名单中，线上会豁免"
+            elif scope and group and group not in scope:
                 item["skip_reason"] = "该规则未勾选当前测试群"
             elif scope and not group:
                 item["skip_reason"] = ""  # 未指定群时不按群范围过滤，只提示
@@ -517,8 +536,45 @@ class PanelService:
             item["active_hours"] = normalize_hours(d.get("active_hours"))
             rules.append(item)
         return {"text_len": len(text), "role": role, "group": group,
+                "group_auto_rules": not auto_off, "whitelisted": whitelisted,
                 "at": int(now_ts), "dry_run": bool(self.cfg.dry_run),
                 "hit_count": hit_count, "total": len(rules), "rules": rules}
+
+    def _invalidate_rules_cache(self):
+        """规则 / 词库变更后立刻让引擎缓存失效（引擎侧有 2 秒 TTL）。
+        回调缺失或抛错都不能影响面板写操作本身。"""
+        if not self.on_rules_changed:
+            return
+        try:
+            self.on_rules_changed()
+        except Exception as exc:
+            print(f"[panel] 规则缓存失效回调失败: {type(exc).__name__}: {exc}", flush=True)
+
+    def toggle_rule(self, rule_id: int, enabled: bool) -> dict:
+        """启停规则并让引擎缓存立即失效（此前在路由里直接调 store，缓存要等 TTL）。"""
+        rid = int(rule_id or 0)
+        if not rid:
+            raise ValueError("缺少规则 id")
+        if not self.store.get_rule(rid):
+            raise ValueError("规则不存在")
+        self.store.set_rule_enabled(rid, bool(enabled))
+        self._invalidate_rules_cache()
+        self.store.log_action("rule-toggle", None, str(rid),
+                              json.dumps({"enabled": bool(enabled)}, ensure_ascii=False),
+                              True, "toggled")
+        return {"id": rid, "enabled": bool(enabled)}
+
+    def delete_rule(self, rule_id: int) -> dict:
+        """删除规则并让引擎缓存立即失效。"""
+        rid = int(rule_id or 0)
+        if not rid:
+            raise ValueError("缺少规则 id")
+        if not self.store.get_rule(rid):
+            raise ValueError("规则不存在")
+        self.store.delete_rule(rid)
+        self._invalidate_rules_cache()
+        self.store.log_action("rule-del", None, str(rid), "{}", True, "deleted")
+        return {"id": rid}
 
     def create_rule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()
@@ -556,12 +612,16 @@ class PanelService:
                                   json.dumps(groups, ensure_ascii=False),
                                   active_hours=_active_hours_json(body))
         self.store.log_action("rule-add", None, str(rid), json.dumps(body, ensure_ascii=False), True, "created")
+        self._invalidate_rules_cache()
         return {"id": rid}
 
     def update_rule(self, body: dict) -> dict:
         rid = int(body.get("id") or 0)
         if not rid:
             raise ValueError("缺少规则 id")
+        existing = self.store.get_rule(rid)
+        if not existing:
+            raise ValueError("规则不存在")
         name = (body.get("name") or "").strip()
         match_type = body.get("match_type") or "contains"
         pattern = (body.get("pattern") or "").strip()
@@ -592,11 +652,18 @@ class PanelService:
         if action in ("mute", "recall_mute") and not 1 <= minutes <= 43200:
             raise ValueError("禁言时长 1~43200 分钟")
 
+        # 未传 active_hours 时保留原时段：之前一律走 _active_hours_json 会返回 ""，
+        # 把已配置的时段静默清成全天（任何不感知该字段的调用方都会中招）
+        if "active_hours" in body:
+            hours_json = _active_hours_json(body)
+        else:
+            hours_json = existing["active_hours"] or ""
         self.store.update_rule(rid, name, match_type, pattern, action,
                                json.dumps({"minutes": minutes, "reply": reply,
                                            "role_scope": role_scope}, ensure_ascii=False),
                                json.dumps(groups, ensure_ascii=False),
-                               active_hours=_active_hours_json(body))
+                               active_hours=hours_json)
+        self._invalidate_rules_cache()
         self.store.log_action("rule-update", None, str(rid),
                               json.dumps(body, ensure_ascii=False), True, "updated")
         return {"id": rid}
@@ -632,6 +699,7 @@ class PanelService:
         if not words:
             raise ValueError("没有可导入的词条（每行一个，或用逗号 / 顿号分隔）")
         added, skipped = self.store.add_lexicon_words(words, category, note)
+        self._invalidate_rules_cache()
         self.store.log_action("lexicon-import", None, None,
                               json.dumps({"category": category, "added": added, "skipped": skipped},
                                          ensure_ascii=False), True, f"新增 {added} 条")
@@ -651,6 +719,7 @@ class PanelService:
         self.store.set_kv("lexicon_action", action)
         self.store.set_kv("lexicon_minutes", str(minutes))
         self.store.set_kv("lexicon_role_scope", scope)
+        self._invalidate_rules_cache()
         self.store.log_action("lexicon-settings", None, None, json.dumps(body, ensure_ascii=False), True, "saved")
         return self._lexicon_settings()
 

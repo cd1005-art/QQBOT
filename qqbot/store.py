@@ -490,6 +490,10 @@ class Store:
                 "active_hours=? WHERE id=?",
                 (name, match_type, pattern, action, params, groups, active_hours or "", rule_id))
 
+    def get_rule(self, rule_id: int) -> sqlite3.Row | None:
+        with self._conn() as conn:
+            return conn.execute("SELECT * FROM rules WHERE id=?", (int(rule_id),)).fetchone()
+
     def set_rule_enabled(self, rule_id: int, enabled: bool):
         with self._conn() as conn:
             conn.execute("UPDATE rules SET enabled=? WHERE id=?", (int(enabled), rule_id))

@@ -289,7 +289,6 @@ def main() -> int:
         assert fake.calls[-1] == ("group_info", "G1") or True
 
         # 规则「试一试」完整预演：建一条全天 + 一条夜间 + 一条仅管理员
-        import time as _pt
         import datetime as _pdt
         st, j, _ = call("POST", "/panel/api/rules", {
             "name": "预演全天", "match_type": "contains", "pattern": "加微信",
@@ -326,6 +325,29 @@ def main() -> int:
             "text": "来加微信", "role": "member", "at": night, "group": "G1"}, cookie=cookie)
         pv2 = {x["name"]: x for x in j["data"]["rules"]}
         assert pv2["预演夜间"]["matched"] is True, "夜间时段应命中"
+        # 更新规则不传 active_hours：已配置时段必须保留（此前会静默清成全天）
+        rid_night = pv2["预演夜间"]["id"]
+        st, j2, _ = call("POST", "/panel/api/rules/update", {
+            "id": rid_night, "name": "预演夜间", "match_type": "contains", "pattern": "加微信",
+            "action": "recall", "role_scope": "member"}, cookie=cookie)
+        assert st == 200, (st, j2)
+        st, j3, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": noon, "group": "G1"}, cookie=cookie)
+        pv3 = {x["name"]: x for x in j3["data"]["rules"]}
+        assert pv3["预演夜间"]["matched"] is False and "时段" in pv3["预演夜间"]["skip_reason"], \
+            "未传 active_hours 的更新不应清掉时段"
+        # 群级「自动处置」关闭：预演必须感知（此前仍报会命中，与线上不符）
+        store.set_group_auto_rules("G1", False)
+        st, j4, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": noon, "group": "G1"}, cookie=cookie)
+        store.set_group_auto_rules("G1", True)
+        assert st == 200 and j4["data"]["group_auto_rules"] is False, (st, j4)
+        assert j4["data"]["hit_count"] == 0, j4["data"]
+        # 启停 / 删除不存在的规则 → 400（此前静默成功）
+        st, j5, _ = call("POST", "/panel/api/rules/toggle", {"id": 999999, "enabled": False}, cookie=cookie)
+        assert st == 400 and "不存在" in j5["error"], (st, j5)
+        st, j6, _ = call("POST", "/panel/api/rules/delete", {"id": 999999}, cookie=cookie)
+        assert st == 400 and "不存在" in j6["error"], (st, j6)
         # 空文本 / 超长 → 400
         st, j, _ = call("POST", "/panel/api/rules/test", {"text": "  "}, cookie=cookie)
         assert st == 400, (st, j)
@@ -333,7 +355,6 @@ def main() -> int:
         assert st == 400, (st, j)
         # 预演是只读的：不产生处置记录、不调平台写接口
         assert not any(c[0] in ("mute_member", "recall_message", "unmute_member") for c in fake.calls)
-        _ = _pt
 
         # 违禁词词库：导入去重 → 列表 → 启停 → 配置校验 → 删除
         st, j, _ = call("POST", "/panel/api/lexicon/import", {

@@ -217,7 +217,9 @@ class BotRuntime:
                     self._started = True
         if cfg.panel_enabled:
             self.panel_httpd = build_panel(cfg, store, self.tokens, self.api, plugins=self.plugins,
-                                           on_initialized=self.activate)
+                                           on_initialized=self.activate,
+                                           on_rules_changed=(self.engine.invalidate
+                                                             if self.engine else None))
             threading.Thread(target=self.panel_httpd.serve_forever, kwargs={"poll_interval": 0.5},
                              daemon=True).start()
             print(f"[panel] 管理面板 http://{cfg.panel_host}:{cfg.panel_port}/panel/"

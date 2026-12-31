@@ -2609,7 +2609,76 @@ def check_rule_preview():
                 raise AssertionError(f"未拦截: {why}")
             except ValueError:
                 pass
-    return "规则试一试 通过（命中 / 时段 / 角色 / 群范围 / 入参校验 / warn 动作可编辑）"
+
+        # 更新规则不传 active_hours 时不得清空已配置时段（此前会被静默清成全天）
+        nid = next(r["id"] for r in store.list_rules(True) if r["name"] == "夜间严管")
+        before_hours = store.get_rule(nid)["active_hours"]
+        assert "23:00" in before_hours, before_hours
+        svc.update_rule({"id": nid, "name": "夜间严管", "match_type": "contains",
+                         "pattern": "加微信", "action": "recall", "role_scope": "member"})
+        assert store.get_rule(nid)["active_hours"] == before_hours, "未传 active_hours 不应清空时段"
+        # 显式传 {"all": true} 才清空
+        svc.update_rule({"id": nid, "name": "夜间严管", "match_type": "contains",
+                         "pattern": "加微信", "action": "recall", "role_scope": "member",
+                         "active_hours": {"all": True}})
+        assert store.get_rule(nid)["active_hours"] == ""
+        svc.update_rule({"id": nid, "name": "夜间严管", "match_type": "contains",
+                         "pattern": "加微信", "action": "recall", "role_scope": "member",
+                         "active_hours": {"start": "23:00", "end": "07:00"}})
+
+        # 预演必须感知群级「自动处置」关闭与共享白名单（与线上引擎的短路口径一致）
+        store.set_group_auto_rules("G1", False)
+        r3 = svc.preview_rules({"text": "来加微信", "role": "member", "at": noon, "group": "G1"})
+        assert r3["group_auto_rules"] is False and r3["hit_count"] == 0, r3
+        assert all("关闭自动处置" in x["skip_reason"] for x in r3["rules"]), r3["rules"]
+        store.set_group_auto_rules("G1", True)
+        r3b = svc.preview_rules({"text": "来加微信", "role": "member", "at": noon, "group": "G1"})
+        assert r3b["group_auto_rules"] is True and r3b["hit_count"] >= 1, r3b
+        store.add_shared_list("whitelist", "M-VIP", "G1")
+        r4 = svc.preview_rules({"text": "来加微信", "role": "member", "at": noon,
+                                "group": "G1", "member": "M-VIP"})
+        assert r4["whitelisted"] is True and r4["hit_count"] == 0, r4
+        assert all("白名单" in x["skip_reason"] for x in r4["rules"]), r4["rules"]
+        r4b = svc.preview_rules({"text": "来加微信", "role": "member", "at": noon,
+                                 "group": "G1", "member": "M-NORMAL"})
+        assert r4b["whitelisted"] is False and r4b["hit_count"] >= 1, r4b
+
+        # 生效日元素非法必须报错，不能静默变成「全周生效」
+        for bad_days in ([9], ["x"], [True], [-1]):
+            try:
+                _active_hours_json({"active_hours": {"start": "23:00", "end": "07:00",
+                                                     "days": bad_days}})
+                raise AssertionError(f"未拦截非法生效日: {bad_days}")
+            except ValueError:
+                pass
+
+        # 缓存失效回调：面板改规则 / 启停 / 删除后必须立刻通知引擎，
+        # 否则管理员改完要等一个 TTL 周期才生效
+        hits = []
+        svc.on_rules_changed = lambda: hits.append(1)
+        rid = next(r["id"] for r in store.list_rules(True) if r["name"] == "改成警告")
+        svc.create_rule({"name": "临时规则", "match_type": "contains", "pattern": "y",
+                         "action": "recall"})
+        svc.update_rule({"id": rid, "name": "改成警告", "match_type": "contains",
+                         "pattern": "加微信", "action": "warn", "minutes": 10})
+        svc.toggle_rule(rid, False)
+        svc.toggle_rule(rid, True)
+        # 回调抛错不得影响面板写操作
+        svc.on_rules_changed = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+        svc.toggle_rule(rid, False)
+        assert next(r for r in store.list_rules() if r["id"] == rid)["enabled"] == 0
+        svc.on_rules_changed = lambda: hits.append(1)
+        svc.delete_rule(rid)
+        # 成功回调次数：create + update + toggle×2 + delete = 5（抛错那次不计）
+        assert len(hits) == 5, f"每次写操作都应触发一次失效，实际 {len(hits)}"
+        # 不存在的规则 → 明确报错，不静默成功
+        for fn, args in [(svc.toggle_rule, (999999, True)), (svc.delete_rule, (999999,))]:
+            try:
+                fn(*args)
+                raise AssertionError("未拦截不存在的规则")
+            except ValueError:
+                pass
+    return "规则试一试 通过（命中 / 时段与保留 / 角色 / 群范围 / 群开关与白名单 / 入参校验 / warn 动作可编辑 / 缓存失效）"
 
 
 def main() -> int:

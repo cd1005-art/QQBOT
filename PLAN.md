@@ -849,3 +849,11 @@ keep_local = false      # 是否同时落盘一份
 **测试**：`smoke.check_rule_hours`（跨零点 / 边界 / 工作日 / 非法降级 / 时区）、`smoke.check_rule_preview`（命中 / 时段 / 角色 / 群范围 / 入参校验 / warn 可编辑）、`panel_http` 预演接口断言（含「预演不产生平台写调用」）。
 
 **版本**：1.32.5 → 1.33.0，资源版本 `20261231a`。
+
+**R-20261231-01 审核后补修（日志推理还原，未落盘报告）**：审核进程在写报告前被中断（`final.md` 0 字节），从其日志中的核对与探测发现并修复：
+- 预演与线上口径不一致：`preview_rules` 未感知群级 `auto_rules` 关闭与共享白名单 → 已补齐（返回 `group_auto_rules` / `whitelisted`，可传 `member`）。
+- `update_rule` 不传 `active_hours` 会静默清空已有时段 → 改为保留原值（显式 `{"all": true}` 才清空）。
+- 「试一试」在已有启用规则时不显示草稿命中结果 → 前端始终显示当前填写内容的命中结果。
+- `days` 含非法元素（`9` / `"x"` / `True`）静默变全周 → 显式报错。
+- 规则启停 / 删除不校验存在性、改规则后引擎要等 2 秒 TTL → 迁入 `PanelService.toggle_rule/delete_rule` 并加 `on_rules_changed` 缓存失效回调（`bootstrap` 注入 `engine.invalidate`）。
+- `docs/ARCHITECTURE.md` 分层清单补齐 `appeal / checkin / lexicon / rules` 等；`web/landing.html` 规则卡片补时段与试一试；`docs.html` 补群开关与白名单说明。

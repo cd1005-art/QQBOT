@@ -961,3 +961,11 @@ A-4（days 静默夹取）、U-2（审计页筛选/截断提示）、处置表�
 - 审核：`R-20270101-02` **PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 4，报告 `docs/独立审核/报告/R-20270101-02-codex.md`，耗时 12 分 31 秒）。2 条健壮性 + 3 条 UX 建议全部确认落地；残余 R2-S1~S4 均为请求外历史残留 / 边缘加固，已登记待办。代码提交 `10e3a69`，审核归档 `1a1d24b`。
 - 部署：推送 main → CI 构建 `sha-1a1d24b` / `latest` → 部署 192.168.5.17（本轮一次拉取成功）。验证：容器 healthy、容器内 `__version__ == 1.33.2`、面板与回调 200、静态 23/23 一致、`index v=20270101b`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换全通过。
 - 发版：tag `v1.33.2` 已推送；Release 附件 `qqbot-1.33.2.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `56fc6bdd…e41` 与 `SHA256SUMS` 一致，包内 154 文件、已排除 config.toml / data/ / .github；GHCR 有 `v1.33.2` 与 `latest` 标签。
+
+**v1.33.3~v1.33.5 部署记录（2027-01-01）**：
+
+- 审核链：`R-20270101-03`（PASS WITH WARNINGS，0/0/7，报告 `R-20270101-03-codex.md`，12m30s）→ r1 独立探针发现超大 / 负数边界缺口 → `R-20270101-03-r2`（0/0/4，6m15s，S-1~S-5 实测闭合；A-1 四处 except 与 A-2 九类审计动作未完全收口）→ `R-20270101-03-r3`（0/0/5，7m6s，A-1~A-3 全部闭合、审计动作映射穷举 100 键差集为空）。三轮均 0 阻断 / 0 高危。
+- 版本：`1.33.2 → 1.33.3 → 1.33.4 → 1.33.5`，资源版本 `20270101b → 20270101c → 20270101d → 20270101e`。代码提交 `9a2a077`（r1）、`bec4890`（r2）、`d48aa2a`（r3）、`fce42ec`（报告归档）。
+- 部署：main `fce42ec` → CI `sha-fce42ec` → 192.168.5.17 一次拉取成功。验证：容器 healthy、容器内 `__version__ == 1.33.5`、面板与回调 200、静态 23/23、`index v=20270101e`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换全通过。
+- 发版：tag `v1.33.5` 已推送；Release 附件 `qqbot-1.33.5.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `0d488815…6a81` 与 `SHA256SUMS` 一致，包内 161 文件、已排除 config.toml / data/ / .github；GHCR 有 `v1.33.5` 与 `latest` 标签。
+- 残余待办（范围外）：R2-S4 内联 onclick 拼参、S-7 全站前端网络异常兜底、U-2 审计页筛选/截断提示、处置表英文动作中文化、A-4 `days` 静默夹取、测试脚本裸 `opener.open` 偶发 `ConnectionResetError`。

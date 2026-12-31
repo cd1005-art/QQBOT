@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20261231a";
-import { disposalTable } from "./groups.js?v=20261231a";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101a";
+import { disposalTable } from "./groups.js?v=20270101a";
 
 export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
                       reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
@@ -215,6 +215,8 @@ export async function viewRules() {
             <option value="member">普通成员</option>
             <option value="admin">管理员/群主</option>
           </select></label>
+        <label class="field" style="margin:0;width:170px"><span>成员编号（可选）</span>
+          <input id="rTestMember" placeholder="测共享白名单豁免"></label>
         <button class="btn" onclick="testRule()">试一试</button>
         <button class="btn pri" id="ruleSaveBtn" onclick="saveRule()">保存规则</button>
         <button class="btn hide" id="ruleCancelBtn" onclick="cancelRuleEdit()">取消编辑</button>
@@ -431,15 +433,19 @@ export function hoursPayload() {
 export async function testRule() {
   const text = $("#rTestText").value;
   const pattern = ($("#rPattern") || {}).value || "";
+  const member = (($("#rTestMember") || {}).value || "").trim();
   const body = { text, role: ($("#rTestRole") || {}).value || "member",
                  match_type: $("#rType").value, pattern,
                  active_hours: hoursPayload() };
+  if (member) body.member = member;
   const groups = ruleGroups();
   if (groups.length === 1) body.group = groups[0];
   const j = await api("/panel/api/rules/test", { method: "POST", body: JSON.stringify(body) });
   const out = $("#rTestOut");
   if (!j.ok) { out.innerHTML = `<span class="badge bad">${esc(j.error)}</span>`; return; }
   const d = j.data || {};
+  const act = (a) => ACTION_TEXT[a] || a;
+  const lex = d.lexicon || null;
   // 当前填写内容的命中结果：即使已有别的启用规则也必须显示，
   // 否则管理员新建/修改规则时看不到自己写的匹配内容是否会命中
   const draft = pattern.trim()
@@ -451,24 +457,34 @@ export async function testRule() {
   if (d.whitelisted === true) notes.push("该成员在共享白名单中，线上会豁免全部规则");
   const noteHtml = notes.length
     ? `<div style="margin-top:4px"><span class="badge warn">${esc(notes.join("；"))}</span></div>` : "";
+  // 词库是规则循环之后的独立通道：命中要显示动作，跳过要给出原因（S-01）
+  const lexLine = lex && lex.matched
+    ? `<span class="badge ok">会命中：违禁词「${esc(lex.word)}」 → ${esc(act(lex.action))}${
+        ["mute", "recall_mute"].includes(lex.action) ? ` ${lex.minutes || 10} 分钟` : ""}</span>`
+    : "";
+  const lexSkip = lex && !lex.matched && lex.skip_reason
+    ? `<div style="color:var(--muted);font-size:11.5px">· 违禁词词库：${esc(lex.skip_reason)}</div>` : "";
+  const scopeNoteHtml = d.scope_note
+    ? `<div style="color:var(--muted);font-size:11.5px">· ${esc(d.scope_note)}</div>` : "";
   if (!d.rules || !d.rules.length) {
-    out.innerHTML = `${draft || '<span class="badge">暂无启用的规则可预演</span>'}${noteHtml}`;
+    out.innerHTML = `${draft || '<span class="badge">暂无启用的规则可预演</span>'} ${
+      lexLine || '<span class="badge">违禁词词库未命中</span>'}${noteHtml}${lexSkip}`;
     return;
   }
   const hit = d.rules.filter(r => r.matched);
-  const act = (r) => ACTION_TEXT[r.action] || r.action;
-  const lines = hit.length
-    ? hit.map(r => `<span class="badge ok">会命中：${esc(r.name)} → ${esc(act(r))}${
-        ["mute", "recall_mute"].includes(r.action) ? ` ${r.minutes || 10} 分钟` : ""}</span>`)
-        .join(" ")
-    : `<span class="badge">当前条件下没有规则会命中</span>`;
+  const lines = [...hit.map(r => `<span class="badge ok">会命中：${esc(r.name)} → ${esc(act(r.action))}${
+        ["mute", "recall_mute"].includes(r.action) ? ` ${r.minutes || 10} 分钟` : ""}</span>`),
+      lexLine].filter(Boolean).join(" ")
+    || `<span class="badge">当前条件下没有规则或词库会命中</span>`;
   const skipped = d.rules.filter(r => !r.matched && r.skip_reason)
     .map(r => `<div style="color:var(--muted);font-size:11.5px">· ${esc(r.name)}：${esc(r.skip_reason)}</div>`)
     .join("");
   out.innerHTML = `${draft ? draft + " " : ""}${lines}
     <div style="margin-top:4px;font-size:11.5px;color:var(--muted)">
-      共 ${d.total} 条启用规则，${d.hit_count} 条会命中${d.dry_run ? "（当前为 dry_run，不会真的执行）" : ""}
-    </div>${noteHtml}${skipped}`;
+      共 ${d.total} 条启用规则，${d.hit_count} 条会命中${
+        lex && lex.matched ? "，另有 1 条违禁词词库命中" : ""}${
+        d.dry_run ? "（当前为 dry_run，不会真的执行）" : ""}
+    </div>${scopeNoteHtml}${noteHtml}${skipped}${lexSkip}`;
 }
 
 export function cancelRuleEdit() {
@@ -477,7 +493,7 @@ export function cancelRuleEdit() {
   $("#ruleSaveBtn").textContent = "保存规则";
   $("#ruleCancelBtn").classList.add("hide");
   $("#ruleForm").classList.add("hide");
-  ["rName", "rPattern", "rReply", "rTestText"].forEach(id => { const el = $("#" + id); if (el) el.value = ""; });
+  ["rName", "rPattern", "rReply", "rTestText", "rTestMember"].forEach(id => { const el = $("#" + id); if (el) el.value = ""; });
   if ($("#rHoursMode")) $("#rHoursMode").value = "all";
   if ($("#rHoursStart")) $("#rHoursStart").value = "23:00";
   if ($("#rHoursEnd")) $("#rHoursEnd").value = "07:00";

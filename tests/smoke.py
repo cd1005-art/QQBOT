@@ -2527,11 +2527,14 @@ def check_rule_hours():
     assert active_in_window(tk, at) is True
     assert active_in_window('{"start":"12:00","end":"13:00","tz":"Asia/Shanghai"}', at) is False
 
-    # 规范化：脏数据不抛错
+    # 规范化：脏数据不抛错，但 valid 要如实标记配置有误（S-02：两端皆非法不得报 valid=True）
     c = normalize_hours('{"start":"7:30","end":"07:31","days":[0,0,7,"x"],"tz":"bad"}')
     assert c["days"] == [0], c["days"]
-    assert c["tz"] == "bad" and c["enabled"] is True
-    return "规则生效时段 通过（跨零点 / 边界 / 工作日 / 非法降级 / 时区）"
+    assert c["tz"] == "bad" and c["enabled"] is True and c["valid"] is True
+    assert normalize_hours('{"start":"x","end":"y"}')["valid"] is False
+    assert normalize_hours('{"start":"09:00"}')["valid"] is False
+    assert normalize_hours("")["valid"] is True and normalize_hours(None)["valid"] is True
+    return "规则生效时段 通过（跨零点 / 边界 / 工作日 / 非法降级 / 时区 / valid 标记）"
 
 
 def check_rule_preview():
@@ -2554,6 +2557,7 @@ def check_rule_preview():
     assert "23:00" in ok and '"days": [0, 1]' in ok, ok
     for bad, why in [({"active_hours": "x"}, "格式"),
                      ({"active_hours": {"start": "09:00"}}, "不完整"),
+                     ({"active_hours": {"start": "x", "end": "y"}}, "双端非法"),
                      ({"active_hours": {"days": "abc"}}, "数组"),
                      ({"active_hours": {"start": "25:00", "end": "07:00"}}, "不完整")]:
         try:
@@ -2561,6 +2565,10 @@ def check_rule_preview():
             raise AssertionError(f"未拦截: {why}")
         except ValueError:
             pass
+    # 保存与读取口径统一：字符串数字生效日归一为 int（S-03）
+    days_ok = _active_hours_json({"active_hours": {"start": "23:00", "end": "07:00",
+                                                   "days": ["0", 6, "0"], "tz": "Asia/Shanghai"}})
+    assert '"days": [0, 6]' in days_ok, days_ok
 
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "t.db")
@@ -2678,7 +2686,50 @@ def check_rule_preview():
                 raise AssertionError("未拦截不存在的规则")
             except ValueError:
                 pass
-    return "规则试一试 通过（命中 / 时段与保留 / 角色 / 群范围 / 群开关与白名单 / 入参校验 / warn 动作可编辑 / 缓存失效）"
+
+        # S-05：规则勾选作用群但预演未选群时，未命中列表必须给出可见原因，账目对齐
+        r5 = svc.preview_rules({"text": "完全无关的话", "role": "member", "at": noon})
+        by5 = {x["name"]: x for x in r5["rules"]}
+        assert r5["scope_note"] == "未指定测试群，按全部群预演", r5
+        assert by5["别的群"]["matched"] is False and "未指定测试群" in by5["别的群"]["skip_reason"], by5["别的群"]
+
+        # S-01：预演覆盖规则循环之后的违禁词词库通道，且保持只读
+        store.add_lexicon_words(["刷单返现"], "ads")
+        lex0 = svc.preview_rules({"text": "来刷单返现", "role": "member", "at": noon, "group": "G1"})
+        assert lex0["lexicon"]["matched"] is True and lex0["lexicon"]["word"] == "刷单返现", lex0
+        assert lex0["lexicon"]["action"] == "recall"
+        assert all(x["hits"] == 0 for x in store.list_lexicon()), "预演只读，不得写命中计数"
+        store.set_group_auto_rules("G1", False)
+        lex1 = svc.preview_rules({"text": "来刷单返现", "role": "member", "at": noon,
+                                  "group": "G1", "member": "M-VIP"})
+        assert lex1["lexicon"]["matched"] is False and "自动处置" in lex1["lexicon"]["skip_reason"]
+        store.set_group_auto_rules("G1", True)
+        lex2 = svc.preview_rules({"text": "来刷单返现", "role": "member", "at": noon,
+                                  "group": "G1", "member": "M-VIP"})
+        assert lex2["lexicon"]["matched"] is False and "白名单" in lex2["lexicon"]["skip_reason"]
+        store.set_kv("lexicon_role_scope", "admin")
+        lex3 = svc.preview_rules({"text": "来刷单返现", "role": "member", "at": noon, "group": "G1"})
+        assert lex3["lexicon"]["matched"] is False and "角色" in lex3["lexicon"]["skip_reason"]
+        store.set_kv("lexicon_role_scope", "all")
+        store.set_kv("lexicon_on", "0")
+        lex4 = svc.preview_rules({"text": "来刷单返现", "role": "member", "at": noon, "group": "G1"})
+        assert lex4["lexicon"]["matched"] is False and "未启用" in lex4["lexicon"]["skip_reason"]
+        store.set_kv("lexicon_on", "1")
+
+        # 词库启停 / 删除与规则通道对称：存在性校验 + 立即失效缓存
+        before = len(hits)
+        lid = [x["id"] for x in store.list_lexicon() if x["word"] == "刷单返现"][0]
+        svc.toggle_lexicon(lid, False)
+        svc.toggle_lexicon(lid, True)
+        svc.delete_lexicon(lid)
+        assert len(hits) == before + 3, f"词库写操作也应触发缓存失效：{before} -> {len(hits)}"
+        for fn, args in [(svc.toggle_lexicon, (999999, True)), (svc.delete_lexicon, (999999,))]:
+            try:
+                fn(*args)
+                raise AssertionError("未拦截不存在的词条")
+            except ValueError:
+                pass
+    return "规则试一试 通过（命中 / 时段与保留 / 角色 / 群范围 / 群开关与白名单 / 词库通道 / 未选群提示 / 入参校验 / warn 动作可编辑 / 缓存失效）"
 
 
 def main() -> int:

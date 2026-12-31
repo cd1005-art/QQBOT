@@ -23,7 +23,7 @@ from ..api import ApiError, QQOpenAPI, friendly_error
 from ..auth import AuthError, TokenManager
 from ..config import Config
 from ..imagegen import ImageGenClient
-from ..lexicon import CATEGORIES, parse_import
+from ..lexicon import CATEGORIES, match_word, parse_import
 from ..llm import LLMClient
 from ..scheduler import CronError, next_after, parse as cron_parse
 from ..matching import active_in_window, matches as matching_matches, normalize_hours
@@ -54,14 +54,25 @@ def _active_hours_json(body: dict) -> str:
     if raw.get("all") is True or str(raw.get("all")).lower() in ("true", "1", "on"):
         return ""
     days = raw.get("days")
+    norm_days = None
     if days is not None:
         if not isinstance(days, list):
             raise ValueError("生效日必须是数组")
-        # 元素逐个校验：之前 ["x"] / [9] 会被 normalize_hours 静默过滤成全周，
-        # 等于管理员写了错配置却毫无提示，必须显式报错
+        # 与读取路径 normalize_hours 统一口径：整数与字符串数字都按 int() 归一，
+        # 非数字 / bool / 越界显式报错（之前 ["x"] / [9] 会被静默过滤成全周）
+        norm_days = []
         for d in days:
-            if isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6:
+            if isinstance(d, bool):
                 raise ValueError("生效日只能是 0~6 的整数（0=周一 … 6=周日）")
+            try:
+                di = int(d)
+            except (TypeError, ValueError):
+                raise ValueError("生效日只能是 0~6 的整数（0=周一 … 6=周日）") from None
+            if not 0 <= di <= 6:
+                raise ValueError("生效日只能是 0~6 的整数（0=周一 … 6=周日）")
+            if di not in norm_days:
+                norm_days.append(di)
+        norm_days.sort()
     cfg = normalize_hours(raw)
     if not cfg["valid"]:
         raise ValueError("生效时段不完整：起始与结束时间都要填，格式 HH:MM")
@@ -69,7 +80,8 @@ def _active_hours_json(body: dict) -> str:
         # 起止相同或只填一端 → 按全天理解，避免存下一个永不生效的配置
         return ""
     return json.dumps({"start": raw.get("start"), "end": raw.get("end"),
-                       "days": cfg["days"], "tz": cfg.get("tz") or "Asia/Shanghai"},
+                       "days": norm_days if norm_days is not None else cfg["days"],
+                       "tz": cfg.get("tz") or "Asia/Shanghai"},
                       ensure_ascii=False)
 
 
@@ -474,10 +486,54 @@ class PanelService:
             self.store.log_action("setup", None, None, json.dumps({"app_id": app_id}), True, "initialized")
             return {"ok": True, "activated": activated, "restart_required": not activated}
 
-    def preview_rules(self, body: dict) -> dict:
-        """规则「试一试」：用一段文本预演所有启用规则，说明谁会命中、会做什么。
+    def _lexicon_preview(self, text: str, role: str, auto_off: bool,
+                         whitelisted: bool | None) -> dict:
+        """预演违禁词词库通道：与 rules.Engine._eval_lexicon 同源的判定顺序。
 
-        与引擎同源的判定顺序（群范围 → 生效时段 → 角色 → 匹配），
+        线上规则循环结束后还会走词库，预演若漏掉就会出现「预演说没有命中、
+        线上却按词库处置」的误导（S-01）。
+        """
+        lex_on = self.store.get_kv("lexicon_on", "1") not in ("0", "false", "False", "")
+        action = self.store.get_kv("lexicon_action", "recall") or "recall"
+        if action not in ("recall", "mute", "recall_mute", "warn", "recall_warn"):
+            action = "recall"
+        try:
+            minutes = int(self.store.get_kv("lexicon_minutes", "10") or 10)
+        except ValueError:
+            minutes = 10
+        if not 1 <= minutes <= 43200:
+            minutes = 10
+        scope = self.store.get_kv("lexicon_role_scope", "all") or "all"
+        if scope not in ("all", "member", "admin"):
+            scope = "all"
+        out = {"enabled": lex_on, "matched": False, "word": "", "category": "",
+               "action": action, "minutes": minutes, "role_scope": scope,
+               "skip_reason": ""}
+        if auto_off:
+            out["skip_reason"] = "该群已关闭自动处置，线上不会执行"
+            return out
+        if whitelisted:
+            out["skip_reason"] = "该成员在共享白名单中，线上会豁免"
+            return out
+        if not lex_on:
+            out["skip_reason"] = "违禁词词库未启用"
+            return out
+        if not _role_ok(role, scope):
+            out["skip_reason"] = "当前测试角色不适用词库"
+            return out
+        for row in self.store.list_lexicon(enabled_only=True):
+            e = dict(row)
+            word = e.get("word") or ""
+            if match_word(word, text):
+                out.update({"matched": True, "word": word,
+                            "category": e.get("category") or ""})
+                return out
+        return out
+
+    def preview_rules(self, body: dict) -> dict:
+        """规则「试一试」：用一段文本预演所有启用规则与违禁词词库，说明谁会命中、会做什么。
+
+        与引擎同源的判定顺序（群范围 → 生效时段 → 角色 → 匹配，最后词库通道），
         但不执行任何动作、不写处置记录，纯只读。
         """
         text = str(body.get("text") or "")
@@ -501,6 +557,7 @@ class PanelService:
 
         rules = []
         hit_count = 0
+        scope_note = ""
         for r in self.store.list_rules(enabled_only=True):
             d = dict(r)
             try:
@@ -521,24 +578,31 @@ class PanelService:
                 item["skip_reason"] = "该成员在共享白名单中，线上会豁免"
             elif scope and group and group not in scope:
                 item["skip_reason"] = "该规则未勾选当前测试群"
-            elif scope and not group:
-                item["skip_reason"] = ""  # 未指定群时不按群范围过滤，只提示
-            elif not active_in_window(d.get("active_hours"), now_ts):
-                item["skip_reason"] = "当前不在规则生效时段内"
-            elif not _role_ok(role, item["role_scope"]):
-                item["skip_reason"] = "当前测试角色不适用该规则"
-            elif not matching_matches({"match_type": d.get("match_type"),
-                                       "pattern": d.get("pattern")}, text):
-                item["skip_reason"] = "文本未命中匹配内容"
             else:
-                item["matched"] = True
-                hit_count += 1
+                # 未指定测试群时不按群范围过滤，但要在未命中列表给出可见说明，
+                # 避免这类规则既不算命中也不显示、导致「共 N 条」对不上账（S-05）
+                unbounded = bool(scope and not group)
+                if unbounded:
+                    scope_note = "未指定测试群，按全部群预演"
+                if not active_in_window(d.get("active_hours"), now_ts):
+                    item["skip_reason"] = "当前不在规则生效时段内"
+                elif not _role_ok(role, item["role_scope"]):
+                    item["skip_reason"] = "当前测试角色不适用该规则"
+                elif not matching_matches({"match_type": d.get("match_type"),
+                                           "pattern": d.get("pattern")}, text):
+                    item["skip_reason"] = (f"{scope_note}；文本未命中匹配内容"
+                                           if unbounded else "文本未命中匹配内容")
+                else:
+                    item["matched"] = True
+                    hit_count += 1
             item["active_hours"] = normalize_hours(d.get("active_hours"))
             rules.append(item)
         return {"text_len": len(text), "role": role, "group": group,
                 "group_auto_rules": not auto_off, "whitelisted": whitelisted,
                 "at": int(now_ts), "dry_run": bool(self.cfg.dry_run),
-                "hit_count": hit_count, "total": len(rules), "rules": rules}
+                "hit_count": hit_count, "total": len(rules), "rules": rules,
+                "scope_note": scope_note,
+                "lexicon": self._lexicon_preview(text, role, auto_off, whitelisted)}
 
     def _invalidate_rules_cache(self):
         """规则 / 词库变更后立刻让引擎缓存失效（引擎侧有 2 秒 TTL）。
@@ -722,6 +786,28 @@ class PanelService:
         self._invalidate_rules_cache()
         self.store.log_action("lexicon-settings", None, None, json.dumps(body, ensure_ascii=False), True, "saved")
         return self._lexicon_settings()
+
+    def toggle_lexicon(self, lid: int, enabled: bool) -> dict:
+        """启停词条并立即失效引擎缓存（与规则 toggle 通道保持一致）。"""
+        iid = int(lid or 0)
+        if not iid or not any(w["id"] == iid for w in self.store.list_lexicon()):
+            raise ValueError("词条不存在")
+        self.store.set_lexicon_enabled(iid, bool(enabled))
+        self._invalidate_rules_cache()
+        self.store.log_action("lexicon-toggle", None, str(iid),
+                              json.dumps({"enabled": bool(enabled)}, ensure_ascii=False),
+                              True, "toggled")
+        return {"id": iid, "enabled": bool(enabled)}
+
+    def delete_lexicon(self, lid: int) -> dict:
+        """删除词条并立即失效引擎缓存。"""
+        iid = int(lid or 0)
+        if not iid or not any(w["id"] == iid for w in self.store.list_lexicon()):
+            raise ValueError("词条不存在")
+        self.store.delete_lexicon(iid)
+        self._invalidate_rules_cache()
+        self.store.log_action("lexicon-del", None, str(iid), "{}", True, "deleted")
+        return {"id": iid}
 
     def create_schedule(self, body: dict) -> dict:
         name = (body.get("name") or "").strip()

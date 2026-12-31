@@ -866,6 +866,17 @@ keep_local = false      # 是否同时落盘一份
 5. 规则勾选作用群且预演未选群时 `skip_reason=""`，前端不显示（S-05）→ 补「未指定测试群，按全部群预演」。
 6. 词库 `toggle`/`delete` 路由仍直连 store，未触发缓存失效回调（审核已指出，与规则通道不对称）。
 
+**v1.33.1 建议清理（2027-01-01）**：上述 6 项全部处理，送 `R-20270101-01` 审核：
+
+1. S-01：新增 `PanelService._lexicon_preview()`，与 `rules.Engine._eval_lexicon` 同源，预演返回 `lexicon` 字段（命中词 / 统一动作 / 时长与跳过原因），前端展示词库命中与跳过说明，保持只读。
+2. S-02：`normalize_hours` 在 `start`/`end` 两端皆非法或只填一端时一律 `valid=False`，`_active_hours_json` 显式报错，不再静默存成全天。
+3. S-03：`days` 保存路径与读取路径统一按 `int()` 归一（字符串数字可保存），非数字 / bool / 越界仍报错。
+4. S-04：规则表单新增「成员编号（可选）」输入 `rTestMember`，`testRule()` 传 `member` 预演共享白名单豁免，取消编辑时清空。
+5. S-05：未选测试群时，作用群规则给出顶层 `scope_note` 与未命中原因「未指定测试群，按全部群预演；文本未命中匹配内容」，不再隐身。
+6. 词库 `toggle`/`delete` 迁入 `PanelService.toggle_lexicon/delete_lexicon`，存在性校验 + `on_rules_changed` 缓存失效 + 审计，路由不再直连 store。
+
+版本 `1.33.0 → 1.33.1`，资源版本 `20261231a → 20270101a`。
+
 **v1.33.0 部署记录（2026-01-01）**：
 
 - 审核：`R-20261231-01`（r1 被中断，从日志还原问题并修，提交 `1c292ea`）→ `R-20261231-01-r2` **PASS WITH WARNINGS**（0 阻断 / 0 高危 / 5 建议，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）；建议项记入 §15.8 待办。

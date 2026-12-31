@@ -85,8 +85,9 @@ def normalize_hours(raw) -> dict:
     start = _hhmm(cfg.get("start"))
     end = _hhmm(cfg.get("end"))
     if start is None or end is None:
-        # 只填了一端 = 配置不完整，按全天处理并标记，便于前端提示
-        out["valid"] = bool(start is None and end is None)
+        # 两端都非法或只填一端都视为配置有误：按全天兜底（不静默停摆），
+        # 但必须标记 valid=False 让保存路径显式报错，而非默默存成全天
+        out["valid"] = False
         return out
     if start == end:
         # 起止相同按「全天」理解会歧义，这里显式当作全天（管理员想表达 24 小时）

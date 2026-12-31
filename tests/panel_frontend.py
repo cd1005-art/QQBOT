@@ -144,6 +144,7 @@ def check_static() -> list[str]:
     panels_src = rel_map["js/views/panels.js"].read_text(encoding="utf-8")
     app_src = rel_map["app.js"].read_text(encoding="utf-8")
     starmsg_src = rel_map["js/starmsg.js"].read_text(encoding="utf-8") if "js/starmsg.js" in rel_map else ""
+    rules_src = rel_map["js/views/rules.js"].read_text(encoding="utf-8")
     setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
     contracts = [
         ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
@@ -181,6 +182,12 @@ def check_static() -> list[str]:
         # R8-S2/R9-S3：服务端/网关错误与未点 Star 分开判定，技术性错误文本统一清洗
         ("js/starmsg.js", "if (!j || !j.ok)" in starmsg_src and "检测服务请求失败，请稍后重试" in starmsg_src
          and "safeStarError" in starmsg_src, "重新检测未区分服务端/网关错误或未清洗错误文本"),
+        # v1.33.1：试一试支持可选成员编号（白名单豁免预演），渲染词库通道与未选群提示
+        ("js/views/rules.js", 'id="rTestMember"' in rules_src
+         and "if (member) body.member = member;" in rules_src
+         and '"rTestMember"' in rules_src, "试一试缺少可选成员编号输入或传参"),
+        ("js/views/rules.js", "d.lexicon" in rules_src and "d.scope_note" in rules_src
+         and "违禁词词库：" in rules_src, "预演结果未展示词库命中/跳过与未选群提示"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

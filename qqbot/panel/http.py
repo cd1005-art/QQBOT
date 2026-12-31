@@ -545,17 +545,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/panel/api/lexicon/toggle":
-            body = self._body()
-            p.store.set_lexicon_enabled(int(body.get("id") or 0), bool(body.get("enabled")))
-            self._json({"ok": True})
+            try:
+                body = self._body()
+                self._json({"ok": True, "data": p.toggle_lexicon(
+                    int(body.get("id") or 0), bool(body.get("enabled")))})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/lexicon/delete":
-            body = self._body()
-            lid = int(body.get("id") or 0)
-            p.store.delete_lexicon(lid)
-            p.store.log_action("lexicon-del", None, str(lid), "{}", True, "deleted")
-            self._json({"ok": True})
+            try:
+                body = self._body()
+                self._json({"ok": True, "data": p.delete_lexicon(int(body.get("id") or 0))})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/schedules":

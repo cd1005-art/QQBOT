@@ -157,6 +157,8 @@ def main() -> int:
         store = Store(Path(tmp) / "t.db")
         fake = FakeApi()
         httpd = build_server(cfg, store, None, fake)  # type: ignore[arg-type]
+        rule_invalidations: list[int] = []
+        httpd.panel.on_rules_changed = lambda: rule_invalidations.append(1)
         port = httpd.server_address[1]
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 绕过本机代理
@@ -316,6 +318,7 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/rules/test", {
             "text": "来加微信", "role": "member", "at": noon, "group": "G1"}, cookie=cookie)
         assert st == 200 and j["data"]["hit"] is False, (st, j)
+        assert "lexicon" in j["data"] and j["data"]["lexicon"]["matched"] is False, j["data"]
         pv = {x["name"]: x for x in j["data"]["rules"]}
         assert pv["预演全天"]["matched"] is True
         assert pv["预演夜间"]["matched"] is False and "时段" in pv["预演夜间"]["skip_reason"]
@@ -343,6 +346,22 @@ def main() -> int:
         store.set_group_auto_rules("G1", True)
         assert st == 200 and j4["data"]["group_auto_rules"] is False, (st, j4)
         assert j4["data"]["hit_count"] == 0, j4["data"]
+        assert j4["data"]["lexicon"]["skip_reason"] and "自动处置" in j4["data"]["lexicon"]["skip_reason"]
+        # 未指定测试群时，勾选了作用群的规则必须给出可见说明（S-05）
+        st, jr, _ = call("POST", "/panel/api/rules", {
+            "name": "预演限群", "match_type": "contains", "pattern": "另一个词",
+            "action": "recall", "groups": ["G-OTHER"]}, cookie=cookie)
+        assert st == 200, (st, jr)
+        st, j4b, _ = call("POST", "/panel/api/rules/test", {"text": "无关内容", "at": noon}, cookie=cookie)
+        assert st == 200 and "未指定测试群" in j4b["data"]["scope_note"], (st, j4b)
+        assert any("未指定测试群" in x["skip_reason"] for x in j4b["data"]["rules"]), j4b["data"]
+        st, _, _ = call("POST", "/panel/api/rules/delete", {"id": jr["data"]["id"]}, cookie=cookie)
+        assert st == 200
+        # 双端时间非法 → 400，不再静默存成全天（S-02）
+        st, j4c, _ = call("POST", "/panel/api/rules", {
+            "name": "时段双坏", "match_type": "contains", "pattern": "x",
+            "action": "recall", "active_hours": {"start": "x", "end": "y"}}, cookie=cookie)
+        assert st == 400 and "不完整" in j4c["error"], (st, j4c)
         # 启停 / 删除不存在的规则 → 400（此前静默成功）
         st, j5, _ = call("POST", "/panel/api/rules/toggle", {"id": 999999, "enabled": False}, cookie=cookie)
         assert st == 400 and "不存在" in j5["error"], (st, j5)
@@ -384,6 +403,34 @@ def main() -> int:
         assert st == 200, (st, j)
         st, j, _ = call("GET", "/panel/api/lexicon", cookie=cookie)
         assert j["data"]["stats"]["total"] == 1, j["data"]["stats"]
+        wid2 = j["data"]["words"][0]["id"]
+        # S-01：预演覆盖词库通道，且只读不写命中计数
+        st, jpv, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": noon, "group": "G1"}, cookie=cookie)
+        assert st == 200 and jpv["data"]["lexicon"]["matched"] is True, (st, jpv)
+        assert jpv["data"]["lexicon"]["action"] == "recall_mute" \
+            and jpv["data"]["lexicon"]["minutes"] == 30, jpv["data"]["lexicon"]
+        st, j, _ = call("GET", "/panel/api/lexicon", cookie=cookie)
+        assert j["data"]["words"][0]["hits"] == 0, "预演不得写词库命中计数"
+        # S-04 后端契约：传成员编号可预演共享白名单豁免
+        store.add_shared_list("whitelist", "M-VIP", "G1")
+        st, jpv2, _ = call("POST", "/panel/api/rules/test", {
+            "text": "来加微信", "role": "member", "at": noon, "group": "G1",
+            "member": "M-VIP"}, cookie=cookie)
+        assert st == 200 and jpv2["data"]["whitelisted"] is True \
+            and jpv2["data"]["lexicon"]["matched"] is False, (st, jpv2)
+        store.remove_shared_list("whitelist", "M-VIP", "G1")
+        # 词库启停 / 删除立即触发缓存失效回调；不存在的词条 → 400
+        before_inv = len(rule_invalidations)
+        st, jt, _ = call("POST", "/panel/api/lexicon/toggle", {"id": 999999, "enabled": False}, cookie=cookie)
+        assert st == 400 and "不存在" in jt["error"], (st, jt)
+        st, jd, _ = call("POST", "/panel/api/lexicon/delete", {"id": 999999}, cookie=cookie)
+        assert st == 400 and "不存在" in jd["error"], (st, jd)
+        st, jt, _ = call("POST", "/panel/api/lexicon/toggle", {"id": wid2, "enabled": False}, cookie=cookie)
+        assert st == 200, (st, jt)
+        st, jd, _ = call("POST", "/panel/api/lexicon/delete", {"id": wid2}, cookie=cookie)
+        assert st == 200, (st, jd)
+        assert len(rule_invalidations) == before_inv + 2, "词库启停/删除必须触发缓存失效回调"
 
         st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)

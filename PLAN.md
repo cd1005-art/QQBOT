@@ -894,6 +894,13 @@ keep_local = false      # 是否同时落盘一份
 
 版本 `1.33.1 → 1.33.2`，资源版本 `20270101a → 20270101b`。
 
+**R-20270101-02 审核结论（2027-01-01）**：**PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 4；UX 高 0 / 中 0 / 低 1，报告 `docs/独立审核/报告/R-20270101-02-codex.md`，耗时 12 分 31 秒）。5 项开工范围全部确认落地且四套检查全绿。残余均为请求外历史残留与边缘加固，记入待办、不阻塞上线：
+
+1. R2-S1：`_parse_id` 未捕获 `OverflowError`，手工构造原始 JSON `{"id": Infinity}` 时 `int(inf)` 抛错；浏览器 `JSON.stringify` 只会发 `null`（已归 0），基线同样未覆盖。下轮补 `except OverflowError: return 0`。
+2. R2-S2：GET 路由 `limit` / `days` 的 `int()` 仍把 `invalid literal for int()` 文本回给前端，后续与 S-A 统一固定中文 400。
+3. R2-S3：`/panel/api/schedules/toggle|delete` 仍用裸 `int(body.get("id") or 0)`，非法 id 无 JSON 响应；后续与 rules / lexicon 同口径改造。
+4. R2-S4（历史架构、UX 低）：多页内联 `onclick="delRule(${id},'${esc(name)}')"` 的类字符串拼参存在特殊字符闭合引号风险，需单独工单改 `data-*` + 事件委托。
+
 **v1.33.0 部署记录（2026-01-01）**：
 
 - 审核：`R-20261231-01`（r1 被中断，从日志还原问题并修，提交 `1c292ea`）→ `R-20261231-01-r2` **PASS WITH WARNINGS**（0 阻断 / 0 高危 / 5 建议，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）；建议项记入 §15.8 待办。

@@ -188,6 +188,12 @@ def check_static() -> list[str]:
          and '"rTestMember"' in rules_src, "试一试缺少可选成员编号输入或传参"),
         ("js/views/rules.js", "d.lexicon" in rules_src and "d.scope_note" in rules_src
          and "违禁词词库：" in rules_src, "预演结果未展示词库命中/跳过与未选群提示"),
+        # v1.33.2：成员输入单群条件提示、自动处置重复原因去重、词库未启用措辞
+        ("js/views/rules.js", "成员编号（单群豁免）" in rules_src
+         and "白名单豁免按单个群判定" in rules_src
+         and "仅勾 1 个作用群时生效" in rules_src, "成员编号输入未明示单群生效条件"),
+        ("js/views/rules.js", "dupAutoOff" in rules_src and "lex.enabled === false" in rules_src
+         and "lexBadge" in rules_src, "预演未去重自动处置原因或词库未启用仍显示未命中"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

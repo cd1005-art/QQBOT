@@ -367,6 +367,15 @@ def main() -> int:
         assert st == 400 and "不存在" in j5["error"], (st, j5)
         st, j6, _ = call("POST", "/panel/api/rules/delete", {"id": 999999}, cookie=cookie)
         assert st == 400 and "不存在" in j6["error"], (st, j6)
+        # S-A：非数字 / 列表 / 布尔 / 负数 id 统一返回固定中文 400，不暴露 int() 内部文本
+        for bad_id in ("abc", [1], True, -3, None):
+            st, j, _ = call("POST", "/panel/api/rules/toggle",
+                            {"id": bad_id, "enabled": False}, cookie=cookie)
+            assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
+            st, j, _ = call("POST", "/panel/api/rules/delete", {"id": bad_id}, cookie=cookie)
+            assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
         # 空文本 / 超长 → 400
         st, j, _ = call("POST", "/panel/api/rules/test", {"text": "  "}, cookie=cookie)
         assert st == 400, (st, j)
@@ -426,6 +435,14 @@ def main() -> int:
         assert st == 400 and "不存在" in jt["error"], (st, jt)
         st, jd, _ = call("POST", "/panel/api/lexicon/delete", {"id": 999999}, cookie=cookie)
         assert st == 400 and "不存在" in jd["error"], (st, jd)
+        for bad_id in ("abc", [1], True, -3, None):
+            st, j, _ = call("POST", "/panel/api/lexicon/toggle",
+                            {"id": bad_id, "enabled": False}, cookie=cookie)
+            assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
+            st, j, _ = call("POST", "/panel/api/lexicon/delete", {"id": bad_id}, cookie=cookie)
+            assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
         st, jt, _ = call("POST", "/panel/api/lexicon/toggle", {"id": wid2, "enabled": False}, cookie=cookie)
         assert st == 200, (st, jt)
         st, jd, _ = call("POST", "/panel/api/lexicon/delete", {"id": wid2}, cookie=cookie)

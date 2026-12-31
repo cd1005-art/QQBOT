@@ -881,7 +881,8 @@ class Store:
     def get_kv(self, key: str, default: str = "") -> str:
         with self._conn() as conn:
             row = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
-        return row["value"] if row else default
+        # key 存在但 value 为 NULL 时也要回落 default，避免下游把 None 当开关/动作值
+        return row["value"] if row and row["value"] is not None else default
 
     def set_kv(self, key: str, value: str):
         with self._conn() as conn:

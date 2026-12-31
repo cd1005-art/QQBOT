@@ -31,6 +31,21 @@ LOGIN_MAX_FAILS = 5
 LOGIN_WINDOW = 300
 
 
+def _parse_id(value) -> int:
+    """路由层统一解析记录 id：非数字 / 列表 / 布尔 / 非正数一律归 0。
+
+    交给 service 走「规则不存在 / 词条不存在」的固定中文提示，
+    不把 int() 的 Python 异常文本回给前端（S-A）。
+    """
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "qqbot-panel/0.3"
@@ -494,16 +509,16 @@ class _Handler(BaseHTTPRequestHandler):
             body = self._body()
             try:
                 self._json({"ok": True, "data": p.toggle_rule(
-                    int(body.get("id") or 0), bool(body.get("enabled")))})
-            except ValueError as exc:
+                    _parse_id(body.get("id")), bool(body.get("enabled")))})
+            except (ValueError, TypeError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/rules/delete":
             body = self._body()
             try:
-                self._json({"ok": True, "data": p.delete_rule(int(body.get("id") or 0))})
-            except ValueError as exc:
+                self._json({"ok": True, "data": p.delete_rule(_parse_id(body.get("id")))})
+            except (ValueError, TypeError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -548,7 +563,7 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 body = self._body()
                 self._json({"ok": True, "data": p.toggle_lexicon(
-                    int(body.get("id") or 0), bool(body.get("enabled")))})
+                    _parse_id(body.get("id")), bool(body.get("enabled")))})
             except (ValueError, TypeError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
@@ -556,7 +571,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/panel/api/lexicon/delete":
             try:
                 body = self._body()
-                self._json({"ok": True, "data": p.delete_lexicon(int(body.get("id") or 0))})
+                self._json({"ok": True, "data": p.delete_lexicon(_parse_id(body.get("id")))})
             except (ValueError, TypeError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return

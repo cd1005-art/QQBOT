@@ -2486,7 +2486,12 @@ def check_lexicon(store: Store):
 
     store.delete_lexicon(hit_id)
     assert store.lexicon_stats() == {"total": 1, "enabled": 1}, store.lexicon_stats()
-    return "违禁词词库 通过（解析去重 / 入库 / 命中处置 / 停用与总开关 / 角色范围 / 删除）"
+    # S-B：kv value 为 NULL 时必须回落 default，不得把 None 传给词库/规则引擎
+    with store._conn() as conn:
+        conn.execute("INSERT INTO kv(key, value, updated_at) VALUES('kv_null_probe', NULL, 0) "
+                     "ON CONFLICT(key) DO UPDATE SET value=NULL")
+    assert store.get_kv("kv_null_probe", "fallback") == "fallback"
+    return "违禁词词库 通过（解析去重 / 入库 / 命中处置 / 停用与总开关 / 角色范围 / 删除 / kv NULL 兜底）"
 
 
 def check_rule_hours():

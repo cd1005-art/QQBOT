@@ -507,7 +507,8 @@ def main() -> int:
         st, j, _ = call("GET", "/panel/api/audit?limit=500", cookie=cookie)
         assert st == 200, (st, j)
         for route in ("/panel/api/rules/toggle", "/panel/api/rules/delete",
-                      "/panel/api/lexicon/toggle", "/panel/api/schedules/toggle"):
+                      "/panel/api/lexicon/toggle", "/panel/api/lexicon/delete",
+                      "/panel/api/schedules/toggle", "/panel/api/schedules/delete"):
             st, j, _ = call("POST", route, {"id": 10 ** 30, "enabled": False}, cookie=cookie)
             assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
                 and "int(" not in j["error"] and "Overflow" not in j["error"], (route, st, j)

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/events（ES module，无构建） */
-import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20270101d";
+import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20270101e";
 
 export async function viewEvents() {
   $("#main").innerHTML = `
@@ -64,7 +64,11 @@ export const AUDIT_ACTION_TEXT = {
   kick: "移出成员", "lexicon-del": "删除违禁词", "lexicon-import": "导入违禁词",
   "lexicon-settings": "保存词库设置", "lexicon-toggle": "启停违禁词",
   "llm-save": "保存对话设置", "llm-tool": "群管指令执行", "menu-save": "保存单聊菜单",
-  "mute-all": "全员禁言", recall: "撤回消息", "reply-at": "@回复", report: "群内举报",
+  "mute-all": "全员禁言", mute: "禁言", "unmute": "解除禁言",
+  "blacklist-add": "加入黑名单", "blacklist-del": "移出黑名单",
+  "panel-create": "新建指令面板", "panel-update": "修改指令面板",
+  "welcome": "入群欢迎", "leave": "退群播报",
+  recall: "撤回消息", "reply-at": "@回复", report: "群内举报",
   review: "人工复核", "review-flag": "标记待审", "review-ignore": "忽略待审",
   "rule-add": "新增规则", "rule-del": "删除规则", "rule-toggle": "启停规则", "rule-update": "修改规则",
   schedule: "发送定时消息", "schedule-add": "新增定时任务", "schedule-del": "删除定时任务",
@@ -83,7 +87,14 @@ export const AUDIT_ACTION_TEXT = {
 };
 
 export function auditAction(a) {
-  return AUDIT_ACTION_TEXT[String(a || "")] || String(a || "");
+  const key = String(a || "");
+  if (AUDIT_ACTION_TEXT[key]) return AUDIT_ACTION_TEXT[key];
+  // 插件动作是动态串（plugin:<插件名>:<动作>），按前缀兜底，避免逐插件补表
+  if (key.startsWith("plugin:")) {
+    const p = key.split(":");
+    return "插件操作" + (p.length >= 3 ? ` · ${p[1]} · ${p[2]}` : "");
+  }
+  return key;
 }
 
 export function auditTable(rows) {
@@ -113,7 +124,8 @@ export function exportAudit() {
   const head = "时间,动作,群,对象,结果,详情";
   const body = rows.map(r => [new Date(r.ts * 1000).toLocaleString("zh-CN"), auditAction(r.action),
     r.group_openid || "", r.target_openid || "", r.ok ? "成功" : "失败", (r.result || "").replace(/,/g, "，")]
-    .map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+    // 导出前清洗换行与回车，避免多行结果在表格软件中断行
+    .map(v => `"${String(v).replace(/[\r\n]+/g, " ").replace(/"/g, '""')}"`).join(",")).join("\n");
   const blob = new Blob(["\ufeff" + head + "\n" + body], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);

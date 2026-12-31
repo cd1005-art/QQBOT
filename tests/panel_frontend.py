@@ -201,8 +201,12 @@ def check_static() -> list[str]:
          and '"schedule-toggle": "启停定时任务"' in events_src
          and '"schedule-del": "删除定时任务"' in events_src
          and "esc(auditAction(r.action))" in events_src
-         and "auditAction(r.action)" in events_src.split("export function exportAudit")[-1],
-         "审计页动作列或 CSV 导出未中文化"),
+         and "auditAction(r.action)" in events_src.split("export function exportAudit")[-1]
+         and '"unmute": "解除禁言"' in events_src and '"welcome": "入群欢迎"' in events_src
+         and '"leave": "退群播报"' in events_src and '"blacklist-add": "加入黑名单"' in events_src
+         and 'key.startsWith("plugin:")' in events_src
+         and r"replace(/[\r\n]+/g" in events_src,
+         "审计页动作列/插件动作兜底或 CSV 换行清洗未覆盖"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

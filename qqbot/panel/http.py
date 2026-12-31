@@ -594,7 +594,7 @@ class _Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 self._json({"ok": True, "data": p.toggle_lexicon(
                     _parse_id(body.get("id")), bool(body.get("enabled")))})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -602,7 +602,7 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 body = self._body()
                 self._json({"ok": True, "data": p.delete_lexicon(_parse_id(body.get("id")))})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -630,7 +630,7 @@ class _Handler(BaseHTTPRequestHandler):
                 p.store.log_action("schedule-toggle", None, str(sid),
                                    json.dumps({"enabled": enabled}, ensure_ascii=False), True, "toggled")
                 self._json({"ok": True, "data": {"id": sid, "enabled": enabled}})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -643,7 +643,7 @@ class _Handler(BaseHTTPRequestHandler):
                 p.store.delete_schedule(sid)
                 p.store.log_action("schedule-del", None, str(sid), "{}", True, "deleted")
                 self._json({"ok": True, "data": {"id": sid}})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 

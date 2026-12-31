@@ -857,3 +857,11 @@ keep_local = false      # 是否同时落盘一份
 - `days` 含非法元素（`9` / `"x"` / `True`）静默变全周 → 显式报错。
 - 规则启停 / 删除不校验存在性、改规则后引擎要等 2 秒 TTL → 迁入 `PanelService.toggle_rule/delete_rule` 并加 `on_rules_changed` 缓存失效回调（`bootstrap` 注入 `engine.invalidate`）。
 - `docs/ARCHITECTURE.md` 分层清单补齐 `appeal / checkin / lexicon / rules` 等；`web/landing.html` 规则卡片补时段与试一试；`docs.html` 补群开关与白名单说明。
+
+**R-20261231-01-r2 复核结论（2026-01-01）**：**PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 5，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）。r1 问题全部确认落地；建议项记入待办、不阻塞上线：
+1. 预演只覆盖关键词规则、不含违禁词词库通道（S-01，UX 中）：启用词库时预演可能报「没有规则会命中」而线上仍经词库处置 → 后续把词库命中纳入预演或文案明确说明。
+2. `normalize_hours` 在 `start`/`end` 两端都非法时 `valid=True` 会静默存为全天（S-02）→ 应判 `valid=False` 并报错。
+3. 保存路径 `days` 只收 int，读取路径 `int()` 宽松（S-03）→ 统一口径或写文档。
+4. 面板「试一试」无成员输入，白名单豁免提示仅 API 可触发（S-04）→ 可加可选成员输入。
+5. 规则勾选作用群且预演未选群时 `skip_reason=""`，前端不显示（S-05）→ 补「未指定测试群，按全部群预演」。
+6. 词库 `toggle`/`delete` 路由仍直连 store，未触发缓存失效回调（审核已指出，与规则通道不对称）。

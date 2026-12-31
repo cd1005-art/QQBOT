@@ -889,3 +889,9 @@ keep_local = false      # 是否同时落盘一份
 - 审核：`R-20261231-01`（r1 被中断，从日志还原问题并修，提交 `1c292ea`）→ `R-20261231-01-r2` **PASS WITH WARNINGS**（0 阻断 / 0 高危 / 5 建议，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）；建议项记入 §15.8 待办。
 - 部署：推送 main（`a7c8eba`）→ CI 构建 `sha-a7c8eba` / `latest` → 容器重建。验证：容器 healthy、容器内 `__version__ == 1.33.0`、面板与回调 200、静态 23/23 一致、`index v=20261231a`、`Cache-Control: no-cache, must-revalidate`；既有数据库 `rules.active_hours` 自动补列成功；`panel_frontend --live`（24 只读 + 11 群接口）通过；`panel_browser` 13 页 + 主题切换通过（部署后首跑 groups 页偶发 FAIL，连跑两次均通过，属已知首载偶发）。
 - 发版：tag `v1.33.0` 已推送；Release 附件 `qqbot-1.33.0.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `40ad8cca…c7de` 与 `SHA256SUMS` 一致，包内 151 文件、已排除 config.toml 与 data/；GHCR 有 `v1.33.0` 标签。
+
+**v1.33.1 部署记录（2027-01-01）**：
+
+- 审核：`R-20270101-01` **PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 2，报告 `docs/独立审核/报告/R-20270101-01-codex.md`，耗时 12 分 46 秒）。v1.33.0 的 6 项建议全部确认落地；残余 2 条代码健壮性建议 + 3 条 UX 建议已登记待办。代码提交 `3a6a3d0`，文档同步 `60af0c7`（纯文档轮次，按既有规则未重新送审）。
+- 部署：推送 main → CI docker #145 构建 `sha-60af0c7` / `latest` → 部署 192.168.5.17（首次拉取遇 IPv6 connection reset，重试成功）。验证：容器 healthy、容器内 `__version__ == 1.33.1`、面板与回调 200、静态 23/23 一致、`index v=20270101a`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换全通过。
+- 发版：tag `v1.33.1` 已推送；Release 附件 `qqbot-1.33.1.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `b4b867a7…9dd24` 与 `SHA256SUMS` 一致，包内 153 文件、含 `matching.py`、已排除 config.toml / data/ / .github；GHCR 有 `v1.33.1` 与 `latest` 标签。

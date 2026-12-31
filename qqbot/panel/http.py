@@ -41,9 +41,26 @@ def _parse_id(value) -> int:
         return 0
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # inf 会让 int() 抛 OverflowError，nan 抛 ValueError，均归 0（R2-S1）
         return 0
     return n if n > 0 else 0
+
+
+def _query_int(qs: dict, key: str, default: int) -> int:
+    """GET 查询参数安全解析：缺省回落 default，非法值报固定中文 400。
+
+    避免 `invalid literal for int()…` 等 Python 异常文本回给前端（R2-S2）。
+    """
+    raw = qs.get(key, [None])[0]
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"参数 {key} 无效")
+    try:
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"参数 {key} 无效") from None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -244,18 +261,18 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/inactive"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.inactive_members(
-                    g, int(qs.get("days", ["30"])[0]))})
+                    g, _query_int(qs, "days", 30))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/announces"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_announces(
-                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["10"])[0]), 50))})
+                    g, qs.get("cursor", [""])[0], min(_query_int(qs, "limit", 10), 50))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/blacklist"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.blacklist(
-                    g, qs.get("cursor", [""])[0], min(int(qs.get("limit", ["20"])[0]), 100))})
+                    g, qs.get("cursor", [""])[0], min(_query_int(qs, "limit", 20), 100))})
             elif path == "/panel/api/join-strategies":
                 self._json({"ok": True, "data": p.strategies(
-                    qs.get("cursor", [""])[0], min(int(qs.get("limit", ["50"])[0]), 100))})
+                    qs.get("cursor", [""])[0], min(_query_int(qs, "limit", 50), 100))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/member") \
                     and len(path.split("/")) == 6:
                 g = path.split("/")[4]
@@ -266,33 +283,33 @@ class _Handler(BaseHTTPRequestHandler):
             elif path.startswith("/panel/api/groups/") and path.endswith("/messages"):
                 g = path.split("/")[4]
                 q = qs.get("q", [""])[0]
-                n = int(qs.get("limit", ["50"])[0])
+                n = _query_int(qs, "limit", 50)
                 rows = (p.store.search_messages(g, q, n) if q else p.store.messages(g, n))
                 self._json({"ok": True, "data": [dict(r) for r in rows]})
             elif path == "/panel/api/reviews":
                 self._json({"ok": True, "data": p.pending_reviews(
-                    min(int(qs.get("limit", ["50"])[0]), 200), qs.get("group", [""])[0],
+                    min(_query_int(qs, "limit", 50), 200), qs.get("group", [""])[0],
                     qs.get("scope", ["pending"])[0])})
             elif path == "/panel/api/appeals":
                 res = p.list_appeals(
-                    qs.get("status", ["open"])[0], min(int(qs.get("limit", ["50"])[0]), 200),
+                    qs.get("status", ["open"])[0], min(_query_int(qs, "limit", 50), 200),
                     qs.get("group", [""])[0])
                 self._json({"ok": True, "data": res["rows"],
                             "open_count": res["open_count"],
                             "enabled": res["enabled"]})
             elif path == "/panel/api/events":
                 t = qs.get("type", [None])[0]
-                n = int(qs.get("limit", ["50"])[0])
+                n = _query_int(qs, "limit", 50)
                 self._json({"ok": True, "data": [dict(r) for r in p.store.event_stream(n, t)]})
             elif path == "/panel/api/audit":
-                self._json({"ok": True, "data": [dict(r) for r in p.store.recent_audit(int(qs.get("limit", ["50"])[0]))]})
+                self._json({"ok": True, "data": [dict(r) for r in p.store.recent_audit(_query_int(qs, "limit", 50))]})
             elif path.startswith("/panel/api/groups/") and path.endswith("/stats"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_detail(g)})
             elif path.startswith("/panel/api/groups/") and path.endswith("/insights"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_insights(
-                    g, int(qs.get("days", ["7"])[0]), int(qs.get("limit", ["10"])[0]))})
+                    g, _query_int(qs, "days", 7), _query_int(qs, "limit", 10))})
             elif path.startswith("/panel/api/groups/") and path.endswith("/quota"):
                 g = path.split("/")[4]
                 self._json({"ok": True, "data": p.group_quota(g)})
@@ -304,7 +321,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.instances_info()})
             elif path == "/panel/api/images":
                 self._json({"ok": True, "data": p.images_list(
-                    int(qs.get("limit", ["100"])[0]))})
+                    _query_int(qs, "limit", 100))})
             elif path == "/panel/api/batchaudit":
                 self._json({"ok": True, "data": p.batchaudit_settings()})
             elif path == "/panel/api/shared-lists":
@@ -315,19 +332,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "data": p.vision_settings()})
             elif path == "/panel/api/vision/results":
                 self._json({"ok": True, "data": [dict(r) for r in
-                                                 p.store.recent_disposals(int(qs.get("limit", ["30"])[0]))]})
+                                                 p.store.recent_disposals(_query_int(qs, "limit", 30))]})
             elif path == "/panel/api/llm":
                 self._json({"ok": True, "data": p.llm_settings()})
             elif path == "/panel/api/chat":
                 self._json({"ok": True, "data": [dict(r) for r in
-                                                 p.store.recent_chats(int(qs.get("limit", ["40"])[0]))]})
+                                                 p.store.recent_chats(_query_int(qs, "limit", 40))]})
             elif path == "/panel/api/rules":
                 self._json({"ok": True, "data": [dict(r) for r in p.store.list_rules()]})
             elif path == "/panel/api/lexicon":
                 self._json({"ok": True, "data": p.lexicon_list()})
             elif path == "/panel/api/disposals":
                 self._json({"ok": True, "data": [dict(r) for r in
-                                                 p.store.recent_disposals(int(qs.get("limit", ["60"])[0]))]})
+                                                 p.store.recent_disposals(_query_int(qs, "limit", 60))]})
             elif path == "/panel/api/schedules":
                 self._json({"ok": True, "data": [dict(r) for r in p.store.list_schedules()]})
             elif path.startswith("/panel/api/groups/") and path.endswith("/setting"):
@@ -344,13 +361,13 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/panel/api/panels":
                 self._json({"ok": True, "data": p.panels(
                     qs.get("scope", ["group"])[0], qs.get("cursor", [""])[0],
-                    min(int(qs.get("limit", ["20"])[0]), 50))})
+                    min(_query_int(qs, "limit", 20), 50))})
             elif path == "/panel/api/settings":
                 self._json({"ok": True, "data": p.settings()})
             elif path == "/panel/api/joins":
                 self._json({"ok": True, "data": p.joins(
                     qs.get("group", [""])[0], qs.get("cursor", [""])[0],
-                    min(int(qs.get("limit", ["20"])[0]), 100))})
+                    min(_query_int(qs, "limit", 20), 100))})
             elif path == "/panel/api/backup":
                 fname, data = p.backup_bytes()
                 self._send(200, data, "application/octet-stream",
@@ -584,22 +601,37 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/panel/api/schedules/toggle":
-            body = self._body()
-            sid = int(body.get("id") or 0)
-            enabled = bool(body.get("enabled"))
-            p.store.set_schedule_enabled(sid, enabled)
-            if enabled:
-                for r in p.store.list_schedules():
-                    if r["id"] == sid:
-                        p.store.finish_schedule(sid, next_after(r["cron"]), r["last_result"] or "已排程")
-            self._json({"ok": True})
+            # 与 rules / lexicon 同口径：安全解析 id + 存在性校验 + 固定中文 400（R2-S3）
+            try:
+                body = self._body()
+                sid = _parse_id(body.get("id"))
+                rows = p.store.list_schedules()
+                if not sid or not any(r["id"] == sid for r in rows):
+                    raise ValueError("定时任务不存在")
+                enabled = bool(body.get("enabled"))
+                p.store.set_schedule_enabled(sid, enabled)
+                if enabled:
+                    for r in rows:
+                        if r["id"] == sid:
+                            p.store.finish_schedule(sid, next_after(r["cron"]), r["last_result"] or "已排程")
+                p.store.log_action("schedule-toggle", None, str(sid),
+                                   json.dumps({"enabled": enabled}, ensure_ascii=False), True, "toggled")
+                self._json({"ok": True, "data": {"id": sid, "enabled": enabled}})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/schedules/delete":
-            body = self._body()
-            p.store.delete_schedule(int(body.get("id") or 0))
-            p.store.log_action("schedule-del", None, str(body.get("id")), "{}", True, "deleted")
-            self._json({"ok": True})
+            try:
+                body = self._body()
+                sid = _parse_id(body.get("id"))
+                if not sid or not any(r["id"] == sid for r in p.store.list_schedules()):
+                    raise ValueError("定时任务不存在")
+                p.store.delete_schedule(sid)
+                p.store.log_action("schedule-del", None, str(sid), "{}", True, "deleted")
+                self._json({"ok": True, "data": {"id": sid}})
+            except (ValueError, TypeError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/panel/api/shared-lists/add":

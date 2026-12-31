@@ -449,6 +449,40 @@ def main() -> int:
         assert st == 200, (st, jd)
         assert len(rule_invalidations) == before_inv + 2, "词库启停/删除必须触发缓存失效回调"
 
+        # R2-S1：_parse_id 对 inf / nan / 非数字 / 列表一律归 0
+        from qqbot.panel.http import _parse_id
+        for v in (float("inf"), float("-inf"), float("nan"), "abc", [1], True, None, -3, {}):
+            assert _parse_id(v) == 0, v
+        assert _parse_id("12") == 12 and _parse_id(7) == 7
+
+        # R2-S2：GET limit / days 非法时固定中文 400，不回 Python int() 文本
+        for bad_url in ("/panel/api/events?limit=abc", "/panel/api/audit?limit=inf",
+                        "/panel/api/groups/G1/insights?days=x",
+                        "/panel/api/groups/G1/insights?days=7&limit=nope"):
+            st, j, _ = call("GET", bad_url, cookie=cookie)
+            assert st == 400 and "无效" in j["error"] \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_url, st, j)
+        st, j, _ = call("GET", "/panel/api/events?limit=50", cookie=cookie)
+        assert st == 200, (st, j)
+
+        # R2-S3：schedules 启停 / 删除与 rules / lexicon 同口径（安全 id + 存在性 + 审计）
+        for bad_id in ("abc", [1], True, -3, None, 999999):
+            st, j, _ = call("POST", "/panel/api/schedules/toggle",
+                            {"id": bad_id, "enabled": False}, cookie=cookie)
+            assert st == 400 and "不存在" in j["error"] \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
+            st, j, _ = call("POST", "/panel/api/schedules/delete", {"id": bad_id}, cookie=cookie)
+            assert st == 400 and "不存在" in j["error"] \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_id, st, j)
+        st, j, _ = call("POST", "/panel/api/schedules", {
+            "name": "测试任务", "cron": "0 9 * * *", "text": "早上好"}, cookie=cookie)
+        assert st == 200 and j["data"]["id"] > 0, (st, j)
+        sid = j["data"]["id"]
+        st, j, _ = call("POST", "/panel/api/schedules/toggle", {"id": sid, "enabled": False}, cookie=cookie)
+        assert st == 200 and j["data"]["enabled"] is False, (st, j)
+        st, j, _ = call("POST", "/panel/api/schedules/delete", {"id": sid}, cookie=cookie)
+        assert st == 200 and j["data"]["id"] == sid, (st, j)
+
         st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)
 

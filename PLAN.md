@@ -901,6 +901,14 @@ keep_local = false      # 是否同时落盘一份
 3. R2-S3：`/panel/api/schedules/toggle|delete` 仍用裸 `int(body.get("id") or 0)`，非法 id 无 JSON 响应；后续与 rules / lexicon 同口径改造。
 4. R2-S4（历史架构、UX 低）：多页内联 `onclick="delRule(${id},'${esc(name)}')"` 的类字符串拼参存在特殊字符闭合引号风险，需单独工单改 `data-*` + 事件委托。
 
+**v1.33.3 清理 R2-S1~S3（2027-01-01）**：按用户确认处理的 3 条小型一致性加固，送 `R-20270101-03` 审核：
+
+1. R2-S1：`_parse_id` 的 `except` 补 `OverflowError`，`inf` / `-inf` / `nan` / 非数字 / 列表 / bool / 非正数一律归 0；补边界单元测试。
+2. R2-S2：新增 `_query_int(qs, key, default)`，GET 的 16 处 `limit` / `days` 参数全部改走它，非法值返回「参数 xxx 无效」400；补四类 URL 断言。
+3. R2-S3：`/panel/api/schedules/toggle|delete` 改用 `_parse_id` + 任务存在性校验 + 写审计 + `(ValueError, TypeError) → 400`；补六类非法 id 与正常启停删除断言。
+
+版本 `1.33.2 → 1.33.3`，资源版本 `20270101b → 20270101c`。R2-S4（内联 onclick 引号拼参）作为历史架构问题保留单独工单，不在本轮范围。
+
 **v1.33.0 部署记录（2026-01-01）**：
 
 - 审核：`R-20261231-01`（r1 被中断，从日志还原问题并修，提交 `1c292ea`）→ `R-20261231-01-r2` **PASS WITH WARNINGS**（0 阻断 / 0 高危 / 5 建议，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）；建议项记入 §15.8 待办。

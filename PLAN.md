@@ -909,6 +909,23 @@ keep_local = false      # 是否同时落盘一份
 
 版本 `1.33.2 → 1.33.3`，资源版本 `20270101b → 20270101c`。R2-S4（内联 onclick 引号拼参）作为历史架构问题保留单独工单，不在本轮范围。
 
+**R-20270101-03 审核结论（2027-01-01）**：**PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 7；UX 高 0 / 中 3 / 低 3，报告 `docs/独立审核/报告/R-20270101-03-codex.md`，耗时 12 分 30 秒）。R2-S1~S3 均已落地，但审核用独立只读探针发现 `_query_int` / `_parse_id` 的边界未收口：
+
+- S-1（中）：400 位超大 `limit` 穿过 `min()` 到 SQLite 触发 `OverflowError` 500 并回显异常文本（审计页唯一数据源，可白屏）。
+- S-2（中）：负数 / 0 放行，`LIMIT -N` 等价于不限制，绕过所有上限。
+- S-3（中）：超大 id 在 `rules/toggle|delete` 走 `get_rule()` 抛 `OverflowError`，连接断开无任何 HTTP 响应。
+- S-4（低）：新增断言未覆盖上述三类输入；S-5（低）：500 兜底回显异常类名与原文；S-6（中 UX）：审计页动作列显示英文 `schedule-toggle`；S-7（低 UX）：`schedules.js` 无网络异常兜底（全站视图既有模式）。
+
+**v1.33.4 r2 补修（2027-01-01，送 `R-20270101-03-r2`）**：
+
+1. `_query_int` 拒绝 `n <= 0`（固定中文「参数 xxx 无效」400），正值夹到 `MAX_QUERY_INT=10000`（远高于业务上限 200，消除 SQLite `OverflowError`）。
+2. `_parse_id` 超过 `2**53` 归 0；rules / lexicon / schedules 路由 `except` 补 `OverflowError`，超大 id 统一 400「不存在」。
+3. `do_GET` / `do_POST` 的 500 与预演兜底改固定中文，异常细节仅服务端打印留痕。
+4. `web/panel/js/views/events.js` 新增 `AUDIT_ACTION_TEXT` / `auditAction()`，审计表与 CSV 导出统一中文动作名，未知回落原串。
+5. `tests/panel_http.py` 补超大整数 / 负数 / 0 / 500 文案兜底断言；`tests/panel_frontend.py` 补审计动作中文化契约。
+
+版本 `1.33.3 → 1.33.4`，资源版本 `20270101c → 20270101d`。S-7（全站前端网络异常兜底）与 R2-S4（内联 onclick 拼参）留作历史架构工单。
+
 **v1.33.0 部署记录（2026-01-01）**：
 
 - 审核：`R-20261231-01`（r1 被中断，从日志还原问题并修，提交 `1c292ea`）→ `R-20261231-01-r2` **PASS WITH WARNINGS**（0 阻断 / 0 高危 / 5 建议，报告 `docs/独立审核/报告/R-20261231-01-r2-codex.md`）；建议项记入 §15.8 待办。

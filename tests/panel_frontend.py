@@ -145,6 +145,7 @@ def check_static() -> list[str]:
     app_src = rel_map["app.js"].read_text(encoding="utf-8")
     starmsg_src = rel_map["js/starmsg.js"].read_text(encoding="utf-8") if "js/starmsg.js" in rel_map else ""
     rules_src = rel_map["js/views/rules.js"].read_text(encoding="utf-8")
+    events_src = rel_map["js/views/events.js"].read_text(encoding="utf-8")
     setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
     contracts = [
         ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
@@ -194,6 +195,14 @@ def check_static() -> list[str]:
          and "仅勾 1 个作用群时生效" in rules_src, "成员编号输入未明示单群生效条件"),
         ("js/views/rules.js", "dupAutoOff" in rules_src and "lex.enabled === false" in rules_src
          and "lexBadge" in rules_src, "预演未去重自动处置原因或词库未启用仍显示未命中"),
+        # v1.33.3 r2：审计动作中文映射（含本轮新增 schedule-toggle / schedule-del）
+        ("js/views/events.js", "AUDIT_ACTION_TEXT" in events_src
+         and "export function auditAction" in events_src
+         and '"schedule-toggle": "启停定时任务"' in events_src
+         and '"schedule-del": "删除定时任务"' in events_src
+         and "esc(auditAction(r.action))" in events_src
+         and "auditAction(r.action)" in events_src.split("export function exportAudit")[-1],
+         "审计页动作列或 CSV 导出未中文化"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

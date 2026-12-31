@@ -483,6 +483,46 @@ def main() -> int:
         st, j, _ = call("POST", "/panel/api/schedules/delete", {"id": sid}, cookie=cookie)
         assert st == 200 and j["data"]["id"] == sid, (st, j)
 
+        # S-1/S-2/S-3/S-4：超大整数、负数、0 与 500 文案兜底回归
+        from qqbot.panel.http import _query_int, MAX_QUERY_INT
+        for big in (10 ** 30, 2 ** 63, "9" * 400):
+            assert _parse_id(big) == 0, big
+        assert _query_int({"limit": ["9" * 400]}, "limit", 50) == MAX_QUERY_INT
+        for bad in ("-5", "0"):
+            try:
+                _query_int({"limit": [bad]}, "limit", 50)
+                raise AssertionError(f"未拦截非正数: {bad}")
+            except ValueError:
+                pass
+        for bad_url in ("/panel/api/audit?limit=-5", "/panel/api/audit?limit=0",
+                        "/panel/api/groups/G1/insights?days=7&limit=-1"):
+            st, j, _ = call("GET", bad_url, cookie=cookie)
+            assert st == 400 and "无效" in j["error"] \
+                and "int(" not in j["error"] and "literal" not in j["error"], (bad_url, st, j)
+        # 超大整数夹到上限后正常 200，不再触发 SQLite OverflowError 500
+        for big_url in ("/panel/api/events?limit=" + "9" * 400,
+                        "/panel/api/audit?limit=" + "9" * 400):
+            st, j, _ = call("GET", big_url, cookie=cookie)
+            assert st == 200 and j["ok"], (big_url, st, j)
+        st, j, _ = call("GET", "/panel/api/audit?limit=500", cookie=cookie)
+        assert st == 200, (st, j)
+        for route in ("/panel/api/rules/toggle", "/panel/api/rules/delete",
+                      "/panel/api/lexicon/toggle", "/panel/api/schedules/toggle"):
+            st, j, _ = call("POST", route, {"id": 10 ** 30, "enabled": False}, cookie=cookie)
+            assert st == 400 and ("不存在" in j["error"] or "缺少" in j["error"]) \
+                and "int(" not in j["error"] and "Overflow" not in j["error"], (route, st, j)
+        # S-5：未预期异常只回固定中文 500，不泄露异常类名与内部文本
+        orig_recent_audit = httpd.panel.store.recent_audit
+        def _boom(*a, **k):
+            raise RuntimeError("SECRET_INTERNAL_DETAIL")
+        httpd.panel.store.recent_audit = _boom
+        try:
+            st, j, _ = call("GET", "/panel/api/audit", cookie=cookie)
+        finally:
+            httpd.panel.store.recent_audit = orig_recent_audit
+        assert st == 500 and j["error"] == "服务暂时不可用，请稍后重试" \
+            and "SECRET_INTERNAL_DETAIL" not in j["error"] and "RuntimeError" not in j["error"], (st, j)
+
         st, j, _ = call("POST", "/panel/api/vision", {"image_search": True}, cookie=cookie)
         assert st == 200, (st, j)
 

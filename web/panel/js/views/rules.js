@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101c";
-import { disposalTable } from "./groups.js?v=20270101c";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101d";
+import { disposalTable } from "./groups.js?v=20270101d";
 
 export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
                       reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };

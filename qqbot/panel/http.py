@@ -44,13 +44,19 @@ def _parse_id(value) -> int:
     except (TypeError, ValueError, OverflowError):
         # inf 会让 int() 抛 OverflowError，nan 抛 ValueError，均归 0（R2-S1）
         return 0
-    return n if n > 0 else 0
+    # 超过 2**53 的 id 无法安全落入 SQLite INTEGER（否则 get_rule 会抛 OverflowError
+    # 导致连接断开），统一归 0 走固定中文「不存在」400
+    return n if 0 < n <= 2 ** 53 else 0
+
+
+MAX_QUERY_INT = 10000  # 远高于所有 GET 业务上限（<=200），同时避免 SQLite LIMIT 溢出
 
 
 def _query_int(qs: dict, key: str, default: int) -> int:
-    """GET 查询参数安全解析：缺省回落 default，非法值报固定中文 400。
+    """GET 查询参数安全解析：缺省回落 default，非正数报固定中文 400，超大值夹到上限。
 
-    避免 `invalid literal for int()…` 等 Python 异常文本回给前端（R2-S2）。
+    既避免 `invalid literal for int()…` 文本回显，也防止负数绕过 LIMIT 上限
+    或 400 位整数触发 SQLite OverflowError 500（S-1/S-2）。
     """
     raw = qs.get(key, [None])[0]
     if raw is None or raw == "":
@@ -58,9 +64,12 @@ def _query_int(qs: dict, key: str, default: int) -> int:
     if isinstance(raw, bool):
         raise ValueError(f"参数 {key} 无效")
     try:
-        return int(raw)
+        n = int(raw)
     except (TypeError, ValueError, OverflowError):
         raise ValueError(f"参数 {key} 无效") from None
+    if n <= 0:
+        raise ValueError(f"参数 {key} 无效")
+    return min(n, MAX_QUERY_INT)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -387,7 +396,9 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
         except Exception as exc:
-            self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+            # 500 不回显异常类名/原文，服务端打印留痕（S-5）
+            print(f"[panel] 未预期异常 {type(exc).__name__}: {exc}", flush=True)
+            self._json({"ok": False, "error": "服务暂时不可用，请稍后重试"}, 500)
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
@@ -527,7 +538,7 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 self._json({"ok": True, "data": p.toggle_rule(
                     _parse_id(body.get("id")), bool(body.get("enabled")))})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -535,7 +546,7 @@ class _Handler(BaseHTTPRequestHandler):
             body = self._body()
             try:
                 self._json({"ok": True, "data": p.delete_rule(_parse_id(body.get("id")))})
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
@@ -548,7 +559,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 hit = _matches(rule, text)
             except Exception as exc:
-                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
+                print(f"[panel] 预演异常 {type(exc).__name__}: {exc}", flush=True)
+                self._json({"ok": False, "error": "预演失败，请稍后重试"}, 400)
                 return
             # 新增：完整预演（哪条规则命中、会执行什么、是否被时段/角色/群范围挡掉）
             try:
@@ -557,7 +569,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
                 return
             except Exception as exc:
-                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 400)
+                print(f"[panel] 预演异常 {type(exc).__name__}: {exc}", flush=True)
+                self._json({"ok": False, "error": "预演失败，请稍后重试"}, 400)
                 return
             self._json({"ok": True, "data": {"hit": hit, **preview}})
             return
@@ -863,7 +876,8 @@ class _Handler(BaseHTTPRequestHandler):
             except AuthError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:
-                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+                print(f"[panel] 未预期异常 {type(exc).__name__}: {exc}", flush=True)
+                self._json({"ok": False, "error": "服务暂时不可用，请稍后重试"}, 500)
             return
 
         if path.startswith("/panel/api/join-strategies/"):
@@ -880,7 +894,8 @@ class _Handler(BaseHTTPRequestHandler):
             except AuthError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:
-                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+                print(f"[panel] 未预期异常 {type(exc).__name__}: {exc}", flush=True)
+                self._json({"ok": False, "error": "服务暂时不可用，请稍后重试"}, 500)
             return
 
         self._json({"ok": False, "error": "not found"}, 404)

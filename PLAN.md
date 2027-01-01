@@ -978,3 +978,10 @@ A-4（days 静默夹取）、U-2（审计页筛选/截断提示）、处置表�
 4. A-4：`days` 上限明确（inactive_members / cleanup 1~3650、group_insights 1~30），固定中文 400。
 5. 测试脚本裸 `opener.open` 统一 `_retry_open`（封禁期 429 用例）。
 6. 版本 `1.33.5 → 1.33.6`，资源版本 `20270101e → 20270101f`。离线全量通过：layers / smoke / panel_http / panel_frontend / node --check 全绿。
+
+**v1.33.6 r1 审核与补修（2027-01-01，送 `R-20270101-04-r2`）**：
+
+- r1（`R-20270101-04`，PASS WITH WARNINGS，0 阻断 / 0 高危 / 建议 11，报告 `R-20270101-04-codex.md`，19m12s）：R2-S4 / S-7 / 处置表 / A-4 主线全部确认落地，data-* ↔ dataset 签名逐一比对一致、内联插值残留 13 处均为数字 / 布尔、43 处资源版本一致。
+- 补修 S-1~S-9：S-3 `_body()` `parse_constant` 拒 `Infinity`/`NaN`（400，覆盖全部 POST）；S-2 `group_insights` days 越界显式 400；S-4 处置表补 `manual`/`appeal`；S-5 `panelDrawer` 负下标兜底；S-6 测试 6 处裸 open 统一 `_retry_open`；S-7 群下拉 option 补 `esc()`；S-9 面板表头中文化；S-1/S-8 前端契约（data-* ↔ dataset 一致性弱断言、断言不绑死实现）。
+- S-10（数字 id 内联）按报告口径登记备查；S-11（请求文档改动混列）已在本轮请求分列修正。
+- 提交链：`b6cf453`（主体）→ `13371e1`（文档）→ `b5e6f9d`（请求）→ `d9c1b42`（S-1~S-9 补修）→ `5afbd8b`（untrack changes.diff）。

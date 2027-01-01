@@ -969,3 +969,12 @@ A-4（days 静默夹取）、U-2（审计页筛选/截断提示）、处置表�
 - 部署：main `fce42ec` → CI `sha-fce42ec` → 192.168.5.17 一次拉取成功。验证：容器 healthy、容器内 `__version__ == 1.33.5`、面板与回调 200、静态 23/23、`index v=20270101e`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换全通过。
 - 发版：tag `v1.33.5` 已推送；Release 附件 `qqbot-1.33.5.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `0d488815…6a81` 与 `SHA256SUMS` 一致，包内 161 文件、已排除 config.toml / data/ / .github；GHCR 有 `v1.33.5` 与 `latest` 标签。
 - 残余待办（范围外）：R2-S4 内联 onclick 拼参、S-7 全站前端网络异常兜底、U-2 审计页筛选/截断提示、处置表英文动作中文化、A-4 `days` 静默夹取、测试脚本裸 `opener.open` 偶发 `ConnectionResetError`。
+
+**v1.33.6 历史技术债清理（2027-01-01，送 `R-20270101-04`）**：
+
+1. R2-S4 内联事件改造收口：审批 / 图床 / 入群 / 面板 / 规则 / 词库 / 定时任务 / 群成员 / 复核 / 共享名单约 60 处字符串拼参全部改为 `data-*` + `this.dataset`；剩余内联插值仅纯数字 / 布尔（服务端 `_parse_id` / `_query_int` 已收口），`sharedlists.js` 的 `JSON.stringify` 单引号注入面一并消除。
+2. S-7：`core.js api()` 捕获 fetch 断网 / 断连，返回 `{ok:false, network:true}` 并 toast 提示。
+3. 处置表动作中文化：`groups.js disposalAction()` 前缀×后缀组合映射，未知回落原串。
+4. A-4：`days` 上限明确（inactive_members / cleanup 1~3650、group_insights 1~30），固定中文 400。
+5. 测试脚本裸 `opener.open` 统一 `_retry_open`（封禁期 429 用例）。
+6. 版本 `1.33.5 → 1.33.6`，资源版本 `20270101e → 20270101f`。离线全量通过：layers / smoke / panel_http / panel_frontend / node --check 全绿。

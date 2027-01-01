@@ -1,0 +1,651 @@
+diff --git a/qqbot/__init__.py b/qqbot/__init__.py
+index ede2904..d7b41f2 100644
+--- a/qqbot/__init__.py
++++ b/qqbot/__init__.py
+@@ -1,4 +1,4 @@
+ """QQ 群管理工具（官方 OpenAPI + Webhook）。"""
+ 
+ __all__ = ["config", "auth", "api", "sign", "store", "ingest", "webhook", "cli"]
+-__version__ = "1.33.5"
++__version__ = "1.33.6"
+diff --git a/qqbot/panel/http.py b/qqbot/panel/http.py
+index b781467..0653572 100644
+--- a/qqbot/panel/http.py
++++ b/qqbot/panel/http.py
+@@ -57,6 +57,8 @@ def _query_int(qs: dict, key: str, default: int) -> int:
+ 
+     既避免 `invalid literal for int()…` 文本回显，也防止负数绕过 LIMIT 上限
+     或 400 位整数触发 SQLite OverflowError 500（S-1/S-2）。
++    超过 MAX_QUERY_INT 静默夹到上限属预期行为（A-4）：业务层若另有更严上限，
++    以业务层二次收口为准（如 group_insights 的 days <= 30）。
+     """
+     raw = qs.get(key, [None])[0]
+     if raw is None or raw == "":
+diff --git a/tests/panel_http.py b/tests/panel_http.py
+index b2e2d53..cf0598a 100644
+--- a/tests/panel_http.py
++++ b/tests/panel_http.py
+@@ -27,6 +27,25 @@ from qqbot.store import Store  # noqa: E402
+ from qqbot.webhook import _Handler as _HookHandler, _Server as _HookServer  # noqa: E402
+ 
+ 
++def _retry_open(opener, req, timeout=5):
++    """本地 HTTP 偶发 ConnectionReset（Windows 连接复用）重试一次；HTTPError 原样抛给调用方。
++
++    测试脚本里裸 opener.open 的块没有主 call() 的重试兜底，长跑时偶发 exit=1（A-1'）。
++    """
++    last = None
++    for attempt in range(2):
++        try:
++            with opener.open(req, timeout=timeout) as resp:
++                return resp.status, resp.headers, resp.read()
++        except urllib.error.HTTPError:
++            raise
++        except (ConnectionResetError, urllib.error.URLError, ConnectionAbortedError) as exc:
++            last = exc
++            if attempt == 0:
++                continue
++    raise last
++
++
+ class FakeApi:
+     def __init__(self):
+         self.calls: list[tuple] = []
+@@ -1088,9 +1107,8 @@ def main() -> int:
+         assert st == 200 and st_data["db_size"]["total_bytes"] > 0, (st, j)
+         assert "messages" in st_data["db_size"]["counts"] and st_data["retention_days"] == 0, st_data
+         req = urllib.request.Request(base + "/panel/api/backup", headers={"Cookie": cookie})
+-        with opener.open(req, timeout=10) as resp:
+-            bak = resp.read()
+-            assert resp.status == 200 and "attachment" in (resp.headers.get("Content-Disposition") or "")
++        _st_bak, _hdr_bak, bak = _retry_open(opener, req, 10)
++        assert _st_bak == 200 and "attachment" in (_hdr_bak.get("Content-Disposition") or "")
+         assert bak[:16] == b"SQLite format 3\x00", bak[:16]
+         with store._conn() as conn:
+             conn.execute("INSERT INTO messages(message_id, group_openid, member_openid, content, created_at) "
+@@ -1404,8 +1422,8 @@ def main() -> int:
+             req = urllib.request.Request(base3 + path, data=json.dumps(body).encode(), method="POST",
+                                          headers={"Content-Type": "application/json", **(extra or {})})
+             try:
+-                with op3.open(req, timeout=10) as resp:
+-                    return resp.status, json.loads(resp.read().decode())
++                st3, _h3, data3 = _retry_open(op3, req, 10)
++                return st3, json.loads(data3.decode())
+             except urllib.error.HTTPError as exc:
+                 return exc.code, json.loads(exc.read().decode())
+ 
+@@ -1777,7 +1795,7 @@ def main() -> int:
+         req = urllib.request.Request(f"http://127.0.0.1:{port2}/panel/api/overview",
+                                      headers={"Cookie": old_cookie})
+         try:
+-            opener.open(req, timeout=5)
++            _retry_open(opener, req, 5)
+             raise AssertionError("改密码后旧 Cookie 仍然有效")
+         except urllib.error.HTTPError as exc:
+             assert exc.code == 401, exc.code
+@@ -1790,7 +1808,7 @@ def main() -> int:
+             req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
+                                          headers={"Content-Type": "application/json", **hdr_ip})
+             try:
+-                opener.open(req, timeout=5)
++                _retry_open(opener, req, 5)
+                 raise AssertionError("错误密码居然登录成功")
+             except urllib.error.HTTPError as exc:
+                 assert exc.code == 403, exc.code
+@@ -1798,7 +1816,7 @@ def main() -> int:
+         req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
+                                      headers={"Content-Type": "application/json", **hdr_ip})
+         try:
+-            opener.open(req, timeout=5)
++            _retry_open(opener, req, 5)
+             raise AssertionError("封禁期间仍允许登录")
+         except urllib.error.HTTPError as exc:
+             assert exc.code == 429 and int(exc.headers.get("Retry-After", "0")) > 0, exc.code
+diff --git a/web/panel/app.js b/web/panel/app.js
+index e50f060..7f11d8b 100644
+--- a/web/panel/app.js
++++ b/web/panel/app.js
+@@ -1,33 +1,33 @@
+ /* QQBOT 控制台入口：路由、启动、登录；把模块函数挂到 window 供内联 onclick 使用 */
+ 
+-import * as core from "./js/core.js?v=20270101e";
+-import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20270101e";
+-import { viewDashboard } from "./js/views/dashboard.js?v=20270101e";
+-import { starRecheckOutcome } from "./js/starmsg.js?v=20270101e";
+-import { viewGroups } from "./js/views/groups.js?v=20270101e";
+-import { viewChat } from "./js/views/chat.js?v=20270101e";
+-import { viewEvents, viewAudit } from "./js/views/events.js?v=20270101e";
+-import { viewSettings } from "./js/views/settings.js?v=20270101e";
+-import { viewRules } from "./js/views/rules.js?v=20270101e";
+-import { viewSchedules } from "./js/views/schedules.js?v=20270101e";
+-import { viewPanels } from "./js/views/panels.js?v=20270101e";
+-import { viewApprovals } from "./js/views/approvals.js?v=20270101e";
+-import { viewReviews } from "./js/views/reviews.js?v=20270101e";
+-import { viewGallery } from "./js/views/gallery.js?v=20270101e";
+-import { viewSharedLists } from "./js/views/sharedlists.js?v=20270101e";
+-import * as dashboard from "./js/views/dashboard.js?v=20270101e";
+-import * as groups from "./js/views/groups.js?v=20270101e";
+-import * as joins from "./js/views/joins.js?v=20270101e";
+-import * as chat from "./js/views/chat.js?v=20270101e";
+-import * as events from "./js/views/events.js?v=20270101e";
+-import * as settings from "./js/views/settings.js?v=20270101e";
+-import * as rules from "./js/views/rules.js?v=20270101e";
+-import * as schedules from "./js/views/schedules.js?v=20270101e";
+-import * as panels from "./js/views/panels.js?v=20270101e";
+-import * as approvals from "./js/views/approvals.js?v=20270101e";
+-import * as reviews from "./js/views/reviews.js?v=20270101e";
+-import * as gallery from "./js/views/gallery.js?v=20270101e";
+-import * as sharedlists from "./js/views/sharedlists.js?v=20270101e";
++import * as core from "./js/core.js?v=20270101f";
++import { $, $$, state, esc, toast, api, showLogin, initTheme } from "./js/core.js?v=20270101f";
++import { viewDashboard } from "./js/views/dashboard.js?v=20270101f";
++import { starRecheckOutcome } from "./js/starmsg.js?v=20270101f";
++import { viewGroups } from "./js/views/groups.js?v=20270101f";
++import { viewChat } from "./js/views/chat.js?v=20270101f";
++import { viewEvents, viewAudit } from "./js/views/events.js?v=20270101f";
++import { viewSettings } from "./js/views/settings.js?v=20270101f";
++import { viewRules } from "./js/views/rules.js?v=20270101f";
++import { viewSchedules } from "./js/views/schedules.js?v=20270101f";
++import { viewPanels } from "./js/views/panels.js?v=20270101f";
++import { viewApprovals } from "./js/views/approvals.js?v=20270101f";
++import { viewReviews } from "./js/views/reviews.js?v=20270101f";
++import { viewGallery } from "./js/views/gallery.js?v=20270101f";
++import { viewSharedLists } from "./js/views/sharedlists.js?v=20270101f";
++import * as dashboard from "./js/views/dashboard.js?v=20270101f";
++import * as groups from "./js/views/groups.js?v=20270101f";
++import * as joins from "./js/views/joins.js?v=20270101f";
++import * as chat from "./js/views/chat.js?v=20270101f";
++import * as events from "./js/views/events.js?v=20270101f";
++import * as settings from "./js/views/settings.js?v=20270101f";
++import * as rules from "./js/views/rules.js?v=20270101f";
++import * as schedules from "./js/views/schedules.js?v=20270101f";
++import * as panels from "./js/views/panels.js?v=20270101f";
++import * as approvals from "./js/views/approvals.js?v=20270101f";
++import * as reviews from "./js/views/reviews.js?v=20270101f";
++import * as gallery from "./js/views/gallery.js?v=20270101f";
++import * as sharedlists from "./js/views/sharedlists.js?v=20270101f";
+ 
+ /* 内联 onclick/onchange 依赖全局函数：统一暴露 */
+ Object.assign(window, core, dashboard, groups, joins, chat, events, settings, rules, schedules, panels, approvals, reviews, gallery, sharedlists);
+diff --git a/web/panel/index.html b/web/panel/index.html
+index f5f38ed..e2928e7 100644
+--- a/web/panel/index.html
++++ b/web/panel/index.html
+@@ -9,7 +9,7 @@
+ /* 首屏前应用已选主题，避免深色一闪 */
+ (function(){try{if(localStorage.getItem("qqbot-theme")==="light")document.documentElement.dataset.theme="light";}catch(e){}})();
+ </script>
+-<link rel="stylesheet" href="app.css?v=20270101e">
++<link rel="stylesheet" href="app.css?v=20270101f">
+ </head>
+ <body>
+ 
+@@ -49,7 +49,7 @@
+ 
+ <div class="toast" id="toast"></div>
+ 
+-<script type="module" src="app.js?v=20270101e"></script>
++<script type="module" src="app.js?v=20270101f"></script>
+ <script>
+ /* 未完成初始化：直接进引导页 */
+ (async function () {
+diff --git a/web/panel/js/core.js b/web/panel/js/core.js
+index 3f36b15..ccd850f 100644
+--- a/web/panel/js/core.js
++++ b/web/panel/js/core.js
+@@ -37,8 +37,15 @@ export async function api(path, opt = {}) {
+   const method = String(opt.method || "GET").toUpperCase();
+   const headers = { "Content-Type": "application/json", ...(opt.headers || {}) };
+   if (method !== "GET" && _csrf) headers["X-CSRF-Token"] = _csrf;
+-  const r = await fetch(path, { credentials: "same-origin", ...opt, headers });
+-  const txt = await r.text();
++  let r, txt;
++  try {
++    r = await fetch(path, { credentials: "same-origin", ...opt, headers });
++    txt = await r.text();
++  } catch (e) {
++    // 断网 / 服务端断连统一兜底：返回可读失败结果并提示，避免各视图未 catch 导致无反馈（S-7）
++    toast("网络请求失败，请稍后重试", "bad");
++    return { ok: false, error: "网络请求失败，请稍后重试", network: true };
++  }
+   let j; try { j = JSON.parse(txt); } catch (e) { j = { ok: false, error: txt.slice(0, 300) || `HTTP ${r.status}` }; }
+   if (r.status === 401) { showLogin(); throw new Error("未登录"); }
+   if (j && j.ok && j.data && j.data.csrf) setCsrf(j.data.csrf);
+diff --git a/web/panel/js/views/approvals.js b/web/panel/js/views/approvals.js
+index c112844..e35fbef 100644
+--- a/web/panel/js/views/approvals.js
++++ b/web/panel/js/views/approvals.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/approvals（ES module，无构建） */
+-import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101e";
++import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewApprovals() {
+   $("#main").innerHTML = `<div class="topbar"><h1>审批策略</h1></div>${skeleton(4)}`;
+@@ -46,10 +46,10 @@ export async function viewApprovals() {
+             <td style="color:var(--muted);font-size:12px">${esc(s.expire_at || "-")}</td>
+             <td style="color:var(--muted);font-size:12px">${esc(s.remark || "-")}</td>
+             <td>
+-              <button class="btn sm" onclick="toggleStrategy('${esc(s.strategy_id)}',${s.is_enable === "on"})">${s.is_enable === "on" ? "停用" : "启用"}</button>
+-              <button class="btn sm" onclick="whitelistDrawer('${esc(s.strategy_id)}',${s.whitelist_user_count ?? 0})">白名单</button>
+-              <button class="btn sm" onclick="execStrategy('${esc(s.strategy_id)}')">执行扫描</button>
+-              <button class="btn sm bad" onclick="delStrategy('${esc(s.strategy_id)}')">删除</button>
++              <button class="btn sm" onclick="toggleStrategy(this.dataset.sid,${s.is_enable === "on"})" data-sid="${esc(s.strategy_id)}">${s.is_enable === "on" ? "停用" : "启用"}</button>
++              <button class="btn sm" onclick="whitelistDrawer(this.dataset.sid,${s.whitelist_user_count ?? 0})" data-sid="${esc(s.strategy_id)}">白名单</button>
++              <button class="btn sm" onclick="execStrategy(this.dataset.sid)" data-sid="${esc(s.strategy_id)}">执行扫描</button>
++              <button class="btn sm bad" onclick="delStrategy(this.dataset.sid)" data-sid="${esc(s.strategy_id)}">删除</button>
+             </td></tr>`).join("")}
+         </tbody></table></div>` : `<div class="panel-b">${empty("还没有审批策略", "创建策略并配置白名单 QQ 号后，命中白名单的入群申请会被自动通过")}</div>`}
+     </div>`;
+@@ -106,8 +106,8 @@ export function whitelistDrawer(sid, count) {
+     <p style="color:var(--sub);font-size:13px">当前白名单约 ${count} 个 QQ 号。每行或用逗号分隔，单次最多 10000 个。</p>
+     <textarea id="wlText" rows="6" placeholder="123456789&#10;987654321" style="width:100%"></textarea>
+     <div class="row mt8">
+-      <button class="btn pri" onclick="wlApply('${esc(sid)}','add')">添加</button>
+-      <button class="btn bad" onclick="wlApply('${esc(sid)}','del')">移除</button>
++      <button class="btn pri" onclick="wlApply(this.dataset.sid,'add')" data-sid="${esc(sid)}">添加</button>
++      <button class="btn bad" onclick="wlApply(this.dataset.sid,'del')" data-sid="${esc(sid)}">移除</button>
+     </div>`);
+ }
+ 
+diff --git a/web/panel/js/views/chat.js b/web/panel/js/views/chat.js
+index 4458c98..81b0c9a 100644
+--- a/web/panel/js/views/chat.js
++++ b/web/panel/js/views/chat.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/chat（ES module，无构建） */
+-import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20270101e";
++import { api, empty, esc, skeleton, toast, ts, who, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewChat() {
+   $("#main").innerHTML = `<div class="topbar"><h1>对话</h1></div>${skeleton(4)}`;
+diff --git a/web/panel/js/views/dashboard.js b/web/panel/js/views/dashboard.js
+index f18ae32..cfbf71f 100644
+--- a/web/panel/js/views/dashboard.js
++++ b/web/panel/js/views/dashboard.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/dashboard（ES module，无构建） */
+-import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20270101e";
++import { ago, api, card, empty, esc, lineChart, skeleton, state, ts, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewDashboard() {
+   $("#main").innerHTML = `<div class="topbar"><h1>总览</h1></div>${skeleton(6)}`;
+diff --git a/web/panel/js/views/events.js b/web/panel/js/views/events.js
+index 7415484..39f7a52 100644
+--- a/web/panel/js/views/events.js
++++ b/web/panel/js/views/events.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/events（ES module，无构建） */
+-import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20270101e";
++import { api, drawer, empty, esc, pretty, skeleton, state, toast, ts, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewEvents() {
+   $("#main").innerHTML = `
+diff --git a/web/panel/js/views/gallery.js b/web/panel/js/views/gallery.js
+index 536bb05..b9ce29d 100644
+--- a/web/panel/js/views/gallery.js
++++ b/web/panel/js/views/gallery.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/gallery（ES module，无构建） */
+-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101e";
++import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewGallery() {
+   $("#main").innerHTML = `<div class="topbar"><h1>图片归档</h1><span class="sp"></span>
+@@ -36,7 +36,7 @@ export async function loadGallery() {
+       </div>
+       <div style="color:var(--muted);font-size:11.5px;margin-top:6px">${ts(it.created_at)}</div>
+       <div class="row mt8" style="gap:6px">
+-        <button class="btn sm" onclick="copyGalleryUrl(${JSON.stringify(String(it.url)).replace(/"/g, "&quot;")})">复制链接</button>
++        <button class="btn sm" onclick="copyGalleryUrl(this.dataset.url)" data-url="${esc(it.url)}">复制链接</button>
+       </div>
+     </div>`).join("")}
+   </div>`;
+diff --git a/web/panel/js/views/groups.js b/web/panel/js/views/groups.js
+index 7c9f14c..60958b8 100644
+--- a/web/panel/js/views/groups.js
++++ b/web/panel/js/views/groups.js
+@@ -1,6 +1,27 @@
+ /* QQBOT 控制台模块：views/groups（ES module，无构建） */
+-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20270101e";
+-import { groupJoins } from "./joins.js?v=20270101e";
++import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20270101f";
++import { groupJoins } from "./joins.js?v=20270101f";
++
++// 处置动作中文映射：与审计页口径统一，未知动作回落原串
++const DISPOSAL_ACTION_TEXT = {
++  recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", reply: "回复", recall_reply: "撤回+回复",
++  warn: "警告", recall_warn: "撤回+警告", "warn-mute": "警告后禁言", "warn-kick": "警告后移出",
++  report: "群内举报", "blacklist-add": "拉黑", "blacklist-del": "移出黑名单", mute_all: "全员禁言",
++};
++const DISPOSAL_PREFIX = { vision: "图片审核", textai: "文本审核", batchaudit: "批量审核", flood: "刷屏检测" };
++const DISPOSAL_SUFFIX = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", warn: "警告",
++  recall_warn: "撤回+警告", none: "仅提示", record: "仅记录", only: "仅提示" };
++
++export function disposalAction(a) {
++  const key = String(a || "");
++  if (DISPOSAL_ACTION_TEXT[key]) return DISPOSAL_ACTION_TEXT[key];
++  const i = key.indexOf("-");
++  if (i > 0) {
++    const p = DISPOSAL_PREFIX[key.slice(0, i)], s = DISPOSAL_SUFFIX[key.slice(i + 1)];
++    if (p && s) return `${p} · ${s}`;
++  }
++  return key;
++}
+ 
+ export async function viewGroups() {
+   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
+@@ -24,7 +45,7 @@ export async function viewGroups() {
+     </div>
+     <div id="gtabs" class="panel" style="margin-bottom:16px">
+       <div class="tabs">
+-        ${GROUP_TABS.map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("")}
++        ${GROUP_TABS.map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab=this.dataset.tab;loadGroup()">${n}</button>`).join("")}
+       </div>
+       <div id="gbody">${skeleton(4)}</div>
+     </div>`;
+@@ -46,7 +67,7 @@ export async function loadGroup() {
+   const hint = document.getElementById("gidHint");
+   if (hint) hint.textContent = g || "";
+   $("#gtabs .tabs").innerHTML = GROUP_TABS
+-    .map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("");
++    .map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab=this.dataset.tab;loadGroup()">${n}</button>`).join("");
+   $("#gbody").innerHTML = skeleton(4);
+   if (state.gtab === "overview") return groupOverview(g);
+   if (state.gtab === "members") return groupMembers(g);
+@@ -246,10 +267,10 @@ export function platTable(d) {
+           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+           <td class="num">${m.recent_msgs ?? m.msg_count ?? 0}</td>
+           <td style="color:var(--muted);font-size:12px">${ago(m.last_seen)}</td>
+-          <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+-              <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+-              <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
+-              <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
++          <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
++              <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
++              <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button>
++              <button class="btn sm" onclick="act('blacklist-add',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">拉黑</button></td></tr>`).join("")}
+       </tbody></table></div>`;
+   }
+   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
+@@ -261,12 +282,12 @@ export function platTable(d) {
+         <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
+         <td><span class="badge ${roleCls(m.member_role)}">${ROLE_LABEL[m.member_role] || esc(m.member_role || "-")}</span></td>
+         <td style="color:var(--muted);font-size:12px">${esc(m.joined_at || "-")}</td>
+-        <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+-            <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+-            <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
+-            <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
++        <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
++            <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
++            <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button>
++            <button class="btn sm" onclick="act('blacklist-add',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">拉黑</button></td></tr>`).join("")}
+     </tbody></table></div>
+-    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" id="platMoreBtn" onclick="loadPlatMembers('${esc(d.next_cursor)}')">加载下一页</button></div>` : ""}`;
++    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" id="platMoreBtn" onclick="loadPlatMembers(this.dataset.cursor)" data-cursor="${esc(d.next_cursor)}">加载下一页</button></div>` : ""}`;
+ }
+ 
+ // 平台成员请求重入闸门：防止连点同一游标并发拉取导致重复追加（R5-01）
+@@ -458,8 +479,8 @@ export async function groupBlacklist(g) {
+         ${users.map(u => `<tr><td>${who(u.username, u.member_openid)}${u.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
+           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(u.member_openid)}</td>
+           <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
+-          <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button>
+-            <button class="btn sm" onclick="shareBlacklist('${esc(u.member_openid)}')">加入共享黑名单</button></td></tr>`).join("")}
++          <td><button class="btn sm" onclick="act('blacklist-del',{member:this.dataset.mid})" data-mid="${esc(u.member_openid)}">移出</button>
++            <button class="btn sm" onclick="shareBlacklist(this.dataset.mid)" data-mid="${esc(u.member_openid)}">加入共享黑名单</button></td></tr>`).join("")}
+       </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多成员未显示</span></div>` : ""}`
+     : `<div class="panel-b" style="border-top:1px solid var(--line)">${empty("黑名单为空")}</div>`);
+ }
+@@ -486,10 +507,10 @@ export function membersTable(rows) {
+       <td class="num">${m.msg_count}</td>
+       <td style="color:var(--muted);font-size:12px">${m.first_seen ? ts(m.first_seen, false) : "-"}</td>
+       <td style="color:var(--muted)">${ago(m.last_seen)}</td>
+-      <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
+-          <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
+-          <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button>
+-          <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button></td></tr>`).join("")}
++      <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
++          <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
++          <button class="btn sm" onclick="act('unmute',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">解禁</button>
++          <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button></td></tr>`).join("")}
+   </tbody></table>`;
+ }
+ 
+@@ -567,7 +588,7 @@ export async function memberDrawer(member) {
+   const dispRows = (d.disposals || []).length
+     ? d.disposals.map(x => `<tr>
+         <td style="color:var(--muted)">${ts(x.created_at)}</td>
+-        <td>${esc(x.action)}</td>
++        <td>${esc(disposalAction(x.action))}</td>
+         <td>${x.mistaken ? '<span class="badge info">误判</span>' : (x.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">失败/未执行</span>')}${x.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
+         <td style="color:var(--muted);font-size:12px">${esc((x.result || "").slice(0, 80))}</td></tr>`).join("")
+     : `<tr><td colspan="4" style="color:var(--muted)">暂无处置记录</td></tr>`;
+@@ -579,10 +600,10 @@ export async function memberDrawer(member) {
+       <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(member)}</div>
+       ${muteLine}
+       <div class="row mt8" style="gap:6px;flex-wrap:wrap">
+-        <button class="btn sm" onclick="memberAct('mute','${esc(member)}')">禁言</button>
+-        <button class="btn sm" onclick="memberAct('unmute','${esc(member)}')">解禁</button>
+-        <button class="btn sm bad" onclick="memberAct('kick','${esc(member)}')">移出</button>
+-        <button class="btn sm" onclick="memberAct('blacklist','${esc(member)}')">拉黑</button>
++        <button class="btn sm" onclick="memberAct('mute',this.dataset.mid)" data-mid="${esc(member)}">禁言</button>
++        <button class="btn sm" onclick="memberAct('unmute',this.dataset.mid)" data-mid="${esc(member)}">解禁</button>
++        <button class="btn sm bad" onclick="memberAct('kick',this.dataset.mid)" data-mid="${esc(member)}">移出</button>
++        <button class="btn sm" onclick="memberAct('blacklist',this.dataset.mid)" data-mid="${esc(member)}">拉黑</button>
+       </div>
+     </div>
+     <div class="cards" style="margin:12px 0 4px">
+@@ -648,8 +669,8 @@ export function messagesTable(rows) {
+         <td>${who(m.nickname, m.member_openid)}</td>
+         <td>${esc(m.content || "")}${m.recalled ? ' <span class="badge">已撤回</span>' : ""}</td>
+         <td>${m.recalled ? '<span class="badge">—</span>' : able ? `<span class="badge ok">${left}s</span>` : '<span class="badge warn">已超时</span>'}</td>
+-        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:'${esc(m.message_id)}'})">撤回</button>` : ""}
+-            <button class="btn sm" onclick="flagReview('${esc(m.message_id)}')">标记待审</button></td></tr>`;
++        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:this.dataset.mid})" data-mid="${esc(m.message_id)}">撤回</button>` : ""}
++            <button class="btn sm" onclick="flagReview(this.dataset.mid)" data-mid="${esc(m.message_id)}">标记待审</button></td></tr>`;
+     }).join("")}
+   </tbody></table>`;
+ }
+@@ -680,7 +701,7 @@ export function disposalTable(rows) {
+     ${rows.map(d => `<tr><td style="color:var(--muted)">${ts(d.created_at)}</td>
+       <td class="num">#${d.rule_id ?? "-"}</td>
+       <td>${who(d.nickname, d.member_openid)}</td>
+-      <td>${esc(d.action)}</td>
++      <td>${esc(disposalAction(d.action))}</td>
+       <td>${d.mistaken ? '<span class="badge info">误判</span>' : (d.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">未执行/失败</span>')}</td>
+       <td style="color:var(--muted);font-size:12px">${esc(d.result || "")}${d.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
+       <td>${d.mistaken ? "-" : `<button class="btn sm" onclick="revertDisposal(${d.id})">误判/回滚</button>`}</td></tr>`).join("")}
+diff --git a/web/panel/js/views/joins.js b/web/panel/js/views/joins.js
+index 9fa963d..aede59b 100644
+--- a/web/panel/js/views/joins.js
++++ b/web/panel/js/views/joins.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/joins（ES module，无构建） */
+-import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20270101e";
++import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20270101f";
+ 
+ export const SRC_LABEL = { self_apply: "主动申请", invited: "被邀请" };
+ 
+@@ -71,7 +71,7 @@ export async function groupJoins(g, cursor = "", append = false) {
+     if (tbody) tbody.insertAdjacentHTML("beforeend", joinRowsHtml(rows));
+     const more = document.getElementById("joinMoreWrap");
+     if (more) more.innerHTML = d.next_cursor
+-      ? `<button class="btn sm" onclick="groupJoins(state.group,'${esc(d.next_cursor)}',true)">下一页</button>` : "";
++      ? `<button class="btn sm" onclick="groupJoins(state.group,this.dataset.cursor,true)" data-cursor="${esc(d.next_cursor)}">下一页</button>` : "";
+     filterJoins();
+     return;
+   }
+@@ -101,7 +101,7 @@ export async function groupJoins(g, cursor = "", append = false) {
+         <tbody>${joinRowsHtml(rows)}</tbody></table>
+       </div>
+     <div class="panel-b" id="joinMoreWrap">${d.next_cursor
+-      ? `<button class="btn sm" onclick="groupJoins(state.group,'${esc(d.next_cursor)}',true)">下一页</button>` : ""}</div>`;
++      ? `<button class="btn sm" onclick="groupJoins(state.group,this.dataset.cursor,true)" data-cursor="${esc(d.next_cursor)}">下一页</button>` : ""}</div>`;
+   filterJoins();
+ }
+ 
+@@ -119,8 +119,8 @@ export function joinRowsHtml(rows) {
+         <div class="mono" style="font-size:11px;color:var(--muted)">${esc(r.member_openid)}</div></td>
+       <td><span class="badge info">${SRC_LABEL[r.apply_source] || esc(r.apply_source || "-")}</span></td>
+       <td style="color:var(--muted);font-size:12px">${esc(r.apply_at || "-")}</td>
+-      <td><button class="btn sm pri" onclick="approveJoin('${esc(r.member_openid)}','approve','${esc(r.join_request_id || "")}')">通过</button>
+-          <button class="btn sm bad" onclick="approveJoin('${esc(r.member_openid)}','decline','${esc(r.join_request_id || "")}')">拒绝</button></td></tr>`;
++      <td><button class="btn sm pri" onclick="approveJoin(this.dataset.member,'approve',this.dataset.req || '')" data-member="${esc(r.member_openid)}" data-req="${esc(r.join_request_id || "")}">通过</button>
++          <button class="btn sm bad" onclick="approveJoin(this.dataset.member,'decline',this.dataset.req || '')" data-member="${esc(r.member_openid)}" data-req="${esc(r.join_request_id || "")}">拒绝</button></td></tr>`;
+   }).join("");
+ }
+ 
+diff --git a/web/panel/js/views/panels.js b/web/panel/js/views/panels.js
+index 70d5167..d98917b 100644
+--- a/web/panel/js/views/panels.js
++++ b/web/panel/js/views/panels.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/panels（ES module，无构建） */
+-import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101e";
++import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101f";
+ 
+ export const PANEL_SCOPES = [["group", "群聊"], ["c2c", "单聊"], ["channel", "文字子频道"], ["dm", "频道私信"]];
+ 
+@@ -19,7 +19,7 @@ export async function viewPanels(scope = "group") {
+     <div class="panel"><div class="panel-h">指令面板<span class="hint">输入框 / 拉起的指令与链接，最多 20 个面板</span></div>
+       <div class="panel-b">
+         <div class="row">
+-          ${PANEL_SCOPES.map(([k, n]) => `<button class="btn sm ${k === scope ? "pri" : ""}" onclick="state.panelScope='${k}';viewPanels('${k}')">${n}</button>`).join("")}
++          ${PANEL_SCOPES.map(([k, n]) => `<button class="btn sm ${k === scope ? "pri" : ""}" data-k="${k}" onclick="state.panelScope=this.dataset.k;viewPanels(this.dataset.k)">${n}</button>`).join("")}
+           <span class="sp" style="flex:1"></span>
+           <button class="btn pri sm" onclick="panelDrawer()">新建面板</button>
+         </div>
+@@ -35,8 +35,8 @@ export async function viewPanels(scope = "group") {
+             <td style="font-size:12px;color:var(--sub)">${((pl.panel || {}).items || []).map(it => `<span class="badge">${esc(it.name || "")}</span>`).join(" ") || "-"}</td>
+             <td style="color:var(--muted);font-size:12px">${esc((pl.panel || {}).remark || "-")}</td>
+             <td><button class="btn sm" onclick="panelDrawer(${panels.indexOf(pl)})">编辑</button>
+-                <button class="btn sm" onclick="panelTargetDrawer('${esc(pl.panel_id || "")}','${esc(pl.scope || "group")}')">关联对象</button>
+-                <button class="btn sm bad" onclick="delPanel('${esc(pl.panel_id || "")}')">删除</button></td></tr>`).join("")}
++                <button class="btn sm" onclick="panelTargetDrawer(this.dataset.pid,this.dataset.scope)" data-pid="${esc(pl.panel_id || "")}" data-scope="${esc(pl.scope || "group")}">关联对象</button>
++                <button class="btn sm bad" onclick="delPanel(this.dataset.pid)" data-pid="${esc(pl.panel_id || "")}">删除</button></td></tr>`).join("")}
+         </tbody></table></div>` : `<div class="panel-b">${empty("该场景暂无指令面板", "点「新建面板」配置输入框 / 拉起的指令与链接")}</div>`}
+     </div>
+     <div class="panel"><div class="panel-h">单聊自定义菜单<span class="hint">仅单聊场景，对所有用户生效；最多 10 项</span></div>
+@@ -75,7 +75,7 @@ export function panelDrawer(idxOrPl = null) {
+     <table class="mt8" id="pdTable"><thead><tr><th style="width:150px">名称</th><th>描述</th>
+       <th style="width:90px">类型</th><th style="width:180px">链接</th></tr></thead><tbody>${rows || ""}</tbody></table>
+     <div class="row mt8"><button class="btn sm" onclick="addPanelRow()">添加元素</button></div>
+-    <div class="row mt12"><button class="btn pri" onclick="savePanel('${esc((pl || {}).panel_id || "")}')">保存</button></div>`);
++    <div class="row mt12"><button class="btn pri" onclick="savePanel(this.dataset.pid)" data-pid="${esc((pl || {}).panel_id || "")}">保存</button></div>`);
+   if (!rows) addPanelRow();
+ }
+ 
+@@ -130,8 +130,8 @@ export function panelTargetDrawer(panelId, scope) {
+     <p style="color:var(--sub);font-size:13px">仅 specific 模式可用。${scope === "c2c" ? "填用户编号" : "填群编号"}，多个用逗号或换行分隔，单次最多 20 个。</p>
+     <textarea id="ptList" rows="4" style="width:100%" placeholder="${scope === "c2c" ? "输入用户编号" : "输入群编号"}"></textarea>
+     <div class="row mt8">
+-      <button class="btn pri" onclick="panelTargetApply('${esc(panelId)}','add','${key}')">添加</button>
+-      <button class="btn bad" onclick="panelTargetApply('${esc(panelId)}','del','${key}')">移除</button>
++      <button class="btn pri" onclick="panelTargetApply(this.dataset.pid,'add',this.dataset.key)" data-pid="${esc(panelId)}" data-key="${key}">添加</button>
++      <button class="btn bad" onclick="panelTargetApply(this.dataset.pid,'del',this.dataset.key)" data-pid="${esc(panelId)}" data-key="${key}">移除</button>
+     </div>`);
+ }
+ 
+diff --git a/web/panel/js/views/reviews.js b/web/panel/js/views/reviews.js
+index 32e323f..e88c461 100644
+--- a/web/panel/js/views/reviews.js
++++ b/web/panel/js/views/reviews.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
+-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20270101e";
++import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20270101f";
+ 
+ export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
+ export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
+@@ -25,7 +25,7 @@ export async function viewReviews() {
+       <span class="meta">图片审核告警 · 人工标记 · 成员举报 · 处罚申诉</span>
+       <button class="btn sm" onclick="loadReviews()">刷新</button></div>
+     <div class="panel" id="rvTabs">
+-      <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope('${k}')">${n}</button>`).join("")}</div>
++      <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope(this.dataset.rv)">${n}</button>`).join("")}</div>
+     </div>
+     <div class="panel"><div class="flush" id="rvBox"></div></div>`;
+   loadReviews();
+diff --git a/web/panel/js/views/rules.js b/web/panel/js/views/rules.js
+index 9581dc1..b91657c 100644
+--- a/web/panel/js/views/rules.js
++++ b/web/panel/js/views/rules.js
+@@ -1,6 +1,6 @@
+ /* QQBOT 控制台模块：views/rules（ES module，无构建） */
+-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101e";
+-import { disposalTable } from "./groups.js?v=20270101e";
++import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101f";
++import { disposalTable } from "./groups.js?v=20270101f";
+ 
+ export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
+                       reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
+@@ -593,7 +593,7 @@ export async function loadRules() {
+         <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
+         <td style="white-space:nowrap"><button class="btn sm" onclick="editRule(${r.id})">编辑</button>
+             <button class="btn sm" onclick="toggleRule(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
+-            <button class="btn sm bad" onclick="delRule(${r.id},'${esc(r.name)}')">删除</button></td>
++            <button class="btn sm bad" onclick="delRule(${r.id},this.dataset.name)" data-name="${esc(r.name)}">删除</button></td>
+       </tr>`;
+     }).join("")}
+   </tbody></table>`;
+@@ -643,7 +643,7 @@ export async function loadLexicon() {
+       <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
+       <td style="white-space:nowrap">
+         <button class="btn sm" onclick="toggleLexicon(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
+-        <button class="btn sm bad" onclick="delLexicon(${r.id},'${esc(r.word).replace(/'/g, "")}')">删除</button></td>
++        <button class="btn sm bad" onclick="delLexicon(${r.id},this.dataset.word)" data-word="${esc(r.word)}">删除</button></td>
+     </tr>`).join("")}
+   </tbody></table>${rows.length > shown.length
+     ? `<div class="hint" style="padding:8px 12px;color:var(--muted);font-size:12px">仅显示最近 ${shown.length} 条（共 ${rows.length} 条）</div>` : ""}`;
+diff --git a/web/panel/js/views/schedules.js b/web/panel/js/views/schedules.js
+index 9293073..952f020 100644
+--- a/web/panel/js/views/schedules.js
++++ b/web/panel/js/views/schedules.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/schedules（ES module，无构建） */
+-import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20270101e";
++import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20270101f";
+ 
+ export async function viewSchedules() {
+   $("#main").innerHTML = `<div class="topbar"><h1>定时任务</h1><span class="sp"></span>
+@@ -59,7 +59,7 @@ export async function loadSchedules() {
+         <td style="color:var(--muted)">${r.enabled ? (r.next_run ? ts(r.next_run) : "待排程") : '<span class="badge">已停用</span>'}</td>
+         <td style="color:var(--muted);font-size:12px">${esc(r.last_result || "-")}</td>
+         <td><button class="btn sm" onclick="toggleSched(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
+-            <button class="btn sm bad" onclick="delSched(${r.id},'${esc(r.name)}')">删除</button></td>
++            <button class="btn sm bad" onclick="delSched(${r.id},this.dataset.name)" data-name="${esc(r.name)}">删除</button></td>
+       </tr>`;
+     }).join("")}
+   </tbody></table>`;
+diff --git a/web/panel/js/views/settings.js b/web/panel/js/views/settings.js
+index ebfeaf0..fb45f98 100644
+--- a/web/panel/js/views/settings.js
++++ b/web/panel/js/views/settings.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/settings（ES module，无构建） */
+-import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20270101e";
++import { api, confirmBox, empty, esc, skeleton, toast, $, $$ } from "../core.js?v=20270101f";
+ 
+ export async function viewSettings() {
+   $("#main").innerHTML = `<div class="topbar"><h1>设置</h1></div>${skeleton(4)}`;
+diff --git a/web/panel/js/views/sharedlists.js b/web/panel/js/views/sharedlists.js
+index db6c1a3..24932a4 100644
+--- a/web/panel/js/views/sharedlists.js
++++ b/web/panel/js/views/sharedlists.js
+@@ -1,5 +1,5 @@
+ /* QQBOT 控制台模块：views/sharedlists（ES module，无构建） */
+-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101e";
++import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101f";
+ 
+ export async function viewSharedLists() {
+   $("#main").innerHTML = `<div class="topbar"><h1>共享名单</h1><span class="sp"></span>
+@@ -53,7 +53,7 @@ export async function loadSharedLists() {
+       <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(r.member_openid)}</td>
+       <td style="font-size:12px;color:var(--muted)">${esc(r.note || "-")}</td>
+       <td style="font-size:12px;color:var(--muted)">${ts(r.created_at)}</td>
+-      <td><button class="btn sm bad" onclick='delSharedList(${JSON.stringify(r.kind)},${JSON.stringify(r.group_openid || "")},${JSON.stringify(r.member_openid)})'>移除</button></td>
++      <td><button class="btn sm bad" data-kind="${esc(r.kind)}" data-group="${esc(r.group_openid || "")}" data-member="${esc(r.member_openid)}" onclick="delSharedList(this.dataset.kind,this.dataset.group,this.dataset.member)">移除</button></td>
+     </tr>`).join("")}</tbody></table>`;
+ }
+ 

@@ -588,9 +588,15 @@ def main() -> int:
         ins = j.get("data") or {}
         assert ins.get("days") == 7 and "top" in ins and "words" in ins and "checkin" in ins, ins
         assert isinstance(ins["checkin"].get("stats"), dict) and isinstance(ins["checkin"].get("rank"), list)
-        # days 越界会被收敛到 1~30，不报错
+        # days 越界与 inactive_members 同口径显式 400（不再静默夹取，r1-S2）
         st, j, _ = call("GET", "/panel/api/groups/G1/insights?days=999", cookie=cookie)
-        assert st == 200 and j["data"]["days"] == 30, (st, j)
+        assert st == 400 and "1~30" in j["error"], (st, j)
+        st, j, _ = call("GET", "/panel/api/groups/G1/insights?days=31", cookie=cookie)
+        assert st == 400, (st, j)
+        # POST body 携带 Infinity/NaN：json 解析层直接拒绝，不落 OverflowError 500（r1-S3）
+        st, j, _ = call("POST", "/panel/api/groups/inactive/cleanup",
+                        {"group": "G1", "days": float("inf"), "members": ["X"]}, cookie=cookie)
+        assert st == 400, (st, j)
 
         # 今日配额：@全体按成功次数计（上限 1），主动发送汇总 send/schedule/at-all，失败不计
         st, j, _ = call("GET", "/panel/api/groups/G1/quota", cookie=cookie)
@@ -1259,9 +1265,9 @@ def main() -> int:
                 base + "/panel/api/groups/inactive/cleanup",
                 data=json.dumps({"group": "G1", "days": 30, "members": ["INACT-LOCK"]}).encode(),
                 method="POST", headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_box["t"], "Cookie": cookie})
-            with op2.open(req, timeout=10) as r:
-                result["status"] = r.status
-                result["body"] = json.loads(r.read().decode())
+            st0, _, raw0 = _retry_open(op2, req, 10)
+            result["status"] = st0
+            result["body"] = json.loads(raw0.decode())
 
         try:
             th = threading.Thread(target=first_call)
@@ -1479,8 +1485,8 @@ def main() -> int:
             req = urllib.request.Request(base5 + "/panel/api/setup", data=json.dumps(body).encode(),
                                          method="POST", headers={"Content-Type": "application/json"})
             try:
-                with op5.open(req, timeout=10) as resp:
-                    return resp.status, json.loads(resp.read().decode())
+                st, _, raw = _retry_open(op5, req, 10)
+                return st, json.loads(raw.decode())
             except urllib.error.HTTPError as exc:
                 return exc.code, json.loads(exc.read().decode())
 
@@ -1537,8 +1543,8 @@ def main() -> int:
             req = urllib.request.Request(base_s + path, data=data, method=method,
                                          headers={"Content-Type": "application/json"})
             try:
-                with op.open(req, timeout=10) as resp:
-                    return resp.status, json.loads(resp.read().decode())
+                st, _, raw = _retry_open(op, req, 10)
+                return st, json.loads(raw.decode())
             except urllib.error.HTTPError as exc:
                 return exc.code, json.loads(exc.read().decode())
 
@@ -1642,8 +1648,8 @@ def main() -> int:
                                           data=json.dumps(body6).encode(), method="POST",
                                           headers={"Content-Type": "application/json",
                                                    "Origin": f"http://127.0.0.1:{p6}"})
-            with op6.open(req6, timeout=10) as resp6:
-                j6 = json.loads(resp6.read().decode())
+            st6, _, raw6 = _retry_open(op6, req6, 10)
+            j6 = json.loads(raw6.decode())
             assert j6["ok"] and j6.get("activated") is True and j6.get("restart_required") is False, j6
             assert rt6.pipeline.on_message is not None and rt6.pipeline.on_event is not None
             signer6 = hook6.routes[cfg6.webhook_path]["signer"]
@@ -1657,9 +1663,8 @@ def main() -> int:
                 f"http://127.0.0.1:{h6}{cfg6.webhook_path}",
                 data=json.dumps({"op": 13, "d": {"plain_token": "tok123", "event_ts": "1700000000"}}).encode(),
                 method="POST", headers={"Content-Type": "application/json"})
-            with op6.open(op_req, timeout=10) as resp_h:
-                jh = json.loads(resp_h.read().decode())
-                st_h = resp_h.status
+            st_h, _, raw_h = _retry_open(op6, op_req, 10)
+            jh = json.loads(raw_h.decode())
             assert st_h == 200 and jh.get("plain_token") == "tok123" and jh.get("signature"), (st_h, jh)
             # R7-06：真实签名事件进入 pipeline 并触达热绑定的 on_message 回调
             msg_hits: list[str] = []
@@ -1679,8 +1684,8 @@ def main() -> int:
                 f"http://127.0.0.1:{h6}{cfg6.webhook_path}", data=raw_ev, method="POST",
                 headers={"Content-Type": "application/json", "X-Signature-Ed25519": sig6,
                          "X-Signature-Timestamp": ts6})
-            with op6.open(ev_req, timeout=10) as resp_ev:
-                assert resp_ev.status == 200, resp_ev.status
+            st_ev, _, _ = _retry_open(op6, ev_req, 10)
+            assert st_ev == 200, st_ev
             deadline = time.time() + 5
             while time.time() < deadline and "GROUP_AT_MESSAGE_CREATE" not in msg_hits:
                 time.sleep(0.05)

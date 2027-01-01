@@ -1317,7 +1317,13 @@ class PanelService:
 
     def group_insights(self, g: str, days: int = 7, limit: int = 10) -> dict:
         """群数据看板：发言榜（时间窗内条数）、词云（未撤回消息词频）、签到统计与排行榜。"""
-        days = max(1, min(int(days or 7), 30))
+        # days 越界与 inactive_members 同口径显式 400（不再静默夹取，S-2）；limit 属展示密度，夹取即可
+        try:
+            days = int(days or 7)
+        except (TypeError, ValueError):
+            raise ValueError("days 必须是整数") from None
+        if not 1 <= days <= 30:
+            raise ValueError("days 取值 1~30")
         limit = max(3, min(int(limit or 10), 50))
         day = time.strftime("%Y-%m-%d")
         top = [dict(r) for r in self.store.members_rank(g, days, limit)]

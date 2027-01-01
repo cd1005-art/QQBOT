@@ -26,7 +26,7 @@ export async function viewPanels(scope = "group") {
         ${pj.ok ? "" : `<div class="mt8 badge warn">${esc(pj.error || "读取失败")}</div>`}
       </div>
       ${panels.length ? `<div class="flush"><table><thead><tr>
-          <th style="width:190px">panel_id</th><th style="width:80px">场景</th><th style="width:90px">范围</th>
+          <th style="width:190px">面板编号</th><th style="width:80px">场景</th><th style="width:90px">范围</th>
           <th>元素</th><th style="width:120px">备注</th><th style="width:180px">操作</th></tr></thead><tbody>
           ${panels.map(pl => `<tr>
             <td class="mono" style="font-size:11.5px">${esc(pl.panel_id || "-")}</td>
@@ -53,7 +53,11 @@ export async function viewPanels(scope = "group") {
 
 export function panelDrawer(idxOrPl = null) {
   let pl = idxOrPl;
-  if (typeof idxOrPl === "number") pl = (state.panelData || [])[idxOrPl] || null;
+  if (typeof idxOrPl === "number") {
+    // indexOf 失配返回 -1 时按无效下标处理，避免编辑动作退化成新建面板（S-5）
+    if (idxOrPl < 0) return;
+    pl = (state.panelData || [])[idxOrPl] || null;
+  }
   const items = ((pl || {}).panel || {}).items || [];
   const scope = (pl || {}).scope || state.panelScope || "group";
   const rows = items.map((it, i) => `<tr><td><input class="pd-name" value="${esc(it.name || "")}" placeholder="指令名"></td>

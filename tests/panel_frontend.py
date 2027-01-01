@@ -65,6 +65,22 @@ def collect_exports(path: Path) -> set[str]:
     return names
 
 
+def _data_attr_dataset_consistent(rel_map) -> bool:
+    """带 ${} 插值的 data-* 属性必须同文件内有对应 dataset 读取（R2-S4 防回潮）。
+
+    静态 data-*（如 confirmBox 的 data-x="0"）走 closest 选择器读取，不在此约束内。
+    """
+    for rel, p in rel_map.items():
+        if not rel.startswith("js/views/"):
+            continue
+        src = p.read_text(encoding="utf-8")
+        for name in set(re.findall(r'data-([a-z][a-z0-9-]*)="\$\{', src)):
+            camel = re.sub(r"-([a-z])", lambda m: m.group(1).upper(), name)
+            if f"dataset.{camel}" not in src:
+                return False
+    return True
+
+
 def check_static() -> list[str]:
     errs: list[str] = []
     js_files = sorted(PANEL.rglob("*.js"))
@@ -146,6 +162,7 @@ def check_static() -> list[str]:
     starmsg_src = rel_map["js/starmsg.js"].read_text(encoding="utf-8") if "js/starmsg.js" in rel_map else ""
     rules_src = rel_map["js/views/rules.js"].read_text(encoding="utf-8")
     events_src = rel_map["js/views/events.js"].read_text(encoding="utf-8")
+    sharedlists_src = rel_map["js/views/sharedlists.js"].read_text(encoding="utf-8")
     setup_src = (PANEL / "setup.html").read_text(encoding="utf-8")
     contracts = [
         ("js/views/groups.js", 'id="platMoreBtn"' in groups_src, "缺少专门的分页按钮 id=platMoreBtn"),
@@ -168,9 +185,10 @@ def check_static() -> list[str]:
         ("app.js", "d.checking" in app_src and "d.starred && !d.checking" in starmsg_src
          and "尚未完成检测" in app_src, "星标门槛未区分 checking 占位状态"),
         # R6-05：平台成员请求异常兜底，避免按钮卡在加载中
-        ("js/views/groups.js", "网络请求失败，请重试" in groups_src and "});" in groups_src
-         and "} catch (e) {" in groups_src.split("export async function loadPlatMembers")[-1][:2200],
-         "平台成员请求缺少异常兜底"),
+        # （v1.33.6 起 api() 统一网络兜底，不再绑死「必须手写 catch」的实现细节）
+        ("js/views/groups.js", "网络请求失败，请重试" in groups_src
+         and "_platLoading = false" in groups_src,
+         "平台成员请求缺少异常兜底或未复位重入闸门"),
         # R6 UX：不可逆表述与可逆性一致；初始化页不暴露内部文件路径
         ("js/views/groups.js", "移出/拉黑后不可撤销" not in groups_src and "移出后仍可再次拉黑" in groups_src,
          "移出黑名单文案仍表述为不可撤销"),
@@ -207,6 +225,18 @@ def check_static() -> list[str]:
          and 'key.startsWith("plugin:")' in events_src
          and r"replace(/[\r\n]+/g" in events_src,
          "审计页动作列/插件动作兜底或 CSV 换行清洗未覆盖"),
+        # v1.33.6：R2-S4 data-* 改造防回归 + 处置表动作中文化
+        ("js/views/groups.js", "DISPOSAL_ACTION_TEXT" in groups_src
+         and 'manual: "人工标记待审"' in groups_src
+         and 'appeal: "提交申诉"' in groups_src
+         and "esc(disposalAction(d.action))" in groups_src,
+         "处置表动作中文映射缺失（manual/appeal 未覆盖）"),
+        ("js/views/panels.js", "面板编号" in panels_src and ">panel_id<" not in panels_src,
+         "指令面板表头仍直显内部标识 panel_id"),
+        ("js/views/sharedlists.js", "onclick='" not in sharedlists_src,
+         "共享名单仍用单引号属性内联事件（JSON.stringify 注入面未消除）"),
+        # 带 ${} 插值的 data-* 属性必须同文件内有对应 dataset 读取（防新增拼参回潮）
+        ("js/views/*.js", _data_attr_dataset_consistent(rel_map), "data-* 插值属性缺少对应 this.dataset 读取"),
     ]
     for rel, ok, msg in contracts:
         if not ok:

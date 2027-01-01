@@ -213,7 +213,10 @@ class _Handler(BaseHTTPRequestHandler):
             # 路由入口已先拒 413；这里兜底，防止直接调用时把超大 body 读进内存
             raise ValueError(f"请求体过大（上限 {MAX_BODY // (1024 * 1024)} MB）")
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}")
+            # parse_constant 一次拒掉 Infinity/NaN：json 默认会把它们解析成 float('inf')，
+            # 下游 int(inf) 抛 OverflowError（非 ValueError）会穿成 500（S-3）
+            return json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}",
+                              parse_constant=lambda s: (_ for _ in ()).throw(ValueError(f"非法数值常量 {s}")))
         except json.JSONDecodeError:
             return {}
 

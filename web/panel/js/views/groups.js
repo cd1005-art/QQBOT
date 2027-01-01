@@ -7,6 +7,7 @@ const DISPOSAL_ACTION_TEXT = {
   recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", reply: "回复", recall_reply: "撤回+回复",
   warn: "警告", recall_warn: "撤回+警告", "warn-mute": "警告后禁言", "warn-kick": "警告后移出",
   report: "群内举报", "blacklist-add": "拉黑", "blacklist-del": "移出黑名单", mute_all: "全员禁言",
+  manual: "人工标记待审", appeal: "提交申诉",
 };
 const DISPOSAL_PREFIX = { vision: "图片审核", textai: "文本审核", batchaudit: "批量审核", flood: "刷屏检测" };
 const DISPOSAL_SUFFIX = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", warn: "警告",
@@ -36,7 +37,7 @@ export async function viewGroups() {
   $("#main").innerHTML = `
     <div class="topbar"><h1>群管理</h1><span class="sp"></span>
       <select id="gsel" style="width:auto;min-width:280px" onchange="state.group=this.value;state.gtab='overview';loadGroup();if($('#gidHint'))$('#gidHint').textContent=this.value">
-        ${state.groups.map(g => `<option value="${g.group_openid}" title="${esc(g.group_openid)}" ${g.group_openid === state.group ? "selected" : ""}>${esc(groupLabel(g))}　成员 ${g.members} · 消息 ${g.messages}</option>`).join("")}
+        ${state.groups.map(g => `<option value="${esc(g.group_openid)}" title="${esc(g.group_openid)}" ${g.group_openid === state.group ? "selected" : ""}>${esc(groupLabel(g))}　成员 ${g.members} · 消息 ${g.messages}</option>`).join("")}
       </select>
       <button class="btn sm" onclick="batchRulesDialog()">批量自动处置</button>
       <button class="btn sm" onclick="broadcastDialog()">批量发送</button>

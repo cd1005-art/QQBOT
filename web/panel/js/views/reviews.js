@@ -8,6 +8,10 @@ const AUTO_DONE_LABEL = {
   "vision-recall": "已自动撤回",
   "vision-mute": "已自动禁言",
   "vision-recall_mute": "已自动撤回+禁言",
+  // scope=all 还会返回这三类非图片告警，文案与处置表（groups.js）跨页一致（r2-A1）
+  manual: "人工标记待审",
+  report: "群内举报",
+  appeal: "提交申诉",
 };
 
 export function reviewNoteLabel(note) {

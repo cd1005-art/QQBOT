@@ -52,6 +52,15 @@ def _parse_id(value) -> int:
 MAX_QUERY_INT = 10000  # 远高于所有 GET 业务上限（<=200），同时避免 SQLite LIMIT 溢出
 
 
+def _reject_constant(s: str):
+    """json.loads(parse_constant=…) 回调：拒掉 Infinity/NaN 等非法数值常量（S-3）。
+
+    JSON 标准本不含这些字面量，Python 默认解析成 float('inf') 后，下游 int() 会抛
+    OverflowError（非 ValueError）穿成 500；在这里抛 ValueError 统一走 400 通道。
+    """
+    raise ValueError(f"非法数值常量 {s}")
+
+
 def _query_int(qs: dict, key: str, default: int) -> int:
     """GET 查询参数安全解析：缺省回落 default，非正数报固定中文 400，超大值夹到上限。
 
@@ -216,7 +225,7 @@ class _Handler(BaseHTTPRequestHandler):
             # parse_constant 一次拒掉 Infinity/NaN：json 默认会把它们解析成 float('inf')，
             # 下游 int(inf) 抛 OverflowError（非 ValueError）会穿成 500（S-3）
             return json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}",
-                              parse_constant=lambda s: (_ for _ in ()).throw(ValueError(f"非法数值常量 {s}")))
+                              parse_constant=_reject_constant)
         except json.JSONDecodeError:
             return {}
 

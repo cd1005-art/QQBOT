@@ -35,7 +35,7 @@ export async function viewApprovals() {
     </div>
     <div class="panel"><div class="panel-h">策略列表<span class="sp"></span><span class="hint">${rows.length} 个</span></div>
       ${rows.length ? `<div class="flush"><table><thead><tr>
-          <th style="width:170px">strategy_id</th><th>关联群</th><th style="width:74px">状态</th>
+          <th style="width:170px">策略编号</th><th>关联群</th><th style="width:74px">状态</th>
           <th style="width:76px">白名单</th><th style="width:160px">过期时间</th><th style="width:120px">备注</th>
           <th style="width:260px">操作</th></tr></thead><tbody>
           ${rows.map(s => `<tr>

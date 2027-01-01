@@ -87,7 +87,7 @@ export async function viewSettings() {
       <div class="panel-b">
         <div class="row" style="justify-content:space-between">
           <div><b style="font-size:13px">数据库备份</b>
-            <div class="hint" style="color:var(--muted);font-size:12px">SQLite 在线备份生成一致性快照（含全部表，约 ${fmtBytes((d.db_size || {}).total_bytes || 0)}），下载后请妥善保管。</div></div>
+            <div class="hint" style="color:var(--muted);font-size:12px">数据库在线备份生成一致性快照（含全部表，约 ${fmtBytes((d.db_size || {}).total_bytes || 0)}），下载后请妥善保管。</div></div>
           <a class="btn" href="/panel/api/backup">下载备份</a>
         </div>
         <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">

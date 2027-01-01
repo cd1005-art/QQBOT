@@ -37,8 +37,15 @@ export async function api(path, opt = {}) {
   const method = String(opt.method || "GET").toUpperCase();
   const headers = { "Content-Type": "application/json", ...(opt.headers || {}) };
   if (method !== "GET" && _csrf) headers["X-CSRF-Token"] = _csrf;
-  const r = await fetch(path, { credentials: "same-origin", ...opt, headers });
-  const txt = await r.text();
+  let r, txt;
+  try {
+    r = await fetch(path, { credentials: "same-origin", ...opt, headers });
+    txt = await r.text();
+  } catch (e) {
+    // 断网 / 服务端断连统一兜底：返回可读失败结果并提示，避免各视图未 catch 导致无反馈（S-7）
+    toast("网络请求失败，请稍后重试", "bad");
+    return { ok: false, error: "网络请求失败，请稍后重试", network: true };
+  }
   let j; try { j = JSON.parse(txt); } catch (e) { j = { ok: false, error: txt.slice(0, 300) || `HTTP ${r.status}` }; }
   if (r.status === 401) { showLogin(); throw new Error("未登录"); }
   if (j && j.ok && j.data && j.data.csrf) setCsrf(j.data.csrf);

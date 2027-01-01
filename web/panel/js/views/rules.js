@@ -1,6 +1,6 @@
 /* QQBOT 控制台模块：views/rules（ES module，无构建） */
-import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101e";
-import { disposalTable } from "./groups.js?v=20270101e";
+import { ago, api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, $, $$ } from "../core.js?v=20270101f";
+import { disposalTable } from "./groups.js?v=20270101f";
 
 export const ACTION_TEXT = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言",
                       reply: "回复", recall_reply: "撤回+回复", warn: "警告", recall_warn: "撤回+警告" };
@@ -593,7 +593,7 @@ export async function loadRules() {
         <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
         <td style="white-space:nowrap"><button class="btn sm" onclick="editRule(${r.id})">编辑</button>
             <button class="btn sm" onclick="toggleRule(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
-            <button class="btn sm bad" onclick="delRule(${r.id},'${esc(r.name)}')">删除</button></td>
+            <button class="btn sm bad" onclick="delRule(${r.id},this.dataset.name)" data-name="${esc(r.name)}">删除</button></td>
       </tr>`;
     }).join("")}
   </tbody></table>`;
@@ -643,7 +643,7 @@ export async function loadLexicon() {
       <td style="color:var(--muted);white-space:nowrap">${r.last_hit_at ? ago(r.last_hit_at) : "-"}</td>
       <td style="white-space:nowrap">
         <button class="btn sm" onclick="toggleLexicon(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
-        <button class="btn sm bad" onclick="delLexicon(${r.id},'${esc(r.word).replace(/'/g, "")}')">删除</button></td>
+        <button class="btn sm bad" onclick="delLexicon(${r.id},this.dataset.word)" data-word="${esc(r.word)}">删除</button></td>
     </tr>`).join("")}
   </tbody></table>${rows.length > shown.length
     ? `<div class="hint" style="padding:8px 12px;color:var(--muted);font-size:12px">仅显示最近 ${shown.length} 条（共 ${rows.length} 条）</div>` : ""}`;

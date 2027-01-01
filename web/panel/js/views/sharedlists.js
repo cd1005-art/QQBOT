@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/sharedlists（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101e";
+import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101f";
 
 export async function viewSharedLists() {
   $("#main").innerHTML = `<div class="topbar"><h1>共享名单</h1><span class="sp"></span>
@@ -53,7 +53,7 @@ export async function loadSharedLists() {
       <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(r.member_openid)}</td>
       <td style="font-size:12px;color:var(--muted)">${esc(r.note || "-")}</td>
       <td style="font-size:12px;color:var(--muted)">${ts(r.created_at)}</td>
-      <td><button class="btn sm bad" onclick='delSharedList(${JSON.stringify(r.kind)},${JSON.stringify(r.group_openid || "")},${JSON.stringify(r.member_openid)})'>移除</button></td>
+      <td><button class="btn sm bad" data-kind="${esc(r.kind)}" data-group="${esc(r.group_openid || "")}" data-member="${esc(r.member_openid)}" onclick="delSharedList(this.dataset.kind,this.dataset.group,this.dataset.member)">移除</button></td>
     </tr>`).join("")}</tbody></table>`;
 }
 

@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/gallery（ES module，无构建） */
-import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101e";
+import { api, empty, esc, skeleton, toast, ts, $ } from "../core.js?v=20270101f";
 
 export async function viewGallery() {
   $("#main").innerHTML = `<div class="topbar"><h1>图片归档</h1><span class="sp"></span>
@@ -36,7 +36,7 @@ export async function loadGallery() {
       </div>
       <div style="color:var(--muted);font-size:11.5px;margin-top:6px">${ts(it.created_at)}</div>
       <div class="row mt8" style="gap:6px">
-        <button class="btn sm" onclick="copyGalleryUrl(${JSON.stringify(String(it.url)).replace(/"/g, "&quot;")})">复制链接</button>
+        <button class="btn sm" onclick="copyGalleryUrl(this.dataset.url)" data-url="${esc(it.url)}">复制链接</button>
       </div>
     </div>`).join("")}
   </div>`;

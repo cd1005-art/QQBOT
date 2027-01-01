@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/schedules（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20270101e";
+import { api, confirmBox, empty, esc, groupLabel, safeJson, skeleton, state, toast, ts, $, $$ } from "../core.js?v=20270101f";
 
 export async function viewSchedules() {
   $("#main").innerHTML = `<div class="topbar"><h1>定时任务</h1><span class="sp"></span>
@@ -59,7 +59,7 @@ export async function loadSchedules() {
         <td style="color:var(--muted)">${r.enabled ? (r.next_run ? ts(r.next_run) : "待排程") : '<span class="badge">已停用</span>'}</td>
         <td style="color:var(--muted);font-size:12px">${esc(r.last_result || "-")}</td>
         <td><button class="btn sm" onclick="toggleSched(${r.id},${r.enabled ? 0 : 1})">${r.enabled ? "停用" : "启用"}</button>
-            <button class="btn sm bad" onclick="delSched(${r.id},'${esc(r.name)}')">删除</button></td>
+            <button class="btn sm bad" onclick="delSched(${r.id},this.dataset.name)" data-name="${esc(r.name)}">删除</button></td>
       </tr>`;
     }).join("")}
   </tbody></table>`;

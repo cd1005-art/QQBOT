@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/panels（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101e";
+import { api, confirmBox, drawer, empty, esc, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101f";
 
 export const PANEL_SCOPES = [["group", "群聊"], ["c2c", "单聊"], ["channel", "文字子频道"], ["dm", "频道私信"]];
 
@@ -19,7 +19,7 @@ export async function viewPanels(scope = "group") {
     <div class="panel"><div class="panel-h">指令面板<span class="hint">输入框 / 拉起的指令与链接，最多 20 个面板</span></div>
       <div class="panel-b">
         <div class="row">
-          ${PANEL_SCOPES.map(([k, n]) => `<button class="btn sm ${k === scope ? "pri" : ""}" onclick="state.panelScope='${k}';viewPanels('${k}')">${n}</button>`).join("")}
+          ${PANEL_SCOPES.map(([k, n]) => `<button class="btn sm ${k === scope ? "pri" : ""}" data-k="${k}" onclick="state.panelScope=this.dataset.k;viewPanels(this.dataset.k)">${n}</button>`).join("")}
           <span class="sp" style="flex:1"></span>
           <button class="btn pri sm" onclick="panelDrawer()">新建面板</button>
         </div>
@@ -35,8 +35,8 @@ export async function viewPanels(scope = "group") {
             <td style="font-size:12px;color:var(--sub)">${((pl.panel || {}).items || []).map(it => `<span class="badge">${esc(it.name || "")}</span>`).join(" ") || "-"}</td>
             <td style="color:var(--muted);font-size:12px">${esc((pl.panel || {}).remark || "-")}</td>
             <td><button class="btn sm" onclick="panelDrawer(${panels.indexOf(pl)})">编辑</button>
-                <button class="btn sm" onclick="panelTargetDrawer('${esc(pl.panel_id || "")}','${esc(pl.scope || "group")}')">关联对象</button>
-                <button class="btn sm bad" onclick="delPanel('${esc(pl.panel_id || "")}')">删除</button></td></tr>`).join("")}
+                <button class="btn sm" onclick="panelTargetDrawer(this.dataset.pid,this.dataset.scope)" data-pid="${esc(pl.panel_id || "")}" data-scope="${esc(pl.scope || "group")}">关联对象</button>
+                <button class="btn sm bad" onclick="delPanel(this.dataset.pid)" data-pid="${esc(pl.panel_id || "")}">删除</button></td></tr>`).join("")}
         </tbody></table></div>` : `<div class="panel-b">${empty("该场景暂无指令面板", "点「新建面板」配置输入框 / 拉起的指令与链接")}</div>`}
     </div>
     <div class="panel"><div class="panel-h">单聊自定义菜单<span class="hint">仅单聊场景，对所有用户生效；最多 10 项</span></div>
@@ -75,7 +75,7 @@ export function panelDrawer(idxOrPl = null) {
     <table class="mt8" id="pdTable"><thead><tr><th style="width:150px">名称</th><th>描述</th>
       <th style="width:90px">类型</th><th style="width:180px">链接</th></tr></thead><tbody>${rows || ""}</tbody></table>
     <div class="row mt8"><button class="btn sm" onclick="addPanelRow()">添加元素</button></div>
-    <div class="row mt12"><button class="btn pri" onclick="savePanel('${esc((pl || {}).panel_id || "")}')">保存</button></div>`);
+    <div class="row mt12"><button class="btn pri" onclick="savePanel(this.dataset.pid)" data-pid="${esc((pl || {}).panel_id || "")}">保存</button></div>`);
   if (!rows) addPanelRow();
 }
 
@@ -130,8 +130,8 @@ export function panelTargetDrawer(panelId, scope) {
     <p style="color:var(--sub);font-size:13px">仅 specific 模式可用。${scope === "c2c" ? "填用户编号" : "填群编号"}，多个用逗号或换行分隔，单次最多 20 个。</p>
     <textarea id="ptList" rows="4" style="width:100%" placeholder="${scope === "c2c" ? "输入用户编号" : "输入群编号"}"></textarea>
     <div class="row mt8">
-      <button class="btn pri" onclick="panelTargetApply('${esc(panelId)}','add','${key}')">添加</button>
-      <button class="btn bad" onclick="panelTargetApply('${esc(panelId)}','del','${key}')">移除</button>
+      <button class="btn pri" onclick="panelTargetApply(this.dataset.pid,'add',this.dataset.key)" data-pid="${esc(panelId)}" data-key="${key}">添加</button>
+      <button class="btn bad" onclick="panelTargetApply(this.dataset.pid,'del',this.dataset.key)" data-pid="${esc(panelId)}" data-key="${key}">移除</button>
     </div>`);
 }
 

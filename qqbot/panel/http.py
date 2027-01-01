@@ -57,6 +57,8 @@ def _query_int(qs: dict, key: str, default: int) -> int:
 
     既避免 `invalid literal for int()…` 文本回显，也防止负数绕过 LIMIT 上限
     或 400 位整数触发 SQLite OverflowError 500（S-1/S-2）。
+    超过 MAX_QUERY_INT 静默夹到上限属预期行为（A-4）：业务层若另有更严上限，
+    以业务层二次收口为准（如 group_insights 的 days <= 30）。
     """
     raw = qs.get(key, [None])[0]
     if raw is None or raw == "":

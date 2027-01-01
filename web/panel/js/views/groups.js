@@ -1,6 +1,27 @@
 /* QQBOT 控制台模块：views/groups（ES module，无构建） */
-import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20270101e";
-import { groupJoins } from "./joins.js?v=20270101e";
+import { ago, api, card, confirmBox, drawer, empty, esc, groupLabel, groupName, lineChart, skeleton, splitList, state, toast, ts, who, $, $$ } from "../core.js?v=20270101f";
+import { groupJoins } from "./joins.js?v=20270101f";
+
+// 处置动作中文映射：与审计页口径统一，未知动作回落原串
+const DISPOSAL_ACTION_TEXT = {
+  recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", reply: "回复", recall_reply: "撤回+回复",
+  warn: "警告", recall_warn: "撤回+警告", "warn-mute": "警告后禁言", "warn-kick": "警告后移出",
+  report: "群内举报", "blacklist-add": "拉黑", "blacklist-del": "移出黑名单", mute_all: "全员禁言",
+};
+const DISPOSAL_PREFIX = { vision: "图片审核", textai: "文本审核", batchaudit: "批量审核", flood: "刷屏检测" };
+const DISPOSAL_SUFFIX = { recall: "撤回", mute: "禁言", recall_mute: "撤回+禁言", warn: "警告",
+  recall_warn: "撤回+警告", none: "仅提示", record: "仅记录", only: "仅提示" };
+
+export function disposalAction(a) {
+  const key = String(a || "");
+  if (DISPOSAL_ACTION_TEXT[key]) return DISPOSAL_ACTION_TEXT[key];
+  const i = key.indexOf("-");
+  if (i > 0) {
+    const p = DISPOSAL_PREFIX[key.slice(0, i)], s = DISPOSAL_SUFFIX[key.slice(i + 1)];
+    if (p && s) return `${p} · ${s}`;
+  }
+  return key;
+}
 
 export async function viewGroups() {
   $("#main").innerHTML = `<div class="topbar"><h1>群管理</h1></div>${skeleton(5)}`;
@@ -24,7 +45,7 @@ export async function viewGroups() {
     </div>
     <div id="gtabs" class="panel" style="margin-bottom:16px">
       <div class="tabs">
-        ${GROUP_TABS.map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("")}
+        ${GROUP_TABS.map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab=this.dataset.tab;loadGroup()">${n}</button>`).join("")}
       </div>
       <div id="gbody">${skeleton(4)}</div>
     </div>`;
@@ -46,7 +67,7 @@ export async function loadGroup() {
   const hint = document.getElementById("gidHint");
   if (hint) hint.textContent = g || "";
   $("#gtabs .tabs").innerHTML = GROUP_TABS
-    .map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab='${k}';loadGroup()">${n}</button>`).join("");
+    .map(([k, n]) => `<button data-tab="${k}" class="${state.gtab === k ? "on" : ""}" onclick="state.gtab=this.dataset.tab;loadGroup()">${n}</button>`).join("");
   $("#gbody").innerHTML = skeleton(4);
   if (state.gtab === "overview") return groupOverview(g);
   if (state.gtab === "members") return groupMembers(g);
@@ -246,10 +267,10 @@ export function platTable(d) {
           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
           <td class="num">${m.recent_msgs ?? m.msg_count ?? 0}</td>
           <td style="color:var(--muted);font-size:12px">${ago(m.last_seen)}</td>
-          <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
-              <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
-              <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
-              <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
+          <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
+              <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
+              <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button>
+              <button class="btn sm" onclick="act('blacklist-add',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">拉黑</button></td></tr>`).join("")}
       </tbody></table></div>`;
   }
   const roleCls = r => r === "owner" ? "info" : r === "admin" ? "ok" : "";
@@ -261,12 +282,12 @@ export function platTable(d) {
         <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(m.member_openid)}</td>
         <td><span class="badge ${roleCls(m.member_role)}">${ROLE_LABEL[m.member_role] || esc(m.member_role || "-")}</span></td>
         <td style="color:var(--muted);font-size:12px">${esc(m.joined_at || "-")}</td>
-        <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
-            <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
-            <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button>
-            <button class="btn sm" onclick="act('blacklist-add',{member:'${esc(m.member_openid)}'})">拉黑</button></td></tr>`).join("")}
+        <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
+            <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
+            <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button>
+            <button class="btn sm" onclick="act('blacklist-add',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">拉黑</button></td></tr>`).join("")}
     </tbody></table></div>
-    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" id="platMoreBtn" onclick="loadPlatMembers('${esc(d.next_cursor)}')">加载下一页</button></div>` : ""}`;
+    ${d.next_cursor ? `<div class="panel-b"><button class="btn sm" id="platMoreBtn" onclick="loadPlatMembers(this.dataset.cursor)" data-cursor="${esc(d.next_cursor)}">加载下一页</button></div>` : ""}`;
 }
 
 // 平台成员请求重入闸门：防止连点同一游标并发拉取导致重复追加（R5-01）
@@ -458,8 +479,8 @@ export async function groupBlacklist(g) {
         ${users.map(u => `<tr><td>${who(u.username, u.member_openid)}${u.bot ? ' <span class="badge info">机器人</span>' : ""}</td>
           <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(u.member_openid)}</td>
           <td style="color:var(--muted);font-size:12px">${esc(u.banned_at || "-")}</td>
-          <td><button class="btn sm" onclick="act('blacklist-del',{member:'${esc(u.member_openid)}'})">移出</button>
-            <button class="btn sm" onclick="shareBlacklist('${esc(u.member_openid)}')">加入共享黑名单</button></td></tr>`).join("")}
+          <td><button class="btn sm" onclick="act('blacklist-del',{member:this.dataset.mid})" data-mid="${esc(u.member_openid)}">移出</button>
+            <button class="btn sm" onclick="shareBlacklist(this.dataset.mid)" data-mid="${esc(u.member_openid)}">加入共享黑名单</button></td></tr>`).join("")}
       </tbody></table></div>${d.next_cursor ? `<div class="panel-b"><span class="hint" style="color:var(--muted);font-size:12px">还有更多成员未显示</span></div>` : ""}`
     : `<div class="panel-b" style="border-top:1px solid var(--line)">${empty("黑名单为空")}</div>`);
 }
@@ -486,10 +507,10 @@ export function membersTable(rows) {
       <td class="num">${m.msg_count}</td>
       <td style="color:var(--muted);font-size:12px">${m.first_seen ? ts(m.first_seen, false) : "-"}</td>
       <td style="color:var(--muted)">${ago(m.last_seen)}</td>
-      <td><button class="btn sm" onclick="memberDrawer('${esc(m.member_openid)}')">画像</button>
-          <button class="btn sm" onclick="askMute('${esc(m.member_openid)}')">禁言</button>
-          <button class="btn sm" onclick="act('unmute',{member:'${esc(m.member_openid)}'})">解禁</button>
-          <button class="btn sm bad" onclick="askKick('${esc(m.member_openid)}')">移出</button></td></tr>`).join("")}
+      <td><button class="btn sm" onclick="memberDrawer(this.dataset.mid)" data-mid="${esc(m.member_openid)}">画像</button>
+          <button class="btn sm" onclick="askMute(this.dataset.mid)" data-mid="${esc(m.member_openid)}">禁言</button>
+          <button class="btn sm" onclick="act('unmute',{member:this.dataset.mid})" data-mid="${esc(m.member_openid)}">解禁</button>
+          <button class="btn sm bad" onclick="askKick(this.dataset.mid)" data-mid="${esc(m.member_openid)}">移出</button></td></tr>`).join("")}
   </tbody></table>`;
 }
 
@@ -567,7 +588,7 @@ export async function memberDrawer(member) {
   const dispRows = (d.disposals || []).length
     ? d.disposals.map(x => `<tr>
         <td style="color:var(--muted)">${ts(x.created_at)}</td>
-        <td>${esc(x.action)}</td>
+        <td>${esc(disposalAction(x.action))}</td>
         <td>${x.mistaken ? '<span class="badge info">误判</span>' : (x.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">失败/未执行</span>')}${x.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
         <td style="color:var(--muted);font-size:12px">${esc((x.result || "").slice(0, 80))}</td></tr>`).join("")
     : `<tr><td colspan="4" style="color:var(--muted)">暂无处置记录</td></tr>`;
@@ -579,10 +600,10 @@ export async function memberDrawer(member) {
       <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(member)}</div>
       ${muteLine}
       <div class="row mt8" style="gap:6px;flex-wrap:wrap">
-        <button class="btn sm" onclick="memberAct('mute','${esc(member)}')">禁言</button>
-        <button class="btn sm" onclick="memberAct('unmute','${esc(member)}')">解禁</button>
-        <button class="btn sm bad" onclick="memberAct('kick','${esc(member)}')">移出</button>
-        <button class="btn sm" onclick="memberAct('blacklist','${esc(member)}')">拉黑</button>
+        <button class="btn sm" onclick="memberAct('mute',this.dataset.mid)" data-mid="${esc(member)}">禁言</button>
+        <button class="btn sm" onclick="memberAct('unmute',this.dataset.mid)" data-mid="${esc(member)}">解禁</button>
+        <button class="btn sm bad" onclick="memberAct('kick',this.dataset.mid)" data-mid="${esc(member)}">移出</button>
+        <button class="btn sm" onclick="memberAct('blacklist',this.dataset.mid)" data-mid="${esc(member)}">拉黑</button>
       </div>
     </div>
     <div class="cards" style="margin:12px 0 4px">
@@ -648,8 +669,8 @@ export function messagesTable(rows) {
         <td>${who(m.nickname, m.member_openid)}</td>
         <td>${esc(m.content || "")}${m.recalled ? ' <span class="badge">已撤回</span>' : ""}</td>
         <td>${m.recalled ? '<span class="badge">—</span>' : able ? `<span class="badge ok">${left}s</span>` : '<span class="badge warn">已超时</span>'}</td>
-        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:'${esc(m.message_id)}'})">撤回</button>` : ""}
-            <button class="btn sm" onclick="flagReview('${esc(m.message_id)}')">标记待审</button></td></tr>`;
+        <td>${able ? `<button class="btn sm" onclick="act('recall',{message_id:this.dataset.mid})" data-mid="${esc(m.message_id)}">撤回</button>` : ""}
+            <button class="btn sm" onclick="flagReview(this.dataset.mid)" data-mid="${esc(m.message_id)}">标记待审</button></td></tr>`;
     }).join("")}
   </tbody></table>`;
 }
@@ -680,7 +701,7 @@ export function disposalTable(rows) {
     ${rows.map(d => `<tr><td style="color:var(--muted)">${ts(d.created_at)}</td>
       <td class="num">#${d.rule_id ?? "-"}</td>
       <td>${who(d.nickname, d.member_openid)}</td>
-      <td>${esc(d.action)}</td>
+      <td>${esc(disposalAction(d.action))}</td>
       <td>${d.mistaken ? '<span class="badge info">误判</span>' : (d.ok ? '<span class="badge ok">成功</span>' : '<span class="badge warn">未执行/失败</span>')}</td>
       <td style="color:var(--muted);font-size:12px">${esc(d.result || "")}${d.reverted ? ' <span class="badge ok">已回滚</span>' : ""}</td>
       <td>${d.mistaken ? "-" : `<button class="btn sm" onclick="revertDisposal(${d.id})">误判/回滚</button>`}</td></tr>`).join("")}

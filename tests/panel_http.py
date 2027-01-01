@@ -27,6 +27,25 @@ from qqbot.store import Store  # noqa: E402
 from qqbot.webhook import _Handler as _HookHandler, _Server as _HookServer  # noqa: E402
 
 
+def _retry_open(opener, req, timeout=5):
+    """本地 HTTP 偶发 ConnectionReset（Windows 连接复用）重试一次；HTTPError 原样抛给调用方。
+
+    测试脚本里裸 opener.open 的块没有主 call() 的重试兜底，长跑时偶发 exit=1（A-1'）。
+    """
+    last = None
+    for attempt in range(2):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError:
+            raise
+        except (ConnectionResetError, urllib.error.URLError, ConnectionAbortedError) as exc:
+            last = exc
+            if attempt == 0:
+                continue
+    raise last
+
+
 class FakeApi:
     def __init__(self):
         self.calls: list[tuple] = []
@@ -1088,9 +1107,8 @@ def main() -> int:
         assert st == 200 and st_data["db_size"]["total_bytes"] > 0, (st, j)
         assert "messages" in st_data["db_size"]["counts"] and st_data["retention_days"] == 0, st_data
         req = urllib.request.Request(base + "/panel/api/backup", headers={"Cookie": cookie})
-        with opener.open(req, timeout=10) as resp:
-            bak = resp.read()
-            assert resp.status == 200 and "attachment" in (resp.headers.get("Content-Disposition") or "")
+        _st_bak, _hdr_bak, bak = _retry_open(opener, req, 10)
+        assert _st_bak == 200 and "attachment" in (_hdr_bak.get("Content-Disposition") or "")
         assert bak[:16] == b"SQLite format 3\x00", bak[:16]
         with store._conn() as conn:
             conn.execute("INSERT INTO messages(message_id, group_openid, member_openid, content, created_at) "
@@ -1404,8 +1422,8 @@ def main() -> int:
             req = urllib.request.Request(base3 + path, data=json.dumps(body).encode(), method="POST",
                                          headers={"Content-Type": "application/json", **(extra or {})})
             try:
-                with op3.open(req, timeout=10) as resp:
-                    return resp.status, json.loads(resp.read().decode())
+                st3, _h3, data3 = _retry_open(op3, req, 10)
+                return st3, json.loads(data3.decode())
             except urllib.error.HTTPError as exc:
                 return exc.code, json.loads(exc.read().decode())
 
@@ -1777,7 +1795,7 @@ def main() -> int:
         req = urllib.request.Request(f"http://127.0.0.1:{port2}/panel/api/overview",
                                      headers={"Cookie": old_cookie})
         try:
-            opener.open(req, timeout=5)
+            _retry_open(opener, req, 5)
             raise AssertionError("改密码后旧 Cookie 仍然有效")
         except urllib.error.HTTPError as exc:
             assert exc.code == 401, exc.code
@@ -1790,7 +1808,7 @@ def main() -> int:
             req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
                                          headers={"Content-Type": "application/json", **hdr_ip})
             try:
-                opener.open(req, timeout=5)
+                _retry_open(opener, req, 5)
                 raise AssertionError("错误密码居然登录成功")
             except urllib.error.HTTPError as exc:
                 assert exc.code == 403, exc.code
@@ -1798,7 +1816,7 @@ def main() -> int:
         req = urllib.request.Request(base + "/panel/api/login", data=body, method="POST",
                                      headers={"Content-Type": "application/json", **hdr_ip})
         try:
-            opener.open(req, timeout=5)
+            _retry_open(opener, req, 5)
             raise AssertionError("封禁期间仍允许登录")
         except urllib.error.HTTPError as exc:
             assert exc.code == 429 and int(exc.headers.get("Retry-After", "0")) > 0, exc.code

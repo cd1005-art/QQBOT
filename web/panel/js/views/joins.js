@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/joins（ES module，无构建） */
-import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20270101e";
+import { api, confirmBox, empty, esc, skeleton, state, toast, who, $ } from "../core.js?v=20270101f";
 
 export const SRC_LABEL = { self_apply: "主动申请", invited: "被邀请" };
 
@@ -71,7 +71,7 @@ export async function groupJoins(g, cursor = "", append = false) {
     if (tbody) tbody.insertAdjacentHTML("beforeend", joinRowsHtml(rows));
     const more = document.getElementById("joinMoreWrap");
     if (more) more.innerHTML = d.next_cursor
-      ? `<button class="btn sm" onclick="groupJoins(state.group,'${esc(d.next_cursor)}',true)">下一页</button>` : "";
+      ? `<button class="btn sm" onclick="groupJoins(state.group,this.dataset.cursor,true)" data-cursor="${esc(d.next_cursor)}">下一页</button>` : "";
     filterJoins();
     return;
   }
@@ -101,7 +101,7 @@ export async function groupJoins(g, cursor = "", append = false) {
         <tbody>${joinRowsHtml(rows)}</tbody></table>
       </div>
     <div class="panel-b" id="joinMoreWrap">${d.next_cursor
-      ? `<button class="btn sm" onclick="groupJoins(state.group,'${esc(d.next_cursor)}',true)">下一页</button>` : ""}</div>`;
+      ? `<button class="btn sm" onclick="groupJoins(state.group,this.dataset.cursor,true)" data-cursor="${esc(d.next_cursor)}">下一页</button>` : ""}</div>`;
   filterJoins();
 }
 
@@ -119,8 +119,8 @@ export function joinRowsHtml(rows) {
         <div class="mono" style="font-size:11px;color:var(--muted)">${esc(r.member_openid)}</div></td>
       <td><span class="badge info">${SRC_LABEL[r.apply_source] || esc(r.apply_source || "-")}</span></td>
       <td style="color:var(--muted);font-size:12px">${esc(r.apply_at || "-")}</td>
-      <td><button class="btn sm pri" onclick="approveJoin('${esc(r.member_openid)}','approve','${esc(r.join_request_id || "")}')">通过</button>
-          <button class="btn sm bad" onclick="approveJoin('${esc(r.member_openid)}','decline','${esc(r.join_request_id || "")}')">拒绝</button></td></tr>`;
+      <td><button class="btn sm pri" onclick="approveJoin(this.dataset.member,'approve',this.dataset.req || '')" data-member="${esc(r.member_openid)}" data-req="${esc(r.join_request_id || "")}">通过</button>
+          <button class="btn sm bad" onclick="approveJoin(this.dataset.member,'decline',this.dataset.req || '')" data-member="${esc(r.member_openid)}" data-req="${esc(r.join_request_id || "")}">拒绝</button></td></tr>`;
   }).join("");
 }
 

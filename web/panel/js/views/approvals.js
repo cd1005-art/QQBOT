@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/approvals（ES module，无构建） */
-import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101e";
+import { api, confirmBox, drawer, empty, esc, groupLabel, skeleton, splitList, state, toast, $ } from "../core.js?v=20270101f";
 
 export async function viewApprovals() {
   $("#main").innerHTML = `<div class="topbar"><h1>审批策略</h1></div>${skeleton(4)}`;
@@ -46,10 +46,10 @@ export async function viewApprovals() {
             <td style="color:var(--muted);font-size:12px">${esc(s.expire_at || "-")}</td>
             <td style="color:var(--muted);font-size:12px">${esc(s.remark || "-")}</td>
             <td>
-              <button class="btn sm" onclick="toggleStrategy('${esc(s.strategy_id)}',${s.is_enable === "on"})">${s.is_enable === "on" ? "停用" : "启用"}</button>
-              <button class="btn sm" onclick="whitelistDrawer('${esc(s.strategy_id)}',${s.whitelist_user_count ?? 0})">白名单</button>
-              <button class="btn sm" onclick="execStrategy('${esc(s.strategy_id)}')">执行扫描</button>
-              <button class="btn sm bad" onclick="delStrategy('${esc(s.strategy_id)}')">删除</button>
+              <button class="btn sm" onclick="toggleStrategy(this.dataset.sid,${s.is_enable === "on"})" data-sid="${esc(s.strategy_id)}">${s.is_enable === "on" ? "停用" : "启用"}</button>
+              <button class="btn sm" onclick="whitelistDrawer(this.dataset.sid,${s.whitelist_user_count ?? 0})" data-sid="${esc(s.strategy_id)}">白名单</button>
+              <button class="btn sm" onclick="execStrategy(this.dataset.sid)" data-sid="${esc(s.strategy_id)}">执行扫描</button>
+              <button class="btn sm bad" onclick="delStrategy(this.dataset.sid)" data-sid="${esc(s.strategy_id)}">删除</button>
             </td></tr>`).join("")}
         </tbody></table></div>` : `<div class="panel-b">${empty("还没有审批策略", "创建策略并配置白名单 QQ 号后，命中白名单的入群申请会被自动通过")}</div>`}
     </div>`;
@@ -106,8 +106,8 @@ export function whitelistDrawer(sid, count) {
     <p style="color:var(--sub);font-size:13px">当前白名单约 ${count} 个 QQ 号。每行或用逗号分隔，单次最多 10000 个。</p>
     <textarea id="wlText" rows="6" placeholder="123456789&#10;987654321" style="width:100%"></textarea>
     <div class="row mt8">
-      <button class="btn pri" onclick="wlApply('${esc(sid)}','add')">添加</button>
-      <button class="btn bad" onclick="wlApply('${esc(sid)}','del')">移除</button>
+      <button class="btn pri" onclick="wlApply(this.dataset.sid,'add')" data-sid="${esc(sid)}">添加</button>
+      <button class="btn bad" onclick="wlApply(this.dataset.sid,'del')" data-sid="${esc(sid)}">移除</button>
     </div>`);
 }
 

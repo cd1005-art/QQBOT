@@ -1,5 +1,5 @@
 /* QQBOT 控制台模块：views/reviews（ES module，无构建） */
-import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20270101e";
+import { api, confirmBox, empty, esc, groupLabel, state, toast, ts, who, $ } from "../core.js?v=20270101f";
 
 export const REVIEW_PRESETS = [[10, "10 分钟"], [60, "1 小时"], [1440, "1 天"], [10080, "7 天"]];
 export const RV_TABS = [["pending", "待复核"], ["all", "全部告警"], ["appeals", "申诉"]];
@@ -25,7 +25,7 @@ export async function viewReviews() {
       <span class="meta">图片审核告警 · 人工标记 · 成员举报 · 处罚申诉</span>
       <button class="btn sm" onclick="loadReviews()">刷新</button></div>
     <div class="panel" id="rvTabs">
-      <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope('${k}')">${n}</button>`).join("")}</div>
+      <div class="tabs">${RV_TABS.map(([k, n]) => `<button data-rv="${k}" class="${state.rvScope === k ? "on" : ""}" onclick="setReviewScope(this.dataset.rv)">${n}</button>`).join("")}</div>
     </div>
     <div class="panel"><div class="flush" id="rvBox"></div></div>`;
   loadReviews();

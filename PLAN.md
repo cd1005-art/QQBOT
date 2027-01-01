@@ -986,4 +986,10 @@ A-4（days 静默夹取）、U-2（审计页筛选/截断提示）、处置表�
 - S-10（数字 id 内联）按报告口径登记备查；S-11（请求文档改动混列）已在本轮请求分列修正。
 - 提交链：`b6cf453`（主体）→ `13371e1`（文档）→ `b5e6f9d`（请求）→ `d9c1b42`（S-1~S-9 补修）→ `5afbd8b`（untrack changes.diff）。
 
-**v1.33.6 r2 审核结论与快修（2027-01-01）**：`R-20270101-04-r2` **PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 6 + UX 低 4，报告覆盖写入 `R-20270101-04-codex.md`，12m7s）。S-1~S-9 全部实测闭合，S-10/S-11 处置认可，报告明确不阻塞部署。快修 A-1（待复核页补 manual/report/appeal 中文标签，与处置表跨页一致）、A-3（`parse_constant` 改具名 `_reject_constant`）、A-6（strategy_id 表头 →「策略编号」、备份说明去 SQLite 术语），提交 `5d3f130`。登记待办：A-2（data-* 契约弱断言收紧，当前无漏网）、A-4（webhook `json.loads` 同口径加 parse_constant，验签入口无 500 面）、A-5（401 会话过期 `api()` 改返回而非 throw + 全局兜底，涉及全站调用行为变更需单独工单）。
+**v1.33.6 部署记录（2027-01-01）**：
+
+- 审核：`R-20270101-04` r1（PASS WITH WARNINGS，0 阻断 / 0 高危 / 建议 11，19m12s）→ 补修 S-1~S-9 → `R-20270101-04-r2`（PASS WITH WARNINGS，0/0/6 + UX 低 4，12m7s，S-1~S-9 全部实测闭合、S-10/S-11 认可、报告明确不阻塞部署）。快修 A-1/A-3/A-6（提交 `5d3f130`）。
+- 版本：`1.33.5 → 1.33.6`，资源版本 `20270101e → 20270101f`。提交链：`b6cf453`（主体）→ `13371e1` → `b5e6f9d` → `d9c1b42`（r1 补修）→ `5afbd8b` → `6cc5d46` → `528da82`（文档收尾）→ `5d3f130`（r2 快修）→ tag `v1.33.6`。
+- 部署：推送 main `5d3f130`（SSH 22 超时改走 ssh.github.com:443）→ CI `sha-528da82` / `latest` → 部署 192.168.5.17（首次拉取 GHCR blob IPv6 connection reset，重试成功，与 v1.33.1 同类）。验证：容器 running/healthy、容器内 `__version__ == 1.33.6`（paramiko 实测）、面板与回调 200、静态 23/23 一致、`index v=20270101f`、`Cache-Control: no-cache, must-revalidate`、`panel_frontend --live`（24 只读 + 11 群接口）、`panel_browser` 13 页 + 主题切换全通过。
+- 发版：tag `v1.33.6` 已推送；CI 自动 Release 附件 `qqbot-1.33.6.tar.gz` / `qqbot.tar.gz` / `SHA256SUMS`；实测 sha256 `d6dcb25b…f404` 与 `SHA256SUMS` 一致（双包同哈希），包内 163 文件、已排除 config.toml / data/ / .github；GHCR 有 `v1.33.6` / `latest` / `sha-528da82` 标签（注意：GHCR manifest 匿名查询必须带 Accept 头，否则 404 误判）。
+- 残余待办（r2 登记）：A-2 data-* 契约弱断言收紧、A-4 webhook `json.loads` 同口径 parse_constant、A-5 401 会话过期 `api()` 返回语义调整（需全站调用面评估，单独工单）。

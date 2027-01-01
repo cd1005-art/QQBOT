@@ -985,3 +985,5 @@ A-4（days 静默夹取）、U-2（审计页筛选/截断提示）、处置表�
 - 补修 S-1~S-9：S-3 `_body()` `parse_constant` 拒 `Infinity`/`NaN`（400，覆盖全部 POST）；S-2 `group_insights` days 越界显式 400；S-4 处置表补 `manual`/`appeal`；S-5 `panelDrawer` 负下标兜底；S-6 测试 6 处裸 open 统一 `_retry_open`；S-7 群下拉 option 补 `esc()`；S-9 面板表头中文化；S-1/S-8 前端契约（data-* ↔ dataset 一致性弱断言、断言不绑死实现）。
 - S-10（数字 id 内联）按报告口径登记备查；S-11（请求文档改动混列）已在本轮请求分列修正。
 - 提交链：`b6cf453`（主体）→ `13371e1`（文档）→ `b5e6f9d`（请求）→ `d9c1b42`（S-1~S-9 补修）→ `5afbd8b`（untrack changes.diff）。
+
+**v1.33.6 r2 审核结论与快修（2027-01-01）**：`R-20270101-04-r2` **PASS WITH WARNINGS**（阻断 0 / 高危 0 / 建议 6 + UX 低 4，报告覆盖写入 `R-20270101-04-codex.md`，12m7s）。S-1~S-9 全部实测闭合，S-10/S-11 处置认可，报告明确不阻塞部署。快修 A-1（待复核页补 manual/report/appeal 中文标签，与处置表跨页一致）、A-3（`parse_constant` 改具名 `_reject_constant`）、A-6（strategy_id 表头 →「策略编号」、备份说明去 SQLite 术语），提交 `5d3f130`。登记待办：A-2（data-* 契约弱断言收紧，当前无漏网）、A-4（webhook `json.loads` 同口径加 parse_constant，验签入口无 500 面）、A-5（401 会话过期 `api()` 改返回而非 throw + 全局兜底，涉及全站调用行为变更需单独工单）。

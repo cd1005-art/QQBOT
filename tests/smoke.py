@@ -1803,6 +1803,66 @@ def check_text_audit(store: Store):
     return "文本广告审核（预筛 / JSON 解析 / 撤回禁言 / 群级覆盖 / dry_run）通过"
 
 
+def check_vision_audit(store: Store):
+    import qqbot.moderation as mod
+    from qqbot.moderation import VisionEngine
+
+    class FAPI:
+        def __init__(self):
+            self.calls = []
+
+        def recall_message(self, group, mid):
+            self.calls.append(("recall", group, mid))
+            return 200, {}
+
+        def mute_member(self, group, member, minutes):
+            self.calls.append(("mute", group, member, minutes))
+            return 200, {}
+
+        def send_message(self, group, text, msg_id=None):
+            self.calls.append(("send", group, text))
+            return 200, {}
+
+    # 假模型：图片字节里带 BAD 才判违规
+    class FakeVision:
+        def __init__(self, *a, **kw):
+            pass
+
+        def ask(self, image, mime, prompt):
+            bad = b"BAD" in image
+            return json.dumps({"violation": bad, "category": "广告引流" if bad else "",
+                               "reason": "二维码" if bad else "", "summary": "图"}), 5
+
+    orig = mod.VisionClient
+    mod.VisionClient = FakeVision
+    try:
+        def make(dry):
+            cfg = Config(app_id="x", app_secret="y", dry_run=dry, vision_enabled=True,
+                         vision_action="recall_mute", vision_minutes=10)
+            api = FAPI()
+            eng = VisionEngine(cfg, store, api)
+            eng._download = lambda url: (b"BAD" if "bad" in url else b"ok", "image/png")
+            return eng, api
+
+        # 多图：违规图在第二张也要处置（只审第一张会被绕过）
+        eng, api = make(dry=False)
+        eng._handle("G-VIS", "MV1", "MSG-V1", [{"url": "ok1"}, {"url": "bad2"}])
+        assert ("recall", "G-VIS", "MSG-V1") in api.calls and ("mute", "G-VIS", "MV1", 10) in api.calls, api.calls
+
+        # dry_run：判违规也不调接口，只记审计（与文本审核一致）
+        eng2, api2 = make(dry=True)
+        eng2._handle("G-VIS", "MV2", "MSG-V2", [{"url": "bad1"}])
+        assert not api2.calls, api2.calls
+
+        # 全正常：不处置
+        eng3, api3 = make(dry=False)
+        eng3._handle("G-VIS", "MV3", "MSG-V3", [{"url": "ok1"}, {"url": "ok2"}])
+        assert not api3.calls, api3.calls
+    finally:
+        mod.VisionClient = orig
+    return "图片审核（多图逐张审 / dry_run 锁定 / 正常不处置）通过"
+
+
 def check_warnings(store: Store):
     import time
     from qqbot.warnings import WarningService
@@ -2751,6 +2811,7 @@ def main() -> int:
         msg_role = check_role_rules(store)
         msg_verify = check_verify(store)
         msg_textaudit = check_text_audit(store)
+        msg_vision = check_vision_audit(store)
         msg_report = check_report(store)
         msg_linkpeek = check_linkpeek(store)
         msg_warnings = check_warnings(store)
@@ -2781,6 +2842,7 @@ def main() -> int:
     print(msg_role)
     print(msg_verify)
     print(msg_textaudit)
+    print(msg_vision)
     print(msg_report)
     print(msg_linkpeek)
     print(msg_warnings)

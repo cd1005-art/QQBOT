@@ -104,41 +104,54 @@ class VisionEngine:
             return
         self._seen[message_id] = now
 
-        att = images[0]
-        try:
-            image, mime = self._download(att["url"])
-        except (urllib.error.URLError, ValueError, TimeoutError) as exc:
-            print(f"[vision] 下载失败: {exc}", flush=True)
+        # 多图消息逐张审，任一违规即处置；只审第一张的话，
+        # 把正常图放前面、违规图放后面就能绕过
+        verdict = None
+        summary = ""
+        detail = ""
+        for att in images:
+            try:
+                image, mime = self._download(att["url"])
+            except (urllib.error.URLError, ValueError, TimeoutError) as exc:
+                print(f"[vision] 下载失败: {exc}", flush=True)
+                continue
+
+            # 归档：审核过的图也进图床，便于事后追溯
+            if self.sink.ok:
+                self.sink.archive(self.store, image, source="moderation",
+                                  group=group, member=member, mime=mime,
+                                  filename=att.get("filename") or "")
+
+            client = VisionClient(
+                self.cfg.vision_base_url or self.cfg.llm_base_url,
+                self.cfg.vision_api_key or self.cfg.llm_api_key,
+                self.cfg.vision_model or self.cfg.llm_model,
+                max_tokens=self.cfg.vision_max_tokens)
+            try:
+                prompt = (self.cfg.vision_prompt or DEFAULT_PROMPT) + ADS_PROMPT_SUFFIX
+                text, tokens = client.ask(image, mime, prompt)
+            except VisionError as exc:
+                print(f"[vision] 模型调用失败: {exc}", flush=True)
+                self.store.log_action("vision", group, member, att.get("filename", "")[:80],
+                                      False, str(exc))
+                continue
+
+            verdict = parse_verdict(text)
+            summary = verdict.get("summary") or ""
+            detail = json.dumps({k: verdict.get(k) for k in ("violation", "category", "reason", "summary")},
+                                ensure_ascii=False)
+            print(f"[vision] {'违规' if verdict['violation'] else '正常'} {summary[:40]} tokens={tokens}", flush=True)
+            if verdict.get("violation"):
+                break
+
+        if not verdict or not verdict.get("violation"):
+            if verdict:
+                self.store.log_action("vision-ok", group, member, summary[:90], True, detail[:200])
             return
 
-        # 归档：审核过的图也进图床，便于事后追溯
-        if self.sink.ok:
-            self.sink.archive(self.store, image, source="moderation",
-                              group=group, member=member, mime=mime,
-                              filename=att.get("filename") or "")
-
-        client = VisionClient(
-            self.cfg.vision_base_url or self.cfg.llm_base_url,
-            self.cfg.vision_api_key or self.cfg.llm_api_key,
-            self.cfg.vision_model or self.cfg.llm_model,
-            max_tokens=self.cfg.vision_max_tokens)
-        try:
-            prompt = (self.cfg.vision_prompt or DEFAULT_PROMPT) + ADS_PROMPT_SUFFIX
-            text, tokens = client.ask(image, mime, prompt)
-        except VisionError as exc:
-            print(f"[vision] 模型调用失败: {exc}", flush=True)
-            self.store.log_action("vision", group, member, att.get("filename", "")[:80],
-                                  False, str(exc))
-            return
-
-        verdict = parse_verdict(text)
-        summary = verdict.get("summary") or ""
-        detail = json.dumps({k: verdict.get(k) for k in ("violation", "category", "reason", "summary")},
-                            ensure_ascii=False)
-        print(f"[vision] {'违规' if verdict['violation'] else '正常'} {summary[:40]} tokens={tokens}", flush=True)
-
-        if not verdict.get("violation"):
-            self.store.log_action("vision-ok", group, member, summary[:90], True, detail[:200])
+        if self.cfg.dry_run:
+            self.store.log_action("vision", group, member, summary[:90], False,
+                                  "dry_run 锁定，未执行 | " + detail[:150])
             return
 
         policy = self._group_policy(group)
